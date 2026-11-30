@@ -28,6 +28,13 @@ func (e *Engine) execute(ctx context.Context, runID string) {
 		e.clearRunning(runID)
 		return
 	}
+	if r.ExecutionContext.IsEvolutionReplay() {
+		if err := e.validateEvolutionReplayDefinition(workflowForRun(e.repo, r), r.RepositoryContexts()); err != nil {
+			e.finishAt(runID, r.Generation, "failed", err.Error())
+			e.clearRunning(runID)
+			return
+		}
+	}
 	generation := r.Generation
 	ctx, cancel := context.WithCancel(ctx)
 	heartbeatDone := make(chan struct{})
@@ -390,6 +397,12 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			return
 		}
 	}
+	if currentLease.ExecutionContext.IsEvolutionReplay() {
+		if err := e.validateEvolutionReplayDefinition(wf, currentLease.RepositoryContexts()); err != nil {
+			failNode(err, false)
+			return
+		}
+	}
 	if len(prepareWorkspace) > 0 && prepareWorkspace[0] != nil && node.Type != "approval" {
 		if err := prepareWorkspace[0](); err != nil {
 			failNode(fmt.Errorf("准备对话工作区：%w", err), false)
@@ -738,7 +751,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			rawOutput, runErr := executeForTargets(current, node.ExecutionScope, func(target executionTarget) (string, error) {
 				bound := bindExecutionTarget(command, target)
 				targetSink := executionTargetSink(sink, target)
-				scriptAssets := e.resolveScriptMCPAssets(current.ExecutionContext.ProjectID, current.ExecutionContext.ResponsibleUserID)
+				scriptAssets := e.resolveRunScriptMCPAssets(current)
 				if execMachine := e.defaultExecutionRunner(current); execMachine != "" {
 					workspace := runnerWorkspaceRel(current, node.ID)
 					return e.dispatchRunnerScript(ctx, execMachine, current, node.ID, workspace, "shell", bound, target.directory(), effectiveNode.ArtifactOutputs, sb, sb.credentialSnapshot().GitHTTPCredentials["github.com"].Token, sb.credentialSnapshot().GitUserName, sb.credentialSnapshot().GitUserEmail, scriptAssets, targetSink)
@@ -779,13 +792,14 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			return rawOutput, runErr
 		}
 	default:
-		// SOP agents submit a terminal decision for routing.
+		// LOOP agents submit a terminal decision for routing.
 		requiresSubmit = true
 		agent, found := workflowAgent(e.repo, wf, node.AgentID)
 		if !found {
 			err = fmt.Errorf("agent %q not found", node.AgentID)
 			break
 		}
+		agent = applyReplayAgent(e.repo, agent, current)
 		ex, errResolve := workflowNodeExecutor(e.repo, wf, node, agent)
 		if errResolve != nil {
 			err = errResolve
@@ -870,6 +884,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				}
 			}
 			assets := e.resolveAssets(agent, current.ExecutionContext.ProjectID, wf.ID, current.ExecutionContext.ResponsibleUserID)
+			applyReplayAssets(e.repo, &assets, current)
 			warnMCPSkipped := func(message string) {
 				sink(domain.TelemetryEvent{Category: "mcp", Name: "mcp.skipped", Phase: "start", Level: "warn", Message: message})
 			}
@@ -877,6 +892,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				warnMCPSkipped(warning)
 			}
 			options := runtime.InvocationOptions{RunID: runID, NodeID: node.ID, ResumeSessionID: resumeSessionID, Repositories: current.RepositoryContexts()}
+			options.DisableBrowser = current.ExecutionContext.IsEvolutionReplay()
 			if requiresSubmit {
 				options.GateResultPath = gateResultPath(nodeControlKey(current, node.ID), attempt)
 			}

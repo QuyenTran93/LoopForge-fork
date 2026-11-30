@@ -165,7 +165,7 @@ func (h *assistantHandlers) archiveSession(c *gin.Context) {
 		return
 	}
 	if _, ok := h.repo.SharedAssistantSession(c.Param("id")); ok {
-		c.JSON(403, gin.H{"error": "共享 SOP 会话不能个人归档"})
+		c.JSON(403, gin.H{"error": "共享 LOOP 会话不能个人归档"})
 		return
 	}
 	var body struct {
@@ -440,7 +440,7 @@ func (h *assistantHandlers) session(c *gin.Context) {
 		if existing.ID != "" {
 			conv.ProjectCredentialIDs = existing.ProjectCredentialIDs
 		} else if len(conv.ProjectCredentialIDs) > 0 {
-			if _, ok := h.sessionProjectCredentialNames(c, conv, current.ID); !ok {
+			if !h.validateSessionProjectCredentials(c, conv, current.ID) {
 				return
 			}
 		}
@@ -507,7 +507,7 @@ func (h *assistantHandlers) session(c *gin.Context) {
 		if shared {
 			_, project := h.repo.ProjectAssistantSession(id)
 			if !project {
-				c.JSON(403, gin.H{"error": "共享 SOP 会话随运行保留，不能个人删除"})
+				c.JSON(403, gin.H{"error": "共享 LOOP 会话随运行保留，不能个人删除"})
 				return
 			}
 		}

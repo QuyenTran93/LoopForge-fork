@@ -32,6 +32,8 @@ const ACRONYMS = new Set([
   "SSH",
   "MCP",
   "SOP",
+  "LOOP",
+  "RSI",
   "PR",
   "MR",
   "CLI",
@@ -219,6 +221,8 @@ const ALLOWLIST_EXACT = [
   "Skill",
   "Rule",
   "Bot",
+  "Chatbot",
+  "Owner",
   "Token",
   "token",
   "Prompt",
@@ -398,6 +402,7 @@ const ALLOWLIST_EXACT = [
   "Tokens",
   "Webhooks",
   "SOPs",
+  "LOOPs",
   "PRs",
   "MRs",
   "APIs",
@@ -421,6 +426,7 @@ const ALLOWLIST_EXACT = [
   "VS",
   "localhost",
   "container",
+  "image",
   "Checkers",
   "Completions",
   "ultracode",
@@ -1341,6 +1347,7 @@ const VI_ASCII = [
   "xam",
   "xan",
   "xang",
+  "xanh",
   "xao",
   "xap",
   "xat",
@@ -1768,7 +1775,7 @@ const GLUED_KNOWN_RE =
  * Negative lookbehind skips English compounds like OpenAPI / GitHub.
  */
 const GLUED_LATIN_RE =
-  /(?<![A-Za-z])\p{Ll}(?:workspace|Workspace|SOP|runner|Runner|MCP|Git|API|CLI|Token|Docker|Agent|PR|MR)\b/gu;
+  /(?<![A-Za-z])\p{Ll}(?:workspace|Workspace|SOP|LOOP|runner|Runner|MCP|Git|API|CLI|Token|Docker|Agent|PR|MR|RSI)\b/gu;
 
 /**
  * Lowercase Vietnamese (incl. ascii vowel) stuck to an uppercase Latin run
@@ -1784,7 +1791,7 @@ const GLUED_VI_CAMEL_RE =
  * Correct order is "X hiện tại" and must pass.
  */
 const HIEN_TAI_X_RE =
-  /(?:^|[^\p{L}])hiện tại (?:phiên|nhánh|dự án|yêu cầu|trang|lần chạy|bản|tác tử|bàn làm việc|SOP|repo|kho)(?![\p{L}])/giu;
+  /(?:^|[^\p{L}])hiện tại (?:phiên|nhánh|dự án|yêu cầu|trang|lần chạy|bản|tác tử|bàn làm việc|SOP|LOOP|repo|kho)(?![\p{L}])/giu;
 
 function checkSplitSyllables(value) {
   const issues = [];

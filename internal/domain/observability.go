@@ -56,7 +56,7 @@ type TelemetryContext struct {
 	ParentRunID  string `json:"parentRunId,omitempty"`
 	ParentNodeID string `json:"parentNodeId,omitempty"`
 	// WorkspaceRunID names the run that owns the checkout, either a
-	// conversation workspace or the root SOP in a nested run. Empty means
+	// conversation workspace or the root LOOP in a nested run. Empty means
 	// this run owns its workspace.
 	WorkspaceRunID  string `json:"workspaceRunId,omitempty"`
 	WorkflowID      string `json:"workflowId,omitempty"`
@@ -72,6 +72,16 @@ type TelemetryContext struct {
 	TraceID         string `json:"traceId"`
 	SpanID          string `json:"spanId,omitempty"`
 	ParentSpanID    string `json:"parentSpanId,omitempty"`
+	// Purpose marks non-business runs. RunPurposeEvolutionReplay runs
+	// validate an asset candidate: they never deliver issues, send
+	// notifications, use platform MCP writes or count in analytics. Child
+	// SOP runs inherit it with the rest of the context.
+	Purpose string `json:"purpose,omitempty"`
+	// EvolutionReplayID names the replay whose asset overrides this run uses.
+	EvolutionReplayID string `json:"evolutionReplayId,omitempty"`
+	// EvolutionCanaryIDs name the proposals in a trial whose candidate this
+	// business run uses instead of the live body (assigned at run start).
+	EvolutionCanaryIDs []string `json:"evolutionCanaryIds,omitempty"`
 }
 
 type MetricPoint struct {

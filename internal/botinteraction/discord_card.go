@@ -78,7 +78,7 @@ func discordApprovalContent(card *PushCard) string {
 	head := strings.TrimSpace(card.Tag)
 	if card.Title != "" {
 		if head != "" {
-			head += "：" + card.Title
+			head += ": " + card.Title
 		} else {
 			head = card.Title
 		}
@@ -93,19 +93,19 @@ func discordApprovalContent(card *PushCard) string {
 		lines = append(lines, card.Body)
 	}
 	if card.Reason != "" {
-		lines = append(lines, "原因："+card.Reason)
+		lines = append(lines, "Reason: "+card.Reason)
 	}
 	if card.Required != "" {
-		lines = append(lines, card.requiredLabel()+"："+card.Required)
+		lines = append(lines, card.requiredLabel()+": "+card.Required)
 	}
 	for _, row := range card.Rows {
-		lines = append(lines, row[0]+"："+row[1])
+		lines = append(lines, row[0]+": "+row[1])
 	}
 	if card.Hint != "" {
 		lines = append(lines, card.Hint)
 	}
 	if card.DetailsURL != "" {
-		lines = append(lines, "查看详情：", card.DetailsURL)
+		lines = append(lines, "View details:", card.DetailsURL)
 	}
 	return strings.Join(lines, "\n")
 }

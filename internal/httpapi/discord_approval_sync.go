@@ -59,7 +59,7 @@ func (h *assistantHandlers) editDiscordDeliveryCard(ctx context.Context, bot dom
 	}
 	content := strings.TrimSpace(status)
 	if content == "" {
-		content = "已处理，请到平台查看运行状态。"
+		content = "Handled; check the run status on the platform."
 	}
 	if err := botinteraction.EditDiscordMessage(ctx, "", secret, delivery.TargetID, delivery.PlatformMessageID, content, botinteraction.DiscordDisabledComponents()); err != nil {
 		log.Printf("discord approval card edit failed")

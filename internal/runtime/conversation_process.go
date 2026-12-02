@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -74,10 +75,80 @@ type ConversationCommand struct {
 	Interactive        bool
 
 	ProjectCredentialEnv map[string]string `json:"projectCredentialEnv,omitempty"`
+	// WorkingDirRel is an optional path under the conversation ws/ mount
+	// (or the seatbelt run workspace). Empty keeps today's workspace root cwd.
+	WorkingDirRel string `json:"workingDirRel,omitempty"`
 }
 
 func ConversationCommandFor(command CommandSpec, credentials RunCredentials) *ConversationCommand {
 	return &ConversationCommand{Argv: command.Argv, Provider: command.Provider, Bindings: command.CredentialBindings, Environment: CommandEnvironment(command), ExtraCredentialEnv: command.ExtraCredentialEnv, AgentCLI: command.AgentCLI, Credentials: credentials, Interactive: command.Stdin != nil}
+}
+
+// ConversationWorkingDirRel accepts a workspace-relative path for the native
+// CLI cwd. Absolute paths, traversal, backslashes and NUL are rejected so the
+// process cannot escape the conversation ws/ mount.
+func ConversationWorkingDirRel(raw string) string {
+	value := strings.TrimSpace(raw)
+	if value == "" || value == "." {
+		return ""
+	}
+	if strings.ContainsRune(value, 0) || strings.Contains(value, `\`) || strings.HasPrefix(value, "/") || filepath.IsAbs(value) {
+		return ""
+	}
+	parts := strings.Split(value, "/")
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return ""
+		}
+	}
+	return strings.Trim(value, "/")
+}
+
+// ResolveConversationWorkingDir joins a sanitized WorkingDirRel under the
+// conversation workspace mount. Missing subfolders are created with MkdirAll
+// inside that mount; a missing top-level checkout falls back to the mount root
+// with a clear error so the CLI does not start with a broken cwd.
+func ResolveConversationWorkingDir(base, rel string) (string, error) {
+	base = filepath.Clean(strings.TrimSpace(base))
+	if base == "" || base == "." {
+		return "", fmt.Errorf("conversation working directory base is empty")
+	}
+	rel = ConversationWorkingDirRel(rel)
+	if rel == "" {
+		return base, nil
+	}
+	target := filepath.Join(base, filepath.FromSlash(rel))
+	target = filepath.Clean(target)
+	inside, err := filepath.Rel(base, target)
+	if err != nil || inside == ".." || strings.HasPrefix(inside, ".."+string(os.PathSeparator)) || filepath.IsAbs(inside) {
+		return "", fmt.Errorf("conversation working directory %q escapes workspace mount %q", rel, base)
+	}
+	if st, err := os.Stat(target); err == nil {
+		if !st.IsDir() {
+			return "", fmt.Errorf("conversation working directory %q is not a directory", rel)
+		}
+		return target, nil
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("conversation working directory %q: %w", rel, err)
+	}
+
+	first, rest, hasRest := strings.Cut(rel, "/")
+	checkout := filepath.Join(base, filepath.FromSlash(first))
+	if st, err := os.Stat(checkout); err != nil {
+		if os.IsNotExist(err) {
+			return base, fmt.Errorf("scoped repository checkout %q is missing under the workspace; staying at workspace root", first)
+		}
+		return "", fmt.Errorf("scoped repository checkout %q: %w", first, err)
+	} else if !st.IsDir() {
+		return "", fmt.Errorf("scoped repository checkout %q is not a directory", first)
+	}
+	if !hasRest || rest == "" {
+		return checkout, nil
+	}
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		return checkout, fmt.Errorf("create conversation working directory %q: %w; falling back to checkout %q", rel, err, first)
+	}
+	return target, nil
 }
 
 type ConversationProcessResult struct {
@@ -669,6 +740,16 @@ func (p *ConversationProcessPool) start(ctx context.Context, root, workspace str
 			proc.workspace = command.WorkingDir
 			proc.mu.Unlock()
 		}
+	}
+	if rel := ConversationWorkingDirRel(req.Command.WorkingDirRel); rel != "" {
+		resolved, resolveErr := ResolveConversationWorkingDir(command.WorkingDir, rel)
+		if resolved == "" {
+			return ConversationProcessResult{}, resolveErr
+		}
+		if resolveErr != nil {
+			log.Printf("conversation working dir: %v", resolveErr)
+		}
+		command.WorkingDir = resolved
 	}
 	command.OwnProcessGroup = true
 	if spec != nil {

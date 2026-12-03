@@ -57,7 +57,10 @@ func (h *runsHandlers) analytics(c *gin.Context) {
 		filter.To = value
 	}
 	if filter.Origin != "" && filter.Origin != "all" && filter.Origin != "internal" && filter.Origin != "external" {
-		c.JSON(400, gin.H{"error": "origin 必须为 all、internal 或 external"})
+		c.JSON(400, gin.H{"error": "origin must be all, internal or external"})
+		return
+	}
+	if !h.restrictAnalyticsFilter(c, &filter) {
 		return
 	}
 	snap := h.repo.Analytics(filter)
@@ -69,7 +72,22 @@ func (h *runsHandlers) analytics(c *gin.Context) {
 }
 
 func (h *runsHandlers) workflowMetrics(c *gin.Context) {
-	c.JSON(200, h.repo.WorkflowMetricsFor(c.Query("projectId")))
+	projectID := strings.TrimSpace(c.Query("projectId"))
+	if projectID != "" && !h.projectReadable(c, projectID) {
+		c.JSON(http.StatusNotFound, gin.H{"error": projectNotFoundMessage})
+		return
+	}
+	if projectID == "" {
+		if set, filter := h.readableProjectIDSet(c); filter {
+			var all []domain.WorkflowMetrics
+			for id := range set {
+				all = append(all, h.repo.WorkflowMetricsFor(id)...)
+			}
+			c.JSON(200, all)
+			return
+		}
+	}
+	c.JSON(200, h.repo.WorkflowMetricsFor(projectID))
 }
 
 func (h *runsHandlers) runs(c *gin.Context) {
@@ -79,10 +97,13 @@ func (h *runsHandlers) runs(c *gin.Context) {
 		if c.Query("responsible") == "me" {
 			user, ok := h.requestUser(r, true)
 			if !ok {
-				c.JSON(401, gin.H{"error": "请先登录"})
+				c.JSON(401, gin.H{"error": "Please log in first"})
 				return
 			}
 			filter.UserID = fmt.Sprint(user.ID)
+		}
+		if !h.restrictAnalyticsFilter(c, &filter) {
+			return
 		}
 		runs, err := h.repo.RunSummariesFor(filter, "")
 		if err != nil {
@@ -97,6 +118,7 @@ func (h *runsHandlers) runs(c *gin.Context) {
 			}
 			visible = append(visible, run)
 		}
+		visible = h.filterRunsByReadAccess(c, visible)
 		c.JSON(200, runSummaries(visible))
 		return
 	}
@@ -141,7 +163,7 @@ func (h *runsHandlers) runs(c *gin.Context) {
 			executionContext.WorkspaceRunID = dispatchConversationWorkspace(h.deps, r, current.ID, req.ProjectID)
 		}
 		if executionContext.ResponsibleUserID == 0 {
-			c.JSON(http.StatusConflict, map[string]string{"error": "手动运行需要登录用户或已配置 Owner 的项目"})
+			c.JSON(http.StatusConflict, map[string]string{"error": "Manually run projects that require a logged in user or a configured Owner"})
 			return
 		}
 		var repositories []domain.RepositoryContext
@@ -149,7 +171,7 @@ func (h *runsHandlers) runs(c *gin.Context) {
 			repositoryID := strings.TrimSpace(project.DefaultRepositoryID)
 			repoDef, found := h.repo.Repository(repositoryID)
 			if !found || repoDef.ProjectID != req.ProjectID {
-				c.JSON(http.StatusConflict, map[string]string{"error": "项目默认代码仓库无效，请重新绑定", "code": "repository_required"})
+				c.JSON(http.StatusConflict, map[string]string{"error": "The project's default code repository is invalid, please rebind it.", "code": "repository_required"})
 				return
 			}
 			repositories = []domain.RepositoryContext{repositoryRunContext(repoDef)}
@@ -286,7 +308,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			}
 			err := h.engine.Approve(id, req.NodeID, req.Context, decisionExpectation(req.NodeID, req.Expected)...)
 			if err == nil {
-				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, req.NodeID, "平台已确认通过，继续流程")
+				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, req.NodeID, "Approved on the platform; continuing the flow.")
 			}
 			respond(c, err)
 		}
@@ -298,7 +320,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			}
 			err := h.engine.Reject(id, req, decisionExpectation(req.NodeID, req.Expected)...)
 			if err == nil {
-				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, req.NodeID, "平台已退回上游")
+				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, req.NodeID, "Sent back upstream for rework on the platform.")
 			}
 			respond(c, err)
 		}
@@ -313,7 +335,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			}
 			err := h.engine.RetryContext(c.Request.Context(), id, req.NodeID, req.Reason, req.Context, decisionExpectation(req.NodeID, req.Expected)...)
 			if err == nil {
-				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, req.NodeID, "平台已重试当前节点")
+				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, req.NodeID, "Retrying the current node from the platform.")
 			}
 			respond(c, err)
 		}
@@ -324,14 +346,14 @@ func (h *runsHandlers) run(c *gin.Context) {
 		if decode(c, &req) {
 			err := h.engine.DeclineRetry(id, req.NodeID)
 			if err == nil {
-				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, req.NodeID, "平台已选择不再重试")
+				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, req.NodeID, "Platform chose not to retry.")
 			}
 			respond(c, err)
 		}
 	case "/api/runs/:id/cancel":
 		err := h.engine.Cancel(id)
 		if err == nil {
-			h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, "", "平台已取消整次运行")
+			h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, "", "Platform cancelled the whole run.")
 		}
 		respond(c, err)
 	case "/api/runs/:id/pause":
@@ -347,7 +369,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			}
 			err := h.engine.ResumePausedContext(c.Request.Context(), id, req.Context)
 			if err == nil {
-				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, "", "平台已继续运行")
+				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, "", "Platform resumed the run.")
 			}
 			respond(c, err)
 		}
@@ -361,7 +383,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			}
 			err := h.engine.Pass(id, req.NodeID, req.Context)
 			if err == nil {
-				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, req.NodeID, "平台已手动通过节点")
+				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, req.NodeID, "Platform passed the node manually.")
 			}
 			respond(c, err)
 		}

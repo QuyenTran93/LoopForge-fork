@@ -146,7 +146,7 @@ func (r SendResult) err() error {
 	if r.SafeDetail != "" {
 		return errors.New(r.SafeDetail)
 	}
-	return errors.New("回复发送失败：" + string(r.Outcome))
+	return errors.New("reply send failed: " + string(r.Outcome))
 }
 
 // Channel is one IM platform adapter.
@@ -165,6 +165,14 @@ type Conn interface {
 	Done() <-chan struct{}
 	Reply(context.Context, OutboundMessage) SendResult
 	Close() error
+}
+
+// liveBotConfig is an optional Conn capability: apply non-connection bot
+// fields (allowlists, tenantExpected, names, models, write policy, …) to the
+// live session without canceling the Gateway/Stream connection. Connection-
+// identity fields stay in ConnectionFingerprint and still force reconnect.
+type liveBotConfig interface {
+	refreshBot(domain.NotificationBot)
 }
 
 // PushSender sends proactive notifications through application APIs. It is

@@ -290,6 +290,42 @@ func TestRunnerRegisterDisabledWithoutBootstrapToken(t *testing.T) {
 	}
 }
 
+func TestRunnerDockerInventoryAPISerialization(t *testing.T) {
+	h := newRunnerTestServer(t)
+	runnerID, session := registerTestRunner(t, h)
+	auth := map[string]string{"Authorization": "Bearer " + session}
+
+	list := requestEmptyJSON[[]domain.Runner](t, h, http.MethodGet, "/api/runners", http.StatusOK)
+	if len(list) != 1 || list[0].ID != runnerID || list[0].DockerAvailable != nil {
+		t.Fatalf("legacy register must omit dockerAvailable: %+v", list)
+	}
+
+	rec := requestWithHeaders(t, h, http.MethodPost, "/api/runners/heartbeat", map[string]any{
+		"status": "idle", "runningTasks": 0, "nativeSandboxAvailable": true,
+		"dockerAvailable": false, "dockerReason": "not installed",
+		"runtimes": []domain.RunnerRuntime{{Provider: "mock", BinaryPath: "(builtin)", Status: "online"}},
+	}, auth)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("heartbeat: %d %s", rec.Code, rec.Body.String())
+	}
+	list = requestEmptyJSON[[]domain.Runner](t, h, http.MethodGet, "/api/runners", http.StatusOK)
+	if len(list) != 1 || list[0].DockerAvailable == nil || *list[0].DockerAvailable || list[0].DockerReason != "not installed" {
+		t.Fatalf("docker inventory serialization: %+v", list)
+	}
+
+	rec = requestWithHeaders(t, h, http.MethodPost, "/api/runners/heartbeat", map[string]any{
+		"status": "idle", "runningTasks": 0, "nativeSandboxAvailable": true,
+		"runtimes": []domain.RunnerRuntime{{Provider: "mock", BinaryPath: "(builtin)", Status: "online"}},
+	}, auth)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("legacy heartbeat: %d %s", rec.Code, rec.Body.String())
+	}
+	list = requestEmptyJSON[[]domain.Runner](t, h, http.MethodGet, "/api/runners", http.StatusOK)
+	if len(list) != 1 || list[0].DockerAvailable == nil || *list[0].DockerAvailable {
+		t.Fatalf("omitted dockerAvailable must preserve stored value: %+v", list)
+	}
+}
+
 func TestRunnerTaskEndToEnd(t *testing.T) {
 	h := newRunnerTestServer(t)
 	// Keep the long poll short so the empty-claim check does not stall.
@@ -572,7 +608,7 @@ func TestRunnerClaimRejectsQueuedUnsupportedSandboxes(t *testing.T) {
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &response) != nil || response.Task.ID != domain.SandboxDriverNative {
 		t.Fatalf("claim returned %d: %s", rec.Code, rec.Body.String())
 	}
-	if old, _ := st.RunnerTask("old-local"); old.Status != domain.RunnerTaskFailed || !strings.Contains(old.Error, "已移除的 local") {
+	if old, _ := st.RunnerTask("old-local"); old.Status != domain.RunnerTaskFailed || !strings.Contains(old.Error, "removed local") {
 		t.Fatalf("legacy task status = %q, error = %q", old.Status, old.Error)
 	}
 	for _, id := range []string{"privileged", "privileged-action"} {

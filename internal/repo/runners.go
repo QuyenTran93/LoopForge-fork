@@ -238,6 +238,9 @@ func runnerWriteValues(v domain.Runner) (map[string]any, error) {
 		"id": v.ID, "name": v.Name, "status": v.Status, "os": v.OS, "arch": v.Arch,
 		"runner_version": v.RunnerVersion, "labels": jsonBytes(v.Labels), "max_concurrency": v.MaxConcurrency,
 		"native_sandbox_available": v.NativeSandboxAvailable,
+		"docker_available":         v.DockerAvailable,
+		"docker_version":           v.DockerVersion,
+		"docker_reason":            v.DockerReason,
 		"owner_user_id":            nullableInt64(v.OwnerUserID), "session_token_hash": v.SessionTokenHash,
 		"session_expires_at": v.SessionExpiresAt, "runtimes": jsonBytes(v.Runtimes),
 		"last_seen_at": v.LastSeenAt, "created_at": timePtr(v.CreatedAt), "updated_at": timePtr(v.UpdatedAt),
@@ -250,7 +253,7 @@ func runnerWriteValues(v domain.Runner) (map[string]any, error) {
 // interleave with an admission decision on the same machine.
 func (r *RunnersRepo) SetRunnerRunLimit(id string, limit int) error {
 	if limit < 0 {
-		return fmt.Errorf("最多同时运行条数需为非负整数（0 表示不限制）")
+		return fmt.Errorf("Max concurrent runs must be a non-negative integer (0 means unlimited)")
 	}
 	var value any
 	if limit > 0 {
@@ -292,7 +295,7 @@ func platformRunnerRunLimit(tx *gorm.DB) (int, error) {
 
 func (r *RunnersRepo) SetPlatformRunnerRunLimit(limit int, actorUserID int64) error {
 	if limit < 0 {
-		return fmt.Errorf("最多同时运行条数需为非负整数（0 表示不限制）")
+		return fmt.Errorf("Max concurrent runs must be a non-negative integer (0 means unlimited)")
 	}
 	return r.DB.Transaction(func(tx *gorm.DB) error {
 		if err := lockAdmissionGate(r.deps, tx, PlatformAdmissionBucketKey); err != nil {
@@ -321,6 +324,9 @@ func runnerFromRow(row runnerRow) domain.Runner {
 		ID: row.ID, Name: row.Name, Status: row.Status, OS: row.OS, Arch: row.Arch,
 		RunnerVersion: row.RunnerVersion, MaxConcurrency: row.MaxConcurrency,
 		NativeSandboxAvailable: row.NativeSandboxAvailable,
+		DockerAvailable:        row.DockerAvailable,
+		DockerVersion:          row.DockerVersion,
+		DockerReason:           row.DockerReason,
 		AllowPrivilegedSandbox: row.AllowPrivilegedSandbox,
 		SessionTokenHash:       row.SessionTokenHash,
 	}
@@ -388,10 +394,20 @@ func (r *RunnersRepo) RunnerSessionByHash(hash string) (domain.Runner, bool) {
 	return runnerFromRow(row), true
 }
 
+// RunnerHeartbeatInventory is the additive capability payload a daemon may
+// include with a heartbeat. Docker fields are optional so older runners that
+// omit them keep their last known value (or unknown).
+type RunnerHeartbeatInventory struct {
+	NativeSandboxAvailable bool
+	DockerAvailable        *bool
+	DockerVersion          string
+	DockerReason           string
+}
+
 // RunnerHeartbeat records liveness and the latest runtime inventory. The
-// server-side disabled flag survives: a CLI disabled from the 执行器 page
+// server-side disabled flag survives: a CLI disabled from the Executors page
 // stays disabled even though the daemon keeps reporting it online.
-func (r *RunnersRepo) RunnerHeartbeat(id string, runtimes []domain.RunnerRuntime, version string, nativeSandboxAvailable bool, now, sessionExpiresAt time.Time) error {
+func (r *RunnersRepo) RunnerHeartbeat(id string, runtimes []domain.RunnerRuntime, version string, inventory RunnerHeartbeatInventory, now, sessionExpiresAt time.Time) error {
 	current, ok := r.runnerRow(id)
 	disabled := map[string]bool{}
 	authModes := map[string]string{}
@@ -424,9 +440,14 @@ func (r *RunnersRepo) RunnerHeartbeat(id string, runtimes []domain.RunnerRuntime
 		return err
 	}
 	updates := map[string]any{
-		"native_sandbox_available": nativeSandboxAvailable,
+		"native_sandbox_available": inventory.NativeSandboxAvailable,
 		"status":                   domain.RunnerStatusOnline, "last_seen_at": now, "runtimes": string(raw),
 		"session_expires_at": sessionExpiresAt, "updated_at": now,
+	}
+	if inventory.DockerAvailable != nil {
+		updates["docker_available"] = *inventory.DockerAvailable
+		updates["docker_version"] = strings.TrimSpace(inventory.DockerVersion)
+		updates["docker_reason"] = strings.TrimSpace(inventory.DockerReason)
 	}
 	if version = strings.TrimSpace(version); version != "" {
 		updates["runner_version"] = version
@@ -449,10 +470,10 @@ func (r *RunnersRepo) SetRunnerRuntimeAuthMode(runnerID, provider, authMode stri
 		return fmt.Errorf("invalid runtime auth mode %q", authMode)
 	}
 	if strings.EqualFold(provider, "codebuddy") && authMode != domain.RuntimeAuthPersonal {
-		return fmt.Errorf("CodeBuddy 仅支持个人凭证")
+		return fmt.Errorf("CodeBuddy only supports personal credentials")
 	}
 	if domain.IsAgentCLIKind(provider) && !domain.SupportsRunnerLogin(provider) && authMode != domain.RuntimeAuthPersonal {
-		return fmt.Errorf("%s 仅支持个人凭证", provider)
+		return fmt.Errorf("%s only supports personal credentials", provider)
 	}
 	return r.updateRunnerRuntimes(runnerID, func(runtimes []domain.RunnerRuntime) (bool, error) {
 		found := false
@@ -964,7 +985,7 @@ func (r *RunnersRepo) DeregisterRunner(id string, now time.Time) error {
 	})
 }
 
-// ---------- default execution machine (执行机器) ----------
+// ---------- default execution machine (runner) ----------
 
 // DefaultRunner returns the user's default execution machine, if any. An
 // empty result means the cloud mode (control-plane sandbox + platform API

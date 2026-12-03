@@ -82,6 +82,8 @@ type AgentToolSession struct {
 	// read the request before the saved session.
 	turnMessages     []assistantMessage
 	SandboxProfileID string
+	RepositoryID     string
+	RepositoryPath   string
 	// workspaceRunID is the one workspace an ordinary conversation is bound
 	// to: one it opened itself, or the LOOP run of an issue.
 	workspaceRunID string
@@ -253,7 +255,7 @@ func (s *AgentToolSession) addReplyFile(name, mimeType string, data []byte, limi
 		files++
 	}
 	if limited && files >= agentReplyFileLimit {
-		return fmt.Errorf("每轮最多附 %d 个文件", agentReplyFileLimit)
+		return fmt.Errorf("Attach a maximum of %d files per round", agentReplyFileLimit)
 	}
 	s.replyFiles = append(s.replyFiles, agentReplyFile{Name: name, MimeType: mimeType, Data: data})
 	return nil

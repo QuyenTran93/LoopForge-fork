@@ -83,7 +83,14 @@ func testScheduleJobUsesSaversDefaultRunnerLogin(t *testing.T, cliEngine string)
 	for _, test := range []struct {
 		query string
 		want  bool
-	}{{"", false}, {"?schedule=1&projectId=workbench", true}, {"?schedule=1&projectId=platform", false}} {
+	}{
+		// Owned / shared usable runners open the selector without ?schedule=1.
+		{"", true},
+		{"?projectId=workbench", true},
+		{"?schedule=1&projectId=workbench", true},
+		{"?projectId=platform", false},
+		{"?schedule=1&projectId=platform", false},
+	} {
 		c, rec := workbenchContext(saver, http.MethodGet, "/api/assistant/models"+test.query, &bytes.Buffer{})
 		h.models(c)
 		var catalog assistantModelCatalog
@@ -93,8 +100,12 @@ func testScheduleJobUsesSaversDefaultRunnerLogin(t *testing.T, cliEngine string)
 		hasEngine := slices.ContainsFunc(catalog.Models, func(m assistantModel) bool {
 			return m.Engine == cliEngine
 		})
-		if rec.Code != http.StatusOK || hasEngine != test.want {
-			t.Fatalf("catalog %q lists keyless %s models = %v, status = %d", test.query, cliEngine, hasEngine, rec.Code)
+		engineConfigured := slices.ContainsFunc(catalog.Engines, func(e assistantEngineOption) bool {
+			return e.ID == cliEngine && e.Configured
+		})
+		if rec.Code != http.StatusOK || hasEngine != test.want || engineConfigured != test.want {
+			t.Fatalf("catalog %q lists keyless %s models=%v configured=%v, want %v, status=%d",
+				test.query, cliEngine, hasEngine, engineConfigured, test.want, rec.Code)
 		}
 	}
 
@@ -194,7 +205,7 @@ func testScheduleJobUsesSaversDefaultRunnerLogin(t *testing.T, cliEngine string)
 		}
 		return "云端巡检完成", keyError
 	}
-	if _, err := h.prepareScheduleJob(saved); err == nil || !strings.Contains(err.Error(), "已离线。未配置 "+assistantEngineLabel(cliEngine)+" API Key") || keyAttempts != 0 {
+	if _, err := h.prepareScheduleJob(saved); err == nil || !strings.Contains(err.Error(), "is offline") || !strings.Contains(err.Error(), assistantEngineLabel(cliEngine)+" API Key") || keyAttempts != 0 {
 		t.Fatalf("offline runner without a key = %v, attempts = %d", err, keyAttempts)
 	}
 
@@ -219,8 +230,8 @@ func testScheduleJobUsesSaversDefaultRunnerLogin(t *testing.T, cliEngine string)
 	}
 
 	keyError = assistantCredentialError{engine: cliEngine}
-	if _, err := h.prepareScheduleJob(saved); err == nil || !strings.Contains(err.Error(), "已离线") ||
-		!strings.Contains(err.Error(), assistantEngineLabel(cliEngine)+" 拒绝了你的 API Key") || keyAttempts != 2 {
+	if _, err := h.prepareScheduleJob(saved); err == nil || !strings.Contains(err.Error(), "is offline") ||
+		!strings.Contains(err.Error(), assistantEngineLabel(cliEngine)+" rejected your API Key") || keyAttempts != 2 {
 		t.Fatalf("offline fallback with rejected key = %v, attempts = %d", err, keyAttempts)
 	}
 

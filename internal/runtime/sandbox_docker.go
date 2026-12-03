@@ -117,30 +117,6 @@ var dockerAvailable = sync.OnceValue(func() bool {
 	return err == nil
 })
 
-var dockerReady struct {
-	sync.Mutex
-	checked time.Time
-	ok      bool
-}
-
-// DockerReady reports whether the Docker daemon answers, cached for a minute
-// because the UI asks on every page load.
-func DockerReady() bool {
-	dockerReady.Lock()
-	defer dockerReady.Unlock()
-	if time.Since(dockerReady.checked) < time.Minute {
-		return dockerReady.ok
-	}
-	ok := false
-	if dockerAvailable() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		ok = exec.CommandContext(ctx, "docker", "version", "--format", "{{.Server.Version}}").Run() == nil
-		cancel()
-	}
-	dockerReady.checked, dockerReady.ok = time.Now(), ok
-	return ok
-}
-
 func (s *dockerSandbox) Exec(ctx context.Context, command CommandSpec, sink EventSink) (string, error) {
 	if err := s.ensureStarted(ctx); err != nil {
 		return "", fmt.Errorf("%w: %w", errProcessNotStarted, &ConversationWorkspaceSetupError{Cause: err})
@@ -222,7 +198,7 @@ func (s *dockerSandbox) execOnce(ctx context.Context, command CommandSpec, sink 
 			defer cancel()
 			stopArgs := append(append(append([]string{"exec"}, toolchain...), s.name), dockerConversationStopArgv(processFile)...)
 			if stopErr := exec.CommandContext(stopCtx, "docker", stopArgs...).Run(); stopErr != nil {
-				err = errors.Join(err, fmt.Errorf("停止 CLI 子进程失败: %w", stopErr))
+				err = errors.Join(err, fmt.Errorf("Failed to stop CLI child process: %w", stopErr))
 			}
 		}()
 	}
@@ -301,7 +277,7 @@ func (s *dockerSandbox) prepareSOPCLI(ctx context.Context, command CommandSpec) 
 		return command, "", nil
 	}
 	if !isDockerCLIMissing(err) {
-		return command, "", fmt.Errorf("探测沙箱 CLI %s 失败：%w: %s", spec.Binary, err, conversationSetupOutput(output))
+		return command, "", fmt.Errorf("Failed to probe sandbox CLI %s: %w: %s", spec.Binary, err, conversationSetupOutput(output))
 	}
 	// The published image can use the existing, shared host installations.
 	// Other sandboxes prepare the official CLI in the current container.
@@ -852,6 +828,13 @@ func (s *dockerSandbox) start(ctx context.Context, mode dockerStartMode) error {
 	if mode == dockerStartReuse && s.started {
 		return nil
 	}
+	if status := DetectDocker(ctx); !status.Available {
+		reason := strings.TrimSpace(status.Reason)
+		if reason == "" {
+			reason = "not installed or not reachable"
+		}
+		return fmt.Errorf("Docker is not installed (or not reachable) on this runner (%s); install Docker or choose another runner", reason)
+	}
 	name, workspace, p := s.name, s.workspace, s.profile
 	if p.Privileged {
 		if err := checkPrivilegedSandbox(ctx, s.privilegedSetting); err != nil {
@@ -942,8 +925,11 @@ func (s *dockerSandbox) start(ctx context.Context, mode dockerStartMode) error {
 		if relayNetwork != "" {
 			network = relayNetwork
 		}
-		args = append(args, "--add-host", "host.docker.internal:host-gateway")
 	}
+	// Git credential / conversation relays advertise host.docker.internal from the
+	// host. Docker Desktop resolves it natively; plain Docker Engine on Linux does
+	// not, so every docker sandbox needs this mapping (harmless on Desktop).
+	args = append(args, "--add-host", "host.docker.internal:host-gateway")
 	if network != "" {
 		args = append(args, "--network", network)
 	}
@@ -1110,7 +1096,7 @@ func ensureDockerImage(ctx context.Context, workspace string, dockerfile domain.
 	var buildID string
 	if report != nil {
 		buildID = rand.Text()
-		step := "启动构建"
+		step := "Start build"
 		report(domain.WorkspaceImageBuildProgress{ID: buildID, Step: step})
 		watch.OnLine = func(line string) {
 			if next := dockerBuildStep(line); next != "" && next != step {
@@ -1143,7 +1129,7 @@ func dockerBuildWatch(dockerfile domain.DockerfileDefinition) procwatch.Options 
 	if name == "" {
 		name = strings.TrimSpace(dockerfile.ID)
 	}
-	label := "构建沙箱镜像"
+	label := "Build sandbox image"
 	if name != "" {
 		label += " " + name
 	}

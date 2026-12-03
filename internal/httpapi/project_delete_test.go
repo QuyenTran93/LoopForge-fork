@@ -48,7 +48,9 @@ func TestProjectDeleteArchivesAndRestores(t *testing.T) {
 	h := New(s, engine.New(s, runtime.NewManager(filepath.Join(t.TempDir(), "workspaces"))), tracker.NewService(), "", "")
 	listed := func() []string {
 		var ids []string
-		for _, p := range requestJSONAuthed[[]domain.Project](t, h, member, http.MethodGet, "/api/projects", nil, 200) {
+		// Owner sees every project they own; a non-member must not learn about
+		// private projects through the list after another one is archived.
+		for _, p := range requestJSONAuthed[[]domain.Project](t, h, owner, http.MethodGet, "/api/projects", nil, 200) {
 			ids = append(ids, p.ID)
 		}
 		return ids
@@ -66,7 +68,7 @@ func TestProjectDeleteArchivesAndRestores(t *testing.T) {
 		t.Fatal(err)
 	}
 	blocked := requestJSONAuthed[map[string]string](t, h, owner, http.MethodDelete, "/api/projects/okr-system", nil, 409)
-	if !strings.Contains(blocked["error"], "1 个未结束的运行") || !strings.Contains(blocked["error"], "「每日同步」") {
+	if !strings.Contains(blocked["error"], "1 unfinished runs") || !strings.Contains(blocked["error"], `"每日同步"`) {
 		t.Fatalf("blockers not explained: %v", blocked)
 	}
 	run.Status = "succeeded"
@@ -90,7 +92,7 @@ func TestProjectDeleteArchivesAndRestores(t *testing.T) {
 	}
 	// The id stays taken: re-creating or editing it must not silently restore.
 	conflict := requestJSONAuthed[map[string]string](t, h, owner, http.MethodPut, "/api/projects", domain.Project{ID: "okr-system", Name: "OKR系统2"}, 409)
-	if !strings.Contains(conflict["error"], "已删除") {
+	if !strings.Contains(conflict["error"], "was deleted") {
 		t.Fatalf("conflict = %v", conflict)
 	}
 	// A client cannot archive or unarchive through the save body either.
@@ -113,12 +115,12 @@ func TestProjectDeleteArchivesAndRestores(t *testing.T) {
 
 func TestAssistantTurnContextNamesTheChatProject(t *testing.T) {
 	inProject := assistantTurnContext(assistantRequest{ProjectID: "skillhub"})
-	for _, want := range []string{"本对话属于项目 skillhub", "不要说没有选中项目", "不归属当前项目", "projects_delete", "提供完整仓库地址", "repositories_save"} {
+	for _, want := range []string{"This conversation belongs to project skillhub", "do not say no project is selected", "does not belong to the current project", "projects_delete", "provide the full repository URL", "repositories_save"} {
 		if !strings.Contains(inProject, want) {
 			t.Errorf("project chat context missing %q", want)
 		}
 	}
-	if global := assistantTurnContext(assistantRequest{}); !strings.Contains(global, "没有绑定项目") || strings.Contains(global, "本对话属于项目") {
+	if global := assistantTurnContext(assistantRequest{}); !strings.Contains(global, "not bound to a project") || strings.Contains(global, "This conversation belongs to project") {
 		t.Errorf("global chat context = %q", global)
 	}
 }

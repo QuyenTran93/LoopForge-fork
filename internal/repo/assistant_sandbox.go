@@ -20,6 +20,20 @@ func (r *AssistantRepo) SetAssistantSessionSandbox(userID int64, id, sandboxID s
 	})
 }
 
+// SetAssistantSessionRepository locks the same way as the sandbox setter. A
+// bound workspace freezes the pick: callers must reject a different choice
+// before invoking this.
+func (r *AssistantRepo) SetAssistantSessionRepository(userID int64, id, repositoryID, repositoryPath string) error {
+	return r.updateAssistantWorkspaceSettings(userID, id, func(s *domain.AssistantSession) error {
+		s.RepositoryID = strings.TrimSpace(repositoryID)
+		s.RepositoryPath = strings.TrimSpace(repositoryPath)
+		if s.RepositoryID == "" {
+			s.RepositoryPath = ""
+		}
+		return nil
+	})
+}
+
 func (r *AssistantRepo) SetAssistantSessionProjectCredentials(userID int64, id, projectID string, ids []string) error {
 	return r.updateAssistantWorkspaceSettings(userID, id, func(s *domain.AssistantSession) error {
 		if s.ProjectID != projectID {
@@ -59,11 +73,11 @@ func (r *AssistantRepo) updateAssistantWorkspaceSettings(userID int64, id string
 	return r.DB.Transaction(func(tx *gorm.DB) error {
 		var row assistantSessionRow
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND user_id = ?", assistantRecordID(id), userID).Take(&row).Error; err != nil {
-			return fmt.Errorf("会话不存在")
+			return fmt.Errorf("Session does not exist")
 		}
 		s := decodeAssistantSession(row)
 		if s.Shared || s.RunID != "" {
-			return fmt.Errorf("任务会话使用任务的运行环境，不能切换")
+			return fmt.Errorf("Task sessions use the task runtime and cannot switch")
 		}
 		var generation assistantGenerationRow
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("session_id = ?", row.ID).Take(&generation).Error
@@ -71,7 +85,7 @@ func (r *AssistantRepo) updateAssistantWorkspaceSettings(userID int64, id string
 			return err
 		}
 		if err == nil && generation.Status == "running" {
-			return fmt.Errorf("生成期间不能切换运行环境")
+			return fmt.Errorf("Cannot switch runtime while generating")
 		}
 		if err := update(&s); err != nil {
 			return err

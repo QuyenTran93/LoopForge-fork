@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/engine"
 	"agentflow/internal/repo"
 	"agentflow/internal/schedule"
 )
@@ -56,7 +58,7 @@ func validateScheduledRunDrafts(ctx context.Context, drafts []assistantDraft) er
 	for _, draft := range drafts {
 		switch draft.Tool {
 		case "issues_dispatch", "runs_start", "runs_retry":
-			return fmt.Errorf("本次草稿未执行。请直接调用 agentflow__%s 获取运行 ID；按任务要求等待结果时，继续用 agentflow__runs_wait 查询同一 ID", draft.Tool)
+			return fmt.Errorf("This draft was not executed. Call agentflow__%s directly to get a run ID; when the task requires waiting for results, keep querying the same ID with agentflow__runs_wait", draft.Tool)
 		}
 	}
 	return nil
@@ -82,14 +84,14 @@ func (h *assistantHandlers) runScheduleJobPromptReporting(job domain.ScheduleJob
 
 func (h *assistantHandlers) runScheduleJobPromptResult(job domain.ScheduleJob, opened func(sessionID string)) (result schedule.AssistantRunResult, err error) {
 	if h == nil || h.repo == nil {
-		return result, fmt.Errorf("未连接数据源")
+		return result, fmt.Errorf("Data source not connected")
 	}
 	ctx := withAssistantExecMode(context.Background(), assistantExecModeForApproval(AssistantApprovalAuto))
 	prompt := strings.TrimSpace(job.AssistantPrompt)
 	if job.SharedTaskID != "" {
 		version, verr := h.repo.SharedScheduleVersion(job.SharedTaskID, job.SharedTaskVersion)
 		if verr != nil {
-			return result, fmt.Errorf("读取订阅版本失败：%w", verr)
+			return result, fmt.Errorf("Failed to read subscription version: %w", verr)
 		}
 		prompt, _, err = version.Render(job.ParameterValues)
 		if err != nil {
@@ -114,7 +116,7 @@ func (h *assistantHandlers) runScheduleJobPromptResult(job domain.ScheduleJob, o
 		// allows, and never silently switches to another one.
 		allowed, ok := assistantSponsoredModelFor(shared, scheduleSharedRequestedModel(model))
 		if !ok {
-			return result, fmt.Errorf("定时任务使用平台共享 Key 执行，只能用平台管理员允许的模型（%s），任务指定的 %s 不在其中，本次没有运行；请在定时任务里改选允许的模型，或在个人配置中填写自己的 Key", strings.Join(shared, "、"), model)
+			return result, fmt.Errorf("Scheduled tasks run with the platform shared Key and may only use admin-allowed models (%s); the task's %s is not among them, so this run did not start. Pick an allowed model in the scheduled task, or add your own Key in personal settings", strings.Join(shared, ", "), model)
 		}
 		model = allowed
 	}
@@ -146,7 +148,7 @@ func (h *assistantHandlers) runScheduleJobPromptResult(job domain.ScheduleJob, o
 			return result, fmt.Errorf("%s", msg)
 		}
 		if errors.Is(err, context.Canceled) {
-			return result, fmt.Errorf("生成已停止")
+			return result, fmt.Errorf("Generation stopped")
 		}
 		return result, err
 	}
@@ -169,7 +171,7 @@ func (h *assistantHandlers) normalizeScheduledReferencesIn(ctx context.Context, 
 		return nil, nil
 	}
 	if len(refs) > 12 {
-		return nil, fmt.Errorf("AI 定时任务最多引用 12 个项目资产")
+		return nil, fmt.Errorf("AI scheduled tasks may reference at most 12 project assets")
 	}
 	// Scheduled prompts use the same reference resolver as the homepage. The
 	// stricter shareability check is applied only when a job is published as a
@@ -180,10 +182,10 @@ func (h *assistantHandlers) normalizeScheduledReferencesIn(ctx context.Context, 
 	for _, raw := range refs {
 		typ, id := strings.TrimSpace(raw.Type), strings.TrimSpace(raw.ID)
 		if !allowed[typ] {
-			return nil, fmt.Errorf("定时任务引用的项目资产类型无效")
+			return nil, fmt.Errorf("Invalid project asset type referenced by scheduled task")
 		}
 		if id == "" {
-			return nil, fmt.Errorf("定时任务引用的项目资产无效")
+			return nil, fmt.Errorf("Invalid project asset referenced by scheduled task")
 		}
 		key := typ + "\x00" + id
 		if seen[key] {
@@ -192,7 +194,7 @@ func (h *assistantHandlers) normalizeScheduledReferencesIn(ctx context.Context, 
 		seen[key] = true
 		canonical, _, err := h.workbenchReference(domain.AssistantReference{Type: typ, ID: id}, projectID)
 		if err != nil {
-			return nil, fmt.Errorf("定时任务引用资产 %s/%s 不可用：%w", typ, id, err)
+			return nil, fmt.Errorf("Scheduled-task referenced asset %s/%s unavailable: %w", typ, id, err)
 		}
 		out = append(out, domain.AssistantReference{Type: canonical.Type, ID: canonical.ID})
 	}
@@ -280,35 +282,35 @@ func (h *assistantHandlers) scheduleJobAssistantUser(job domain.ScheduleJob, mod
 		}
 	}
 	if assistantModelUnspecified(model) {
-		return domain.User{}, nil, fmt.Errorf("项目 Owner 缺少可用的执行器凭据。请编辑并保存一次任务，以你的凭据执行")
+		return domain.User{}, nil, fmt.Errorf("The project Owner lacks usable executor credentials. Edit and save the task once to run with your credentials")
 	}
-	return domain.User{}, nil, fmt.Errorf("项目 Owner 缺少 %s 凭据。请编辑并保存一次任务，以你的凭据执行", assistantEngineLabel(engine))
+	return domain.User{}, nil, fmt.Errorf("The project Owner lacks %s credentials. Edit and save the task once to run with your credentials", assistantEngineLabel(engine))
 }
 
 // scheduleJobRunAsUser runs a bound job as that member while they can still
 // write to the project.
 func (h *assistantHandlers) scheduleJobRunAsUser(job domain.ScheduleJob, model string) (domain.User, []string, error) {
-	name := firstNonEmpty(job.RunAsName, fmt.Sprintf("用户 %d", job.RunAsUserID))
+	name := firstNonEmpty(job.RunAsName, fmt.Sprintf("user %d", job.RunAsUserID))
 	user, ok := h.repo.User(job.RunAsUserID)
 	if !ok {
-		return domain.User{}, nil, fmt.Errorf("任务保存人 %s 的账号已不存在，请编辑并保存一次任务，以你的凭据执行", name)
+		return domain.User{}, nil, fmt.Errorf("Task saver %s's account no longer exists; edit and save the task once to run with your credentials", name)
 	}
 	if !scheduleProjectWriter(h.repo, job.ProjectID, user) {
-		return domain.User{}, nil, fmt.Errorf("%s 已不是该项目的可写成员，请编辑并保存一次任务，以你的凭据执行", name)
+		return domain.User{}, nil, fmt.Errorf("%s is no longer a writable member of this project; edit and save the task once to run with your credentials", name)
 	}
 	engine, _ := assistantModelEngine(scheduledAssistantDefault(h.repo, user, job.ProjectID, model))
 	runUser, shared, ok := scheduleCredentialUser(h.repo, user, job.ProjectID, engine)
 	if !ok {
 		if assistantModelUnspecified(model) {
-			return domain.User{}, nil, fmt.Errorf("任务保存人 %s 缺少可用的执行器凭据，请在个人配置中设置", name)
+			return domain.User{}, nil, fmt.Errorf("Task saver %s lacks usable executor credentials; set them in personal settings", name)
 		}
 		if assistantSupportsRunnerLogin(engine) {
-			return domain.User{}, nil, fmt.Errorf("任务保存人 %s 缺少 %s 凭据，请将其默认执行机器共享给该项目并启用账号登录，或在个人配置填写 API Key", name, assistantEngineLabel(engine))
+			return domain.User{}, nil, fmt.Errorf("Task saver %s is missing %s credentials; share their default execution machine with this project and enable account login, or enter an API Key in personal settings", name, assistantEngineLabel(engine))
 		}
 		if engine != assistantEngineCodeBuddy {
-			return domain.User{}, nil, fmt.Errorf("执行提示词需要 %s 的 %s API Key：请在该账号的个人配置中配置", name, assistantEngineLabel(engine))
+			return domain.User{}, nil, fmt.Errorf("Running the prompt needs %s's %s API Key: configure it in that account's personal settings", name, assistantEngineLabel(engine))
 		}
-		return domain.User{}, nil, fmt.Errorf("执行提示词需要 %s 的 CodeBuddy API Key，平台也没有配置共享 Key：请在该账号的个人配置中配置，或联系平台管理员配置共享 Key", name)
+		return domain.User{}, nil, fmt.Errorf("Running the prompt needs %s's CodeBuddy API Key, and the platform has no shared Key either: configure it in that account's personal settings, or ask a platform admin to configure a shared Key", name)
 	}
 	return runUser, shared, nil
 }
@@ -330,6 +332,92 @@ func scheduleLoginRunner(r *repo.Store, userID int64, projectID, engine string) 
 		return domain.Runner{}
 	}
 	return machine
+}
+
+// applyAssistantRunnerLogin marks CLIs that any usable online runner can run
+// with account login as configured (shared ExecutorCLIStatuses helper), and
+// returns that map for model listing. Chat / LOOP designer previously required
+// a personal API Key unless ?schedule=1 applied only the personal default.
+// SOP sharing still uses CanUseRunner via ExecutorCLIStatuses / scheduleLoginRunner;
+// conversation-usable owned runners (CanUseConversationRunner) are also counted
+// so Channels and project chat catalogs match chat runtime when projectId is set.
+func applyAssistantRunnerLogin(r *repo.Store, eng *engine.Engine, userID int64, projectID string, engines []assistantEngineOption) map[string]bool {
+	runnerLogin := make(map[string]bool)
+	if userID <= 0 || len(engines) == 0 {
+		return runnerLogin
+	}
+	var statuses map[string]engine.ExecutorCLIStatus
+	switch {
+	case eng != nil:
+		statuses = eng.ExecutorCLIStatuses(userID, projectID)
+	case r != nil:
+		statuses = engine.ExecutorCLIStatuses(r, userID, projectID)
+	}
+	for i := range engines {
+		id := engines[i].ID
+		status := statuses[id]
+		names := append([]string(nil), status.RunnerNames...)
+		hasRunner := status.Runners > 0 || status.Source == engine.CLISourceRunner ||
+			scheduleLoginRunner(r, userID, projectID, id).ID != ""
+		if convNames := conversationRunnerLoginNames(r, userID, projectID, id); len(convNames) > 0 {
+			hasRunner = true
+			for _, name := range convNames {
+				if !slices.Contains(names, name) {
+					names = append(names, name)
+				}
+			}
+		}
+		if !hasRunner {
+			continue
+		}
+		runnerLogin[id] = true
+		engines[i].Configured = true
+		if status.Source != "" {
+			engines[i].Source = status.Source
+		} else if engines[i].Source == "" {
+			engines[i].Source = engine.CLISourceRunner
+		}
+		engines[i].Runners = len(names)
+		engines[i].RunnerNames = names
+	}
+	return runnerLogin
+}
+
+// conversationRunnerLoginNames lists online account-login runners the caller
+// may use in a chat/Channels turn for projectID (owned in a writable project,
+// or shared). Empty projectID keeps personal owned machines.
+func conversationRunnerLoginNames(r *repo.Store, userID int64, projectID, engineID string) []string {
+	if r == nil || userID <= 0 || !assistantSupportsRunnerLogin(engineID) {
+		return nil
+	}
+	var names []string
+	seen := map[string]bool{}
+	consider := func(machine domain.Runner) {
+		if machine.ID == "" || seen[machine.ID] || machine.Status != domain.RunnerStatusOnline {
+			return
+		}
+		if !machine.SupportsCLISettings() || !machine.SupportsProvider(engineID) {
+			return
+		}
+		// Match engine.runnerProvidesCLI: foreign-owned runner-login stays personal.
+		if machine.RuntimeAuthModeForUser(engineID, userID) != domain.RuntimeAuthLocal {
+			return
+		}
+		if !r.CanUseConversationRunner(machine, projectID, userID) {
+			return
+		}
+		seen[machine.ID] = true
+		name := strings.TrimSpace(machine.Name)
+		if name == "" {
+			name = machine.ID
+		}
+		names = append(names, name)
+	}
+	consider(r.ResolveConversationRunnerDefaults(userID, projectID).Runner)
+	for _, view := range r.RunnersForUser(userID, projectID) {
+		consider(view.Runner)
+	}
+	return names
 }
 
 func scheduleHasPersonalCredential(r *repo.Store, user domain.User, projectID, engine string) bool {

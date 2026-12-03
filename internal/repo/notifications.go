@@ -46,7 +46,7 @@ var (
 	ErrBotConfigChanged = errors.New("config_changed")
 	// ErrBotImmutableField: channel, project or (for new channels) the app
 	// identity cannot change; create a new configuration instead.
-	ErrBotImmutableField = errors.New("机器人渠道、项目和应用标识创建后不可修改，请新建配置")
+	ErrBotImmutableField = errors.New("Bot channel, project, and app identity cannot change after creation; create a new config")
 )
 
 func (row notificationBotRow) bot() (domain.NotificationBot, error) {
@@ -87,12 +87,16 @@ func (r *NotificationsRepo) decodeBots(rows []notificationBotRow) ([]domain.Noti
 		}
 		b.CredentialFormat = formats[row.ID]
 		if b.Target != nil && b.ChannelKind() != domain.BotChannelWeCom {
-			// The verification lives on the target's binding: revocation
-			// or re-binding clears it, so read it instead of the snapshot.
 			target := *b.Target
-			target.VerifiedAt = nil
-			if binding, err := r.BotPushTarget(b, target.ID); err == nil {
-				target.VerifiedAt = binding.TargetVerifiedAt
+			if b.ChannelKind() == domain.BotChannelDiscord {
+				// Discord Target is a guild/DM channel id; VerifiedAt lives on
+				// the BotChat snapshot (there is no Feishu-style sender binding).
+			} else {
+				// Feishu/DingTalk: verification lives on the target's binding.
+				target.VerifiedAt = nil
+				if binding, err := r.BotPushTarget(b, target.ID); err == nil {
+					target.VerifiedAt = binding.TargetVerifiedAt
+				}
 			}
 			b.Target = &target
 		}
@@ -106,7 +110,42 @@ func (r *NotificationsRepo) NotificationBots(projectID string) ([]domain.Notific
 	if err := r.DB.Where("project_id = ?", projectID).Order("id").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	return r.decodeBots(rows)
+	bots, err := r.decodeBots(rows)
+	if err != nil {
+		return nil, err
+	}
+	// Shared Discord bots from other projects are selectable as Targets.
+	var sharedRows []notificationBotRow
+	if err := r.DB.Where("project_id <> ? AND channel = ?", projectID, domain.BotChannelDiscord).Order("id").Find(&sharedRows).Error; err != nil {
+		return nil, err
+	}
+	shared, err := r.decodeBots(sharedRows)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]struct{}{}
+	for _, b := range bots {
+		seen[b.ID] = struct{}{}
+	}
+	for _, b := range shared {
+		if !b.Shared {
+			continue
+		}
+		if _, ok := seen[b.ID]; ok {
+			continue
+		}
+		bots = append(bots, b)
+		seen[b.ID] = struct{}{}
+	}
+	return bots, nil
+}
+
+// notificationBotUsableInProject reports whether bot may deliver or bind for projectID.
+func notificationBotUsableInProject(bot domain.NotificationBot, projectID string) bool {
+	if bot.ProjectID == projectID {
+		return true
+	}
+	return bot.ChannelKind() == domain.BotChannelDiscord && bot.Shared
 }
 func (r *NotificationsRepo) NotificationBot(id string) (domain.NotificationBot, error) {
 	var row notificationBotRow
@@ -185,7 +224,7 @@ func (r *NotificationsRepo) saveNotificationBot(out *domain.NotificationBot, sec
 				}
 			}
 			if !(b.Enabled && b.InteractionEnabled) || b.EffectiveWriteApproval() != domain.BotWriteConfirm {
-				if err := cancelBotDraftsWhere(tx, "机器人已停用对话或不再使用网页确认", "config_id = ?", b.ID); err != nil {
+				if err := cancelBotDraftsWhere(tx, "Bot conversation disabled or no longer using web confirmation", "config_id = ?", b.ID); err != nil {
 					return err
 				}
 			}
@@ -452,9 +491,9 @@ func (r *NotificationsRepo) deleteNotificationBot(id string) error {
 // every other unsent delivery is cancelled. Disable leaves pending work for
 // the worker, which cancels it when it sees the disabled Bot.
 func (r *NotificationsRepo) stopNotificationDeliveries(tx *gorm.DB, botID string, deleted bool) error {
-	reason := "机器人在发送过程中被停用，送达结果待核对"
+	reason := "Bot was disabled during send; delivery result needs review"
 	if deleted {
-		reason = "机器人在发送过程中被删除，送达结果待核对"
+		reason = "Bot was deleted during send; delivery result needs review"
 	}
 	if err := tx.Model(&domain.NotificationDelivery{}).Where("bot_id = ? AND status = ?", botID, "sending").Updates(map[string]any{"status": "send_unknown", "last_error": reason, "lease_token": "", "lease_until": nil}).Error; err != nil {
 		return err
@@ -462,7 +501,7 @@ func (r *NotificationsRepo) stopNotificationDeliveries(tx *gorm.DB, botID string
 	if !deleted {
 		return nil
 	}
-	return tx.Model(&domain.NotificationDelivery{}).Where("bot_id = ? AND status IN ?", botID, []string{"pending", "failed", "awaiting_authorization", "target_unavailable"}).Updates(map[string]any{"status": "cancelled", "last_error": "机器人已删除", "lease_token": "", "lease_until": nil}).Error
+	return tx.Model(&domain.NotificationDelivery{}).Where("bot_id = ? AND status IN ?", botID, []string{"pending", "failed", "awaiting_authorization", "target_unavailable"}).Updates(map[string]any{"status": "cancelled", "last_error": "Bot was deleted", "lease_token": "", "lease_until": nil}).Error
 }
 
 func (r *NotificationsRepo) NotificationDeliveries(projectID string) ([]domain.NotificationDelivery, error) {
@@ -528,7 +567,7 @@ func (r *NotificationsRepo) enqueueRunNotifications(tx *gorm.DB, run domain.Run,
 	}
 	projectID := notificationRunProject(run)
 	nodeTrigger := notificationTrigger(event.Type)
-	runTrigger := map[string]string{"run.succeeded": "succeeded", "run.failed": "failed"}[event.Type]
+	runTrigger := map[string]string{"run.succeeded": "succeeded", "run.failed": "failed", "run.cancelled": "cancelled"}[event.Type]
 	if nodeTrigger == "" && runTrigger == "" {
 		return nil
 	}
@@ -538,7 +577,7 @@ func (r *NotificationsRepo) enqueueRunNotifications(tx *gorm.DB, run domain.Run,
 		for _, binding := range runNotificationBindings(run, node, runTrigger) {
 			trigger := nodeTrigger
 			nodeID := node.ID
-			labelPrefix := "节点"
+			labelPrefix := "Node"
 			if binding.Scope == "run" {
 				trigger = runTrigger
 				nodeID = ""
@@ -549,7 +588,7 @@ func (r *NotificationsRepo) enqueueRunNotifications(tx *gorm.DB, run domain.Run,
 			if trigger == "" || !notificationEventSelected(binding, trigger) {
 				continue
 			}
-			values := map[string]string{"project": r.notificationProjectName(tx, projectID), "workflow": run.WorkflowSnapshot.Name, "node": node.Name, "input": run.Input, "status": notificationStatus(trigger, labelPrefix), "issue.title": "未关联需求"}
+			values := map[string]string{"project": r.notificationProjectName(tx, projectID), "workflow": run.WorkflowSnapshot.Name, "node": node.Name, "input": run.Input, "status": notificationStatus(trigger, labelPrefix), "issue.title": "No linked requirement"}
 			if run.ExecutionContext.IssueID != "" {
 				if issue, ok := r.issues.issueInTx(tx, run.ExecutionContext.IssueID); ok && issue.ProjectID == projectID {
 					values["issue.title"] = issue.Title
@@ -571,11 +610,11 @@ func (r *NotificationsRepo) enqueueRunNotifications(tx *gorm.DB, run domain.Run,
 			if binding.Scope == "run" {
 				sourceName = run.WorkflowSnapshot.Name
 				result = domain.BuildWorkflowNotificationResult(run)
-				values["node"] = "全部节点"
+				values["node"] = "All nodes"
 			}
 			item := domain.NotificationDelivery{ProjectID: projectID, BotID: binding.BotID, RunID: run.ID, NodeID: nodeID, EventType: trigger, Attempt: attempt, ReworkCount: rework, SourceType: "run", SourceID: run.ID, SourceName: sourceName}
 			key := fmt.Sprintf("run:%s:%d:%s", run.ID, seq, binding.BotID)
-			context := domain.NotificationContext{Values: values, Result: result, Fallback: sourceName + "：" + values["status"] + "。请在平台查看详情。", SourceType: "run"}
+			context := domain.NotificationContext{Values: values, Result: result, Fallback: sourceName + ": " + values["status"] + ". View details on the platform.", SourceType: "run"}
 			if err := r.enqueueNotification(tx, key, binding, context, item); err != nil {
 				return err
 			}
@@ -586,11 +625,13 @@ func (r *NotificationsRepo) enqueueRunNotifications(tx *gorm.DB, run domain.Run,
 
 // Templates of the messages sent back to the chat a run was started from.
 var originTemplates = map[string]string{
-	"waiting":       "### 需要人工处理\n需求：{{issue.title}}\nLOOP：{{workflow}}\n节点：{{node}}\n查看详情：{{url}}",
-	"question":      "### 节点需要补充信息\n需求：{{issue.title}}\nLOOP：{{workflow}}\n节点：{{node}}\n查看详情：{{url}}",
-	"failed":        "### 节点失败\n需求：{{issue.title}}\nLOOP：{{workflow}}\n节点：{{node}}\n原因：{{error}}\n查看详情：{{url}}",
-	"run.succeeded": "### LOOP 已完成\n需求：{{issue.title}}\nLOOP：{{workflow}}\n{{result}}\n查看详情：{{url}}",
-	"run.failed":    "### LOOP 失败\n需求：{{issue.title}}\nLOOP：{{workflow}}\n原因：{{error}}\n查看详情：{{url}}",
+	"waiting":        "### Needs human action\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nNode: {{node}}\nView details: {{url}}",
+	"question":       "### Node needs more information\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nNode: {{node}}\nView details: {{url}}",
+	"failed":         "### Node failed\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nNode: {{node}}\nReason: {{error}}\nView details: {{url}}",
+	"run.succeeded":  "### LOOP completed\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\n{{result}}\nView details: {{url}}",
+	"run.failed":     "### LOOP failed\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nReason: {{error}}\nView details: {{url}}",
+	"run.cancelled":  "### LOOP cancelled\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nView details: {{url}}",
+	"pr_opened":      "### PR/MR opened\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\n{{result}}\nView details: {{url}}",
 }
 
 // shortRunDeliveryLinks collects PR/MR URLs from node outputs for Discord/IM
@@ -640,6 +681,8 @@ func (r *NotificationsRepo) enqueueOriginNotification(tx *gorm.DB, run domain.Ru
 		kind = "run.succeeded"
 	case runTrigger == "failed" && !runHasNodeFailureEvent(run.Events):
 		kind = "run.failed"
+	case runTrigger == "cancelled":
+		kind = "run.cancelled"
 	default:
 		return nil
 	}
@@ -659,10 +702,10 @@ func (r *NotificationsRepo) enqueueOriginNotification(tx *gorm.DB, run domain.Ru
 		return err
 	}
 	projectID := notificationRunProject(run)
-	if !bot.Enabled || bot.ProjectID != projectID {
+	if !bot.Enabled || !notificationBotUsableInProject(bot, projectID) {
 		return nil
 	}
-	target, targetType, targetName := origin.SenderID, "single", "发起人（单聊）"
+	target, targetType, targetName := origin.SenderID, "single", "Initiator (DM)"
 	switch bot.ChannelKind() {
 	case domain.BotChannelWeCom:
 		// WeCom conversations are addressed by their chat ID (the
@@ -675,12 +718,12 @@ func (r *NotificationsRepo) enqueueOriginNotification(tx *gorm.DB, run domain.Ru
 		}
 	}
 	if origin.ChatType == "group" {
-		target, targetType, targetName = origin.ChatID, "group", "发起的群聊"
+		target, targetType, targetName = origin.ChatID, "group", "Initiated group chat"
 	}
 	if target == "" {
 		return nil
 	}
-	node := domain.WorkflowNode{Name: "全部节点"}
+	node := domain.WorkflowNode{Name: "All nodes"}
 	for _, n := range run.WorkflowSnapshot.Nodes {
 		if n.ID == event.NodeID {
 			node = n
@@ -690,7 +733,7 @@ func (r *NotificationsRepo) enqueueOriginNotification(tx *gorm.DB, run domain.Ru
 	if kind == "run.succeeded" || kind == "run.failed" {
 		trigger = runTrigger
 	}
-	values := map[string]string{"project": r.notificationProjectName(tx, projectID), "workflow": run.WorkflowSnapshot.Name, "node": node.Name, "input": run.Input, "status": notificationStatus(trigger, "节点"), "issue.title": "未关联需求", "error": event.Message}
+	values := map[string]string{"project": r.notificationProjectName(tx, projectID), "workflow": run.WorkflowSnapshot.Name, "node": node.Name, "input": run.Input, "status": notificationStatus(trigger, "Node"), "issue.title": "No linked requirement", "error": event.Message}
 	if run.ExecutionContext.IssueID != "" {
 		if issue, ok := r.issues.issueInTx(tx, run.ExecutionContext.IssueID); ok && issue.ProjectID == projectID {
 			values["issue.title"], values["issue.id"] = issue.Title, issue.ID
@@ -717,10 +760,10 @@ func (r *NotificationsRepo) enqueueOriginNotification(tx *gorm.DB, run domain.Ru
 		template = originTemplates["question"]
 	}
 	if strings.TrimSpace(values["error"]) == "" {
-		values["error"] = "请在平台查看运行详情"
+		values["error"] = "View run details on the platform"
 	}
 	key := fmt.Sprintf("origin:%s:%d:%s", run.ID, seq, bot.ID)
-	if bot.Target != nil && bot.Target.ID == target && kind != "run.succeeded" && kind != "run.failed" {
+	if bot.Target != nil && bot.Target.ID == target && kind != "run.succeeded" && kind != "run.failed" && kind != "run.cancelled" {
 		// Same Bot and receiver as the LOOP's node reminders: share the key.
 		key = fmt.Sprintf("run:%s:%d:%s", run.ID, seq, bot.ID)
 	}
@@ -735,7 +778,7 @@ func (r *NotificationsRepo) enqueueOriginNotification(tx *gorm.DB, run domain.Ru
 	if question != "" {
 		// The question is free text: it is added after rendering, outside
 		// the template variables.
-		content = strings.Replace(content, "\n查看详情：", "\n问题："+domain.NotificationText(question, 1200)+"\n"+domain.NodeAnswerHint(bot.ChannelKind(), origin.ChatType)+"\n查看详情：", 1)
+		content = strings.Replace(content, "\nView details: ", "\nQuestion: "+domain.NotificationText(question, 1200)+"\n"+domain.NodeAnswerHint(bot.ChannelKind(), origin.ChatType)+"\nView details: ", 1)
 	}
 	item.ID = hexSHA256(key)
 	item.Content, item.ContentSource, item.Status = content, source, "pending"
@@ -778,10 +821,10 @@ func (r *NotificationsRepo) enqueueTaskNotifications(tx *gorm.DB, sourceType, id
 		if !notificationEventSelected(binding, trigger) {
 			continue
 		}
-		values := map[string]string{"project": r.notificationProjectName(tx, projectID), "task.name": name, "status": notificationStatus(trigger, "任务"), "error": errorText, "issue.title": "未关联需求"}
+		values := map[string]string{"project": r.notificationProjectName(tx, projectID), "task.name": name, "status": notificationStatus(trigger, "Task"), "error": errorText, "issue.title": "No linked requirement"}
 		item := domain.NotificationDelivery{ProjectID: projectID, BotID: binding.BotID, EventType: trigger, SourceType: sourceType, SourceID: id, SourceName: name}
 		key := fmt.Sprintf("%s:%s:%d:%s:%s", sourceType, id, at.UTC().UnixMilli(), trigger, binding.BotID)
-		context := domain.NotificationContext{Values: values, Result: result, Fallback: name + "：" + values["status"] + "。请在平台查看详情。", SourceType: sourceType}
+		context := domain.NotificationContext{Values: values, Result: result, Fallback: name + ": " + values["status"] + ". View details on the platform.", SourceType: sourceType}
 		if err := r.enqueueNotification(tx, key, binding, context, item); err != nil {
 			return err
 		}
@@ -800,11 +843,15 @@ func notificationEventSelected(binding domain.NotificationBinding, event string)
 func notificationStatus(trigger, scope string) string {
 	switch trigger {
 	case "succeeded":
-		return scope + "已完成"
+		return scope + " completed"
 	case "failed":
-		return scope + "失败"
+		return scope + " failed"
+	case "cancelled":
+		return scope + " cancelled"
+	case "pr_opened":
+		return "PR/MR opened"
 	default:
-		return "需要人工处理"
+		return "Needs human action"
 	}
 }
 func (r *NotificationsRepo) enqueueNotification(tx *gorm.DB, key string, binding domain.NotificationBinding, context domain.NotificationContext, item domain.NotificationDelivery) error {
@@ -818,7 +865,9 @@ func (r *NotificationsRepo) enqueueNotification(tx *gorm.DB, key string, binding
 	if err := json.Unmarshal(row.Payload, &bot); err != nil {
 		return err
 	}
-	if !bot.Enabled || bot.Target == nil || bot.ProjectID != item.ProjectID {
+	// Target must be set for web-started LOOP deliveries; shared Discord bots
+	// may notify projects other than the bot's owning project.
+	if !bot.Enabled || bot.Target == nil || !notificationBotUsableInProject(bot, item.ProjectID) {
 		return nil
 	}
 	item.ID = hexSHA256(key)
@@ -859,19 +908,19 @@ func (r *NotificationsRepo) ValidateNotificationBindings(projectID string, bindi
 }
 func (r *NotificationsRepo) validateNotificationBindings(db *gorm.DB, projectID string, bindings []domain.NotificationBinding, task bool) error {
 	if len(bindings) > 3 {
-		return fmt.Errorf("最多配置 3 个通知 Bot")
+		return fmt.Errorf("Configure at most 3 notification Bots")
 	}
 	seen := map[string]bool{}
 	for _, binding := range bindings {
 		if binding.BotID == "" || seen[binding.BotID] {
-			return fmt.Errorf("通知 Bot 不能为空或重复")
+			return fmt.Errorf("Notification Bots cannot be empty or duplicated")
 		}
 		seen[binding.BotID] = true
 		if err := domain.ValidateNotificationBinding(binding); err != nil {
 			return err
 		}
 		if task && (binding.Scope == "run" || notificationEventSelected(binding, "waiting")) {
-			return fmt.Errorf("定时任务通知仅支持成功或失败")
+			return fmt.Errorf("Scheduled-job notifications only support success or failure")
 		}
 		var row notificationBotRow
 		err := db.Where("id = ?", binding.BotID).First(&row).Error
@@ -879,16 +928,78 @@ func (r *NotificationsRepo) validateNotificationBindings(db *gorm.DB, projectID 
 		if err == nil {
 			err = json.Unmarshal(row.Payload, &bot)
 		}
-		if err != nil || bot.ProjectID != projectID {
-			return fmt.Errorf("通知 Bot 不属于当前项目")
+		if err != nil || !notificationBotUsableInProject(bot, projectID) {
+			return fmt.Errorf("Notification Bot does not belong to the current project")
 		}
 		// Discord approvals/origin threads do not require a trial-verified
 		// private-chat target; Feishu/DingTalk/WeCom still do.
 		if bot.Target == nil && bot.ChannelKind() != domain.BotChannelDiscord {
-			return fmt.Errorf("请先为通知 Bot 绑定接收会话")
+			return fmt.Errorf("Bind a receive chat for the notification Bot first")
 		}
 	}
 	return nil
+}
+
+// EnqueuePROpenedNotifications sends SOP/Discord cards when delivery PRs/MRs
+// are recorded after a successful LOOP finish.
+func (r *NotificationsRepo) EnqueuePROpenedNotifications(run domain.Run, mrs []domain.DeliveryMR) error {
+	if len(mrs) == 0 || run.ExecutionContext.IsEvolutionReplay() {
+		return nil
+	}
+	links := make([]string, 0, len(mrs))
+	seen := map[string]struct{}{}
+	for _, mr := range mrs {
+		u := strings.TrimSpace(mr.URL)
+		if u == "" {
+			continue
+		}
+		if _, ok := seen[u]; ok {
+			continue
+		}
+		seen[u] = struct{}{}
+		links = append(links, u)
+	}
+	if len(links) == 0 {
+		return nil
+	}
+	result := "PR/MR：\n" + strings.Join(links, "\n")
+	projectID := notificationRunProject(run)
+	return r.DB.Transaction(func(tx *gorm.DB) error {
+		for _, binding := range domain.WorkflowNotifications(run.WorkflowSnapshot) {
+			if !notificationEventSelected(binding, "pr_opened") {
+				continue
+			}
+			values := map[string]string{
+				"project": r.notificationProjectName(tx, projectID), "workflow": run.WorkflowSnapshot.Name,
+				"node": "All nodes", "input": run.Input, "status": notificationStatus("pr_opened", "LOOP"),
+				"issue.title": "No linked requirement", "error": "",
+			}
+			if run.ExecutionContext.IssueID != "" {
+				if issue, ok := r.issues.issueInTx(tx, run.ExecutionContext.IssueID); ok && issue.ProjectID == projectID {
+					values["issue.title"], values["issue.id"] = issue.Title, issue.ID
+				}
+			}
+			item := domain.NotificationDelivery{
+				ProjectID: projectID, BotID: binding.BotID, RunID: run.ID, EventType: "pr_opened",
+				SourceType: "run", SourceID: run.ID, SourceName: run.WorkflowSnapshot.Name,
+			}
+			key := fmt.Sprintf("run:%s:pr_opened:%s", run.ID, binding.BotID)
+			tpl := originTemplates["pr_opened"]
+			if strings.TrimSpace(binding.Template) != "" {
+				tpl = binding.Template
+			}
+			context := domain.NotificationContext{Values: values, Result: result, Fallback: values["status"], SourceType: "run"}
+			bind := binding
+			bind.Events = []string{"pr_opened"}
+			bind.Template = tpl
+			bind.ContentMode = "template"
+			bind.AIInstruction = ""
+			if err := r.enqueueNotification(tx, key, bind, context, item); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func notificationRunProject(run domain.Run) string {
@@ -974,7 +1085,7 @@ func (r *NotificationsRepo) NotificationDeliveryByPlatformMessage(botID, platfor
 	return item, true
 }
 
-var ErrInteractiveBotAlreadyExists = fmt.Errorf("同一企业微信 Bot 只能有一个启用的对话配置")
+var ErrInteractiveBotAlreadyExists = fmt.Errorf("Each WeCom Bot can have only one enabled conversation config")
 
 var notificationTerminal = []string{"sent", "failed", "cancelled", "expired", "target_unavailable"}
 

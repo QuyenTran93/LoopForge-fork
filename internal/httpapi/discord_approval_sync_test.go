@@ -46,7 +46,7 @@ func TestRunNodeActionDeliveriesAndEditClearsButtons(t *testing.T) {
 			if len(comps) != 0 {
 				t.Fatalf("expected empty components, got %#v", payload["components"])
 			}
-			if !strings.Contains(payload["content"].(string), "平台已确认") {
+			if !strings.Contains(payload["content"].(string), "confirmed on the platform") {
 				t.Fatalf("content = %v", payload["content"])
 			}
 			patched = true
@@ -58,7 +58,7 @@ func TestRunNodeActionDeliveriesAndEditClearsButtons(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	if err := botinteraction.EditDiscordMessage(context.Background(), srv.URL+"/api/v10", "tok-secret", "chan-9", "msg-42", "平台已确认通过，继续流程", botinteraction.DiscordDisabledComponents()); err != nil {
+	if err := botinteraction.EditDiscordMessage(context.Background(), srv.URL+"/api/v10", "tok-secret", "chan-9", "msg-42", "confirmed on the platform; continue the flow", botinteraction.DiscordDisabledComponents()); err != nil {
 		t.Fatal(err)
 	}
 	if !patched {

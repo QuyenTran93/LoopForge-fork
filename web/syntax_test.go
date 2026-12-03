@@ -843,7 +843,7 @@ global.state = {data: {executors: [
 global.window = {AgentFlowExecutorModels: Object.fromEntries(
   state.data.executors.slice(1, -1).map(({id}) => [id, {configured: true}])
 )};
-eval(code.slice(code.indexOf('function executorOptions('), code.indexOf('function selectAgent(')));
+eval(code.slice(code.indexOf('function executorRunnerSourceLabel('), code.indexOf('function selectAgent(')));
 for (const id of ['opencode', 'cursor', 'agy', 'kimi', 'pi', 'dsh', 'zcode']) {
   assert.ok(executorOptions(id).includes('value="' + id + '" selected'), id);
 }
@@ -2753,5 +2753,29 @@ func TestApprovalBadgeRefreshesOutsideApprovals(t *testing.T) {
 		if !strings.Contains(strings.Join(strings.Fields(read(file)), ""), want) {
 			t.Fatalf("%s must refresh the approval badge after loading runs: missing %q", file, want)
 		}
+	}
+}
+
+func TestHardFailureHumanStudioControls(t *testing.T) {
+	index, err := Files.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(index), `id="workflowHardFailureHuman"`) {
+		t.Fatal("index.html missing hardFailureHuman checkbox near 运行与交付配置")
+	}
+	flows, err := Files.ReadFile("app/flows.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(flows), "hardFailureHuman") || !strings.Contains(string(flows), "workflowHardFailureHuman") {
+		t.Fatal("flows.js must render and persist hardFailureHuman")
+	}
+	app, err := Files.ReadFile("app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(app), "workflowHardFailureHuman") || !strings.Contains(string(app), "hardFailureHuman") {
+		t.Fatal("app.js must wire hardFailureHuman onchange")
 	}
 }

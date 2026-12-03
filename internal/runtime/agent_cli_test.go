@@ -26,7 +26,7 @@ func TestAgentCLICommandChatRestrictions(t *testing.T) {
 		o    AgentCLICommandOptions
 		want []string
 	}{
-		{AgentCLICursor, AgentCLICommandOptions{}, []string{"--force", "--approve-mcps", "--model", "m1"}},
+		{AgentCLICursor, AgentCLICommandOptions{}, []string{"-p", "--output-format", "stream-json", "--force", "--approve-mcps", "--model", "m1"}},
 		{AgentCLIPi, AgentCLICommandOptions{SystemPromptFile: "/s.md"}, []string{"--exclude-tools", "bash,edit,write", "--tools", "read,codemode", "--append-system-prompt", "/s.md"}},
 		{AgentCLIDeepSeek, AgentCLICommandOptions{}, []string{"--permission-mode", "read-only"}},
 		{AgentCLIKimi, AgentCLICommandOptions{AgentFile: "/a.md"}, []string{"--agent-file", "/a.md"}},
@@ -137,7 +137,7 @@ func TestApplyAgentCLICredential(t *testing.T) {
 	if _, _, err := ApplyAgentCLICredential(AgentCLIPi, ProviderCredential{APIKey: "k"}, AgentCLIOptions{Model: "m"}, HostAgentCLIHome(home), home, nil); err == nil || !strings.Contains(err.Error(), "Base URL") {
 		t.Fatalf("pi without Base URL: %v", err)
 	}
-	if _, _, err := ApplyAgentCLICredential(AgentCLIKimi, ProviderCredential{APIKey: "k"}, AgentCLIOptions{}, HostAgentCLIHome(home), home, nil); err == nil || !strings.Contains(err.Error(), "模型") {
+	if _, _, err := ApplyAgentCLICredential(AgentCLIKimi, ProviderCredential{APIKey: "k"}, AgentCLIOptions{}, HostAgentCLIHome(home), home, nil); err == nil || !strings.Contains(err.Error(), "requires a model") {
 		t.Fatalf("kimi without model: %v", err)
 	}
 

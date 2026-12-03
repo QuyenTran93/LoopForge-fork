@@ -37,25 +37,42 @@ func (w *wecomChannel) Verify(ctx context.Context, bot domain.NotificationBot, c
 
 func (w *wecomChannel) Push(ctx context.Context, bot domain.NotificationBot, cred Credential, msg OutboundMessage) SendResult {
 	if w.push == nil {
-		return SendResult{Outcome: NotDelivered, Code: ErrChannelNotReady.Error(), SafeDetail: "企业微信主动发送未配置"}
+		return SendResult{Outcome: NotDelivered, Code: ErrChannelNotReady.Error(), SafeDetail: "WeCom proactive send is not configured"}
 	}
 	return w.push(ctx, bot.BotID, cred.Secret, msg.ChatID, msg.Text)
 }
 
 func (w *wecomChannel) Connect(ctx context.Context, bot domain.NotificationBot, cred Credential, sink InboundSink) (Conn, error) {
+	c := &wecomConn{bot: bot}
 	ws, err := dial(ctx, w.svc.URL, bot.BotID, cred.Secret, func(received *socket, f Frame) {
-		w.svc.wecomFrame(ctx, bot, f, received, sink)
+		w.svc.wecomFrame(ctx, c.currentBot(), f, received, sink)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &wecomConn{ws: ws}, nil
+	c.ws = ws
+	return c, nil
 }
 
 // wecomConn adapts a socket to Conn and exposes progress and card capabilities.
 type wecomConn struct {
+	botMu     sync.RWMutex
+	bot       domain.NotificationBot
 	ws        *socket
 	closeOnce sync.Once
+}
+
+// refreshBot applies non-connection bot fields without dropping the WeCom socket.
+func (c *wecomConn) refreshBot(bot domain.NotificationBot) {
+	c.botMu.Lock()
+	c.bot = bot
+	c.botMu.Unlock()
+}
+
+func (c *wecomConn) currentBot() domain.NotificationBot {
+	c.botMu.RLock()
+	defer c.botMu.RUnlock()
+	return c.bot
 }
 
 func (c *wecomConn) Done() <-chan struct{} { return c.ws.done }
@@ -256,6 +273,6 @@ func (s *Service) wecomFrame(ctx context.Context, bot domain.NotificationBot, f 
 	if ev.Action == "" {
 		item := domain.BotInteraction{ID: ack.InteractionID, RequestID: ev.Route.RequestID}
 		state := ws.streamState(item.ID)
-		go func() { _ = ws.streamWithState(ctx, item, "已收到，正在处理…", false, state) }()
+		go func() { _ = ws.streamWithState(ctx, item, "Received; processing…", false, state) }()
 	}
 }

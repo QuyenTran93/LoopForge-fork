@@ -213,7 +213,7 @@ func TestStudioPagesShowShortBuildCommit(t *testing.T) {
 		"vscode.html": {Data: []byte(`<html><body><div id="workbench"></div></body></html>`)},
 	}
 	h := studioFileServer(static)
-	want := `class="loopforge-build" title="镜像版本 60fc455aabbccddeeff001122334455667788990">60fc455</span>`
+	want := `class="loopforge-build" title="Mirror version 60fc455aabbccddeeff001122334455667788990">60fc455</span>`
 	for _, path := range []string{"/", "/login.html", "/vscode.html"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
@@ -300,8 +300,13 @@ func TestStudioServesGongfengOAuthDonePage(t *testing.T) {
 	if !strings.Contains(rec.Header().Get("Content-Security-Policy"), "script-src 'self'") {
 		t.Fatalf("done page must stay under the global CSP, got %q", rec.Header().Get("Content-Security-Policy"))
 	}
-	if strings.Contains(page, "<script>") || !strings.Contains(page, `<script src="/gongfeng-oauth-done.js" defer></script>`) {
-		t.Fatalf("done page must load only its same-origin script: %s", snippet(page, "<script"))
+	if strings.Contains(page, "<script>") {
+		t.Fatalf("done page must not use inline scripts under CSP: %s", snippet(page, "<script"))
+	}
+	for _, src := range []string{`src="/boot.js"`, `src="/i18n.js"`, `src="/gongfeng-oauth-done.js" defer`} {
+		if !strings.Contains(page, src) {
+			t.Fatalf("done page must load %s (bot-bind i18n pattern): %s", src, snippet(page, "<script"))
+		}
 	}
 	for _, want := range []string{"工蜂授权已完成", "可以关闭此页面回到原页面继续", `id="closePage"`, "关闭页面", `href="/"`, "打开平台"} {
 		if !strings.Contains(page, want) {

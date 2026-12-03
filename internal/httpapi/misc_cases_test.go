@@ -344,7 +344,7 @@ func TestMiscProjectPlaybooksPermissionsAndAssignments(t *testing.T) {
 		t.Fatalf("new TAPD clear project = %d: %s", rec.Code, rec.Body.String())
 	}
 
-	if rec := cvBMiscRequestAs(t, f, outsider, http.MethodGet, "/api/projects/cvb-owned/business-domain/history", nil); rec.Code != http.StatusForbidden {
+	if rec := cvBMiscRequestAs(t, f, outsider, http.MethodGet, "/api/projects/cvb-owned/business-domain/history", nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("forbidden history = %d: %s", rec.Code, rec.Body.String())
 	}
 	if rec := cvBMiscRequestAs(t, f, f.user, http.MethodGet, "/api/projects/missing/business-domain/history", nil); rec.Code != http.StatusNotFound {
@@ -434,7 +434,7 @@ func TestMiscRoomAuthorizationRosterAndSuccessHTTP(t *testing.T) {
 		{viewer, http.MethodGet, base, nil, http.StatusOK},
 		{viewer, http.MethodPost, base + "/messages", map[string]any{"body": "no"}, http.StatusForbidden},
 		{member, http.MethodPost, base + "/messages", map[string]any{"body": "yes"}, http.StatusCreated},
-		{outsider, http.MethodGet, base, nil, http.StatusForbidden},
+		{outsider, http.MethodGet, base, nil, http.StatusNotFound},
 		{owner, http.MethodPost, base + "/issues", map[string]any{"title": "new issue", "description": "work", "workflowId": "cvb-room-wf"}, http.StatusCreated},
 	} {
 		rec := cvBMiscRequestAs(t, f, tc.user, tc.method, tc.path, tc.body)
@@ -467,7 +467,7 @@ func TestMiscRoomAuthorizationRosterAndSuccessHTTP(t *testing.T) {
 	if !h.roomAccess(c, project.ID, true) {
 		t.Fatal("local anonymous access denied")
 	}
-	if id, name := h.roomActor(c); id != 0 || name != "群成员" {
+	if id, name := h.roomActor(c); id != 0 || name != "group members" {
 		t.Fatalf("anonymous actor = %d, %q", id, name)
 	}
 	if got := newChatID("cvb"); !strings.HasPrefix(got, "cvb-") {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -74,10 +75,80 @@ type ConversationCommand struct {
 	Interactive        bool
 
 	ProjectCredentialEnv map[string]string `json:"projectCredentialEnv,omitempty"`
+	// WorkingDirRel is an optional path under the conversation ws/ mount
+	// (or the seatbelt run workspace). Empty keeps today's workspace root cwd.
+	WorkingDirRel string `json:"workingDirRel,omitempty"`
 }
 
 func ConversationCommandFor(command CommandSpec, credentials RunCredentials) *ConversationCommand {
 	return &ConversationCommand{Argv: command.Argv, Provider: command.Provider, Bindings: command.CredentialBindings, Environment: CommandEnvironment(command), ExtraCredentialEnv: command.ExtraCredentialEnv, AgentCLI: command.AgentCLI, Credentials: credentials, Interactive: command.Stdin != nil}
+}
+
+// ConversationWorkingDirRel accepts a workspace-relative path for the native
+// CLI cwd. Absolute paths, traversal, backslashes and NUL are rejected so the
+// process cannot escape the conversation ws/ mount.
+func ConversationWorkingDirRel(raw string) string {
+	value := strings.TrimSpace(raw)
+	if value == "" || value == "." {
+		return ""
+	}
+	if strings.ContainsRune(value, 0) || strings.Contains(value, `\`) || strings.HasPrefix(value, "/") || filepath.IsAbs(value) {
+		return ""
+	}
+	parts := strings.Split(value, "/")
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return ""
+		}
+	}
+	return strings.Trim(value, "/")
+}
+
+// ResolveConversationWorkingDir joins a sanitized WorkingDirRel under the
+// conversation workspace mount. Missing subfolders are created with MkdirAll
+// inside that mount; a missing top-level checkout falls back to the mount root
+// with a clear error so the CLI does not start with a broken cwd.
+func ResolveConversationWorkingDir(base, rel string) (string, error) {
+	base = filepath.Clean(strings.TrimSpace(base))
+	if base == "" || base == "." {
+		return "", fmt.Errorf("conversation working directory base is empty")
+	}
+	rel = ConversationWorkingDirRel(rel)
+	if rel == "" {
+		return base, nil
+	}
+	target := filepath.Join(base, filepath.FromSlash(rel))
+	target = filepath.Clean(target)
+	inside, err := filepath.Rel(base, target)
+	if err != nil || inside == ".." || strings.HasPrefix(inside, ".."+string(os.PathSeparator)) || filepath.IsAbs(inside) {
+		return "", fmt.Errorf("conversation working directory %q escapes workspace mount %q", rel, base)
+	}
+	if st, err := os.Stat(target); err == nil {
+		if !st.IsDir() {
+			return "", fmt.Errorf("conversation working directory %q is not a directory", rel)
+		}
+		return target, nil
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("conversation working directory %q: %w", rel, err)
+	}
+
+	first, rest, hasRest := strings.Cut(rel, "/")
+	checkout := filepath.Join(base, filepath.FromSlash(first))
+	if st, err := os.Stat(checkout); err != nil {
+		if os.IsNotExist(err) {
+			return base, fmt.Errorf("scoped repository checkout %q is missing under the workspace; staying at workspace root", first)
+		}
+		return "", fmt.Errorf("scoped repository checkout %q: %w", first, err)
+	} else if !st.IsDir() {
+		return "", fmt.Errorf("scoped repository checkout %q is not a directory", first)
+	}
+	if !hasRest || rest == "" {
+		return checkout, nil
+	}
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		return checkout, fmt.Errorf("create conversation working directory %q: %w; falling back to checkout %q", rel, err, first)
+	}
+	return target, nil
 }
 
 type ConversationProcessResult struct {
@@ -208,7 +279,7 @@ func (p *ConversationProcessPool) Handle(ctx context.Context, root, workspace st
 		active := p.roots[root] != ""
 		p.mu.Unlock()
 		if active {
-			return ConversationProcessResult{}, fmt.Errorf("会话原生进程仍在运行，不能替换资产或启动新进程")
+			return ConversationProcessResult{}, fmt.Errorf("Conversation native process is still running; cannot replace assets or start a new process")
 		}
 		if req.Operation == "prepare" {
 			removedSkillLinks, err = RemoveConversationSkillLinks(root)
@@ -226,7 +297,7 @@ func (p *ConversationProcessPool) Handle(ctx context.Context, root, workspace st
 		}
 		for _, dir := range []string{"home/tmp", "ws"} {
 			if err = os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
-				return ConversationProcessResult{}, NewConversationStateError("创建会话目录", dir, err)
+				return ConversationProcessResult{}, NewConversationStateError("Create session directory", dir, err)
 			}
 		}
 	}
@@ -295,7 +366,7 @@ func (p *ConversationProcessPool) Handle(ctx context.Context, root, workspace st
 	}
 	p.mu.Unlock()
 	if proc == nil || proc.root != root {
-		return ConversationProcessResult{}, fmt.Errorf("原生对话进程已断开，请重试以续接原会话")
+		return ConversationProcessResult{}, fmt.Errorf("Native conversation process disconnected; retry to resume the original session")
 	}
 	switch req.Operation {
 	case "write":
@@ -494,7 +565,7 @@ func (p *ConversationProcessPool) start(ctx context.Context, root, workspace str
 	if p.entries[id] != nil || p.roots[root] != "" {
 		p.mu.Unlock()
 		cancel()
-		return ConversationProcessResult{}, fmt.Errorf("会话原生进程仍在运行或启动已取消")
+		return ConversationProcessResult{}, fmt.Errorf("Conversation native process is still running or startup was cancelled")
 	}
 	p.entries[id] = proc
 	p.roots[root] = id
@@ -545,7 +616,7 @@ func (p *ConversationProcessPool) start(ctx context.Context, root, workspace str
 			proc.bytes += len(backgroundWarning.Message)
 		}
 		if credentialCleanupErr != nil {
-			proc.err = "清理 CLI 临时凭证失败"
+			proc.err = "Failed to clean up temporary CLI credentials"
 			proc.notStarted = notStarted
 		}
 		proc.gitScrubbed = gitScrubbed
@@ -599,7 +670,7 @@ func (p *ConversationProcessPool) start(ctx context.Context, root, workspace str
 	}
 	for _, dir := range []string{"home/tmp", "ws"} {
 		if err = os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
-			return ConversationProcessResult{}, NewConversationStateError("创建会话目录", dir, err)
+			return ConversationProcessResult{}, NewConversationStateError("Create session directory", dir, err)
 		}
 	}
 	if spec != nil {
@@ -610,7 +681,7 @@ func (p *ConversationProcessPool) start(ctx context.Context, root, workspace str
 			}
 		}
 		if profile.Driver != domain.SandboxDriverDocker && profile.Driver != domain.SandboxDriverBwrap && profile.Driver != domain.SandboxDriverSeatbelt {
-			return ConversationProcessResult{}, &ConversationWorkspaceSetupError{Cause: errors.New("对话工作区只支持 Docker 或 native 沙箱")}
+			return ConversationProcessResult{}, &ConversationWorkspaceSetupError{Cause: errors.New("Conversation workspaces support only Docker or native sandboxes")}
 		}
 		resolved := *spec
 		resolved.Profile = profile
@@ -647,7 +718,7 @@ func (p *ConversationProcessPool) start(ctx context.Context, root, workspace str
 	command = WithCommandEnvironment(command, env)
 	if len(req.Command.ProjectCredentialEnv) > 0 {
 		if spec == nil {
-			return ConversationProcessResult{}, fmt.Errorf("项目凭据只能在项目工作区中使用")
+			return ConversationProcessResult{}, fmt.Errorf("Project credentials can only be used in a project workspace")
 		}
 		procCtx = WithProjectCredentialEnv(procCtx, req.Command.ProjectCredentialEnv)
 	}
@@ -669,6 +740,16 @@ func (p *ConversationProcessPool) start(ctx context.Context, root, workspace str
 			proc.workspace = command.WorkingDir
 			proc.mu.Unlock()
 		}
+	}
+	if rel := ConversationWorkingDirRel(req.Command.WorkingDirRel); rel != "" {
+		resolved, resolveErr := ResolveConversationWorkingDir(command.WorkingDir, rel)
+		if resolved == "" {
+			return ConversationProcessResult{}, resolveErr
+		}
+		if resolveErr != nil {
+			log.Printf("conversation working dir: %v", resolveErr)
+		}
+		command.WorkingDir = resolved
 	}
 	command.OwnProcessGroup = true
 	if spec != nil {
@@ -695,7 +776,7 @@ func (p *ConversationProcessPool) start(ctx context.Context, root, workspace str
 	if (spec == nil || spec.Profile.Driver != domain.SandboxDriverDocker) && (command.Provider == AgentCLIKimi || command.Provider == "codex" || command.Provider == AgentCLICursor || command.Provider == AgentCLIAntigravity || command.Provider == AgentCLIZCode) {
 		check := exec.CommandContext(procCtx, "python3", "-c", "import json,urllib.request")
 		if err = check.Run(); err != nil {
-			return ConversationProcessResult{}, fmt.Errorf("原生工具审批需要 Python3：%w", err)
+			return ConversationProcessResult{}, fmt.Errorf("Native tool approval requires Python3: %w", err)
 		}
 	}
 	// These providers load hooks/extensions from persistent HOME in platform
@@ -717,7 +798,7 @@ func (p *ConversationProcessPool) start(ctx context.Context, root, workspace str
 	if sb == nil {
 		binary, lookupErr := exec.LookPath(command.Argv[0])
 		if lookupErr != nil {
-			return ConversationProcessResult{}, fmt.Errorf("执行机器未安装 CLI %s：%w", command.Provider, lookupErr)
+			return ConversationProcessResult{}, fmt.Errorf("Executor machine does not have CLI %s installed: %w", command.Provider, lookupErr)
 		}
 		command.Argv[0] = binary
 	}
@@ -732,7 +813,7 @@ func (p *ConversationProcessPool) start(ctx context.Context, root, workspace str
 	var localEnv map[string]string
 	login, supported := runnerLoginSpec(command.Provider)
 	if req.Command.RunnerLogin && !supported {
-		return ConversationProcessResult{}, fmt.Errorf("该 CLI 不支持使用执行机器的本机登录")
+		return ConversationProcessResult{}, fmt.Errorf("This CLI does not support using the executor machine's local login")
 	}
 	if supported {
 		cleanupLogin, localEnv, err = prepareConversationRunnerLogin(root, login, req.Command.RunnerLogin, spec != nil && spec.Profile.Driver == domain.SandboxDriverDocker)
@@ -833,7 +914,7 @@ func (p *ConversationProcessPool) start(ctx context.Context, root, workspace str
 				proc.events = append(proc.events, ev)
 				proc.bytes += len(ev.Message)
 			} else {
-				proc.err = "原生进程输出超过缓冲限制"
+				proc.err = "Native process output exceeded the buffer limit"
 				cancel()
 			}
 			proc.mu.Unlock()

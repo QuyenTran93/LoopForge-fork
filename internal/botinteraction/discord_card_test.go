@@ -57,16 +57,16 @@ func TestParseDiscordModalNote(t *testing.T) {
 func TestDiscordCardComponentsAndContent(t *testing.T) {
 	card := &PushCard{
 		DeliveryID: "d-9",
-		Tag:        "待人工确认",
-		Title:      "登录优化",
-		Reason:     "需要确认",
-		Required:   "补充方案",
-		Rows:       [][2]string{{"节点", "评审"}},
+		Tag:        "Awaiting human confirmation",
+		Title:      "Login polish",
+		Reason:     "Needs confirmation",
+		Required:   "Add a plan",
+		Rows:       [][2]string{{"Node", "Review"}},
 		DetailsURL: "https://example/#/runs/1",
 		Actions: []PushCardAction{
-			{Key: "approve", Text: "通过"},
-			{Key: "retry", Text: "重试"},
-			{Key: "cancel", Text: "取消", Danger: true},
+			{Key: "approve", Text: "Approve"},
+			{Key: "retry", Text: "Retry"},
+			{Key: "cancel", Text: "Cancel", Danger: true},
 		},
 	}
 	comps := discordCardComponents(card)
@@ -87,16 +87,16 @@ func TestDiscordCardComponentsAndContent(t *testing.T) {
 		t.Fatalf("cancel = %#v", buttons[2])
 	}
 	body := discordApprovalContent(card)
-	for _, want := range []string{"待人工确认：登录优化", "原因：需要确认", "待处理：补充方案", "节点：评审", "https://example/#/runs/1"} {
+	for _, want := range []string{"Awaiting human confirmation: Login polish", "Reason: Needs confirmation", "Action needed: Add a plan", "Node: Review", "https://example/#/runs/1"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("content missing %q in %q", want, body)
 		}
 	}
-	card.Done("已提交「通过」")
+	card.Done("Submitted \"Approve\"")
 	if discordCardComponents(card) != nil {
 		t.Fatal("done card still has buttons")
 	}
-	if !strings.Contains(discordApprovalContent(card), "已提交「通过」") {
+	if !strings.Contains(discordApprovalContent(card), "Submitted \"Approve\"") {
 		t.Fatal(discordApprovalContent(card))
 	}
 	modal := DiscordRetryModal("d-9")
@@ -126,9 +126,9 @@ func TestDiscordPushIncludesCardComponents(t *testing.T) {
 	ch.api = srv.URL
 	card := &PushCard{
 		DeliveryID: "d-push",
-		Tag:        "待人工确认",
-		Title:      "任务",
-		Reason:     "确认",
+		Tag:        "Awaiting human confirmation",
+		Title:      "Task",
+		Reason:     "Confirm",
 		Actions:    []PushCardAction{{Key: "approve"}, {Key: "cancel", Danger: true}},
 	}
 	res := ch.Push(context.Background(), domain.NotificationBot{BotID: "app"}, Credential{Secret: "tok"}, OutboundMessage{
@@ -145,7 +145,7 @@ func TestDiscordPushIncludesCardComponents(t *testing.T) {
 		t.Fatalf("bodies = %d", len(bodies))
 	}
 	content, _ := bodies[0]["content"].(string)
-	if !strings.Contains(content, "待人工确认：任务") || strings.Contains(content, "fallback") {
+	if !strings.Contains(content, "Awaiting human confirmation: Task") || strings.Contains(content, "fallback") {
 		t.Fatalf("content = %q", content)
 	}
 	comps, _ := bodies[0]["components"].([]any)
@@ -167,12 +167,12 @@ func TestDiscordPushPlatformMessageIDUsesComponentChunk(t *testing.T) {
 	t.Cleanup(srv.Close)
 	ch := newDiscordChannel()
 	ch.api = srv.URL
-	long := strings.Repeat("字", 1900) + "\n" + strings.Repeat("续", 100)
+	long := strings.Repeat("x", 1900) + "\n" + strings.Repeat("y", 100)
 	card := &PushCard{
 		DeliveryID: "d-long",
-		Tag:        "待人工确认",
+		Tag:        "Awaiting human confirmation",
 		Title:      long,
-		Reason:     "确认",
+		Reason:     "Confirm",
 		Actions:    []PushCardAction{{Key: "approve"}},
 	}
 	res := ch.Push(context.Background(), domain.NotificationBot{BotID: "app"}, Credential{Secret: "tok"}, OutboundMessage{
@@ -215,9 +215,9 @@ func TestDiscordCardComponentClickDeferredAndSink(t *testing.T) {
 	got := make(chan InboundEvent, 1)
 	conn, cleanup := startDiscordCardTestConn(t, interactions, patches, nil, func(_ context.Context, ev InboundEvent) (InboundAck, error) {
 		got <- ev
-		card := &PushCard{DeliveryID: ev.DeliveryID, Tag: "待人工确认", Title: "登录", Reason: "ok", Actions: []PushCardAction{{Key: "approve"}}}
-		card.Done("已提交「通过」")
-		return InboundAck{Accepted: true, Toast: "已收到", Card: card}, nil
+		card := &PushCard{DeliveryID: ev.DeliveryID, Tag: "Awaiting human confirmation", Title: "Login", Reason: "ok", Actions: []PushCardAction{{Key: "approve"}}}
+		card.Done("Submitted \"Approve\"")
+		return InboundAck{Accepted: true, Toast: "Received", Card: card}, nil
 	})
 	t.Cleanup(cleanup)
 
@@ -250,7 +250,7 @@ func TestDiscordCardComponentClickDeferredAndSink(t *testing.T) {
 	case patch := <-patches:
 		content, _ := patch["content"].(string)
 		comps, _ := patch["components"].([]any)
-		if !strings.Contains(content, "已提交「通过」") || len(comps) != 0 {
+		if !strings.Contains(content, "Submitted \"Approve\"") || len(comps) != 0 {
 			t.Fatalf("patch = %#v", patch)
 		}
 	case <-time.After(2 * time.Second):
@@ -298,7 +298,7 @@ func TestDiscordModalSubmitSinksRetryNote(t *testing.T) {
 	got := make(chan InboundEvent, 1)
 	conn, cleanup := startDiscordCardTestConn(t, interactions, make(chan map[string]any, 2), nil, func(_ context.Context, ev InboundEvent) (InboundAck, error) {
 		got <- ev
-		return InboundAck{Accepted: true, Toast: "已收到"}, nil
+		return InboundAck{Accepted: true, Toast: "Received"}, nil
 	})
 	t.Cleanup(cleanup)
 
@@ -339,7 +339,7 @@ func TestDiscordCardIgnoredToastIsEphemeralFollowup(t *testing.T) {
 	interactions := make(chan map[string]any, 4)
 	followups := make(chan map[string]any, 4)
 	conn, cleanup := startDiscordCardTestConn(t, interactions, nil, followups, func(_ context.Context, ev InboundEvent) (InboundAck, error) {
-		return InboundAck{Ignored: "not_member", Toast: "请先绑定账号"}, nil
+		return InboundAck{Ignored: "not_member", Toast: "Bind an account first"}, nil
 	})
 	t.Cleanup(cleanup)
 
@@ -361,7 +361,7 @@ func TestDiscordCardIgnoredToastIsEphemeralFollowup(t *testing.T) {
 	}
 	select {
 	case body := <-followups:
-		if body["content"] != "请先绑定账号" || int(body["flags"].(float64)) != DiscordMessageFlagEphemeral {
+		if body["content"] != "Bind an account first" || int(body["flags"].(float64)) != DiscordMessageFlagEphemeral {
 			t.Fatalf("followup = %#v", body)
 		}
 	case <-time.After(2 * time.Second):

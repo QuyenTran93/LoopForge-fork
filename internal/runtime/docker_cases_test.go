@@ -95,11 +95,11 @@ func TestDockerSandboxPrivilegedRequiresExecutionMachineSetting(t *testing.T) {
 	}
 	resources := SandboxResources{Dockerfile: domain.DockerfileDefinition{Content: "FROM scratch"}}
 	manager := NewManager(t.TempDir())
-	if _, err := manager.AcquireRun(t.Context(), "privileged", profile, SandboxRequirements{}, RunCredentials{}, resources); err == nil || !strings.Contains(err.Error(), "已关闭") {
+	if _, err := manager.AcquireRun(t.Context(), "privileged", profile, SandboxRequirements{}, RunCredentials{}, resources); err == nil || !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("platform worker accepted privileged sandbox without the machine setting: %v", err)
 	}
 	workspace := t.TempDir()
-	if _, err := OpenRemoteSandbox(t.Context(), "privileged", workspace, profile, SandboxRequirements{}, resources); err == nil || !strings.Contains(err.Error(), "已关闭") {
+	if _, err := OpenRemoteSandbox(t.Context(), "privileged", workspace, profile, SandboxRequirements{}, resources); err == nil || !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("runner accepted privileged sandbox without the machine setting: %v", err)
 	}
 	t.Setenv(legacyVariable, "false")
@@ -119,7 +119,7 @@ func TestDockerSandboxHonorsPrivilegedSandboxSettingChanges(t *testing.T) {
 	open := func() (Sandbox, error) {
 		return OpenRemoteSandbox(ctx, "privileged", workspace, profile, SandboxRequirements{}, resources)
 	}
-	if _, err := open(); err == nil || !strings.Contains(err.Error(), "已关闭") {
+	if _, err := open(); err == nil || !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("Docker sandbox opened with the setting off: %v", err)
 	}
 	enabled = true
@@ -129,7 +129,7 @@ func TestDockerSandboxHonorsPrivilegedSandboxSettingChanges(t *testing.T) {
 	}
 	defer sb.Close(t.Context())
 	enabled = false
-	if err := sb.(*dockerSandbox).ensureStarted(t.Context()); err == nil || !strings.Contains(err.Error(), "已关闭") {
+	if err := sb.(*dockerSandbox).ensureStarted(t.Context()); err == nil || !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("new Docker start ignored the newer setting: %v", err)
 	}
 	enabled = true
@@ -137,7 +137,7 @@ func TestDockerSandboxHonorsPrivilegedSandboxSettingChanges(t *testing.T) {
 		t.Fatalf("new Docker start rejected the enabled setting: %v", err)
 	}
 	enabled = false
-	if err := sb.(*dockerSandbox).Recreate(t.Context()); err == nil || !strings.Contains(err.Error(), "已关闭") {
+	if err := sb.(*dockerSandbox).Recreate(t.Context()); err == nil || !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("Docker recreation ignored the newer setting: %v", err)
 	}
 }
@@ -234,9 +234,51 @@ func TestDockerSandboxUsesRelayNetworkOnlyWhenRequested(t *testing.T) {
 			if strings.Count(args, "\n--network\n") != 1 || !strings.Contains(args, "\n--network\n"+tc.wantNetwork+"\n") {
 				t.Fatalf("docker create used the wrong network: %s", args)
 			}
-			usesGateway := strings.Contains(args, "\n--add-host\nhost.docker.internal:host-gateway\n")
-			if usesGateway != (tc.conversation || tc.runnerLoginRelay) {
-				t.Fatalf("docker create host gateway = %v for %s", usesGateway, tc.name)
+			if count := strings.Count(args, "\n--add-host\nhost.docker.internal:host-gateway\n"); count != 1 {
+				t.Fatalf("docker create host gateway count = %d for %s, want 1: %s", count, tc.name, args)
+			}
+		})
+	}
+}
+
+func TestDockerSandboxAddsHostGatewayForCredentialRelay(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		conversation     bool
+		runnerLoginRelay bool
+	}{
+		{name: "normal SOP run"},
+		{name: "conversation", conversation: true},
+		{name: "Codex login relay", runnerLoginRelay: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			cvRInstallFakeDocker(t, workspace)
+			argsFile := filepath.Join(t.TempDir(), "create-args")
+			t.Setenv("CVR_DOCKER_CREATE_ARGS", argsFile)
+			t.Setenv("AGENTFLOW_DOCKER_NETWORK", "sop-network")
+			t.Setenv("AGENTFLOW_CONVERSATION_DOCKER_NETWORK", "chat-network")
+			t.Setenv("AGENTFLOW_CONVERSATION_RELAY_HOST", "host.docker.internal")
+			requirements := SandboxRequirements{PrivateHome: true, RunnerLoginRelay: tc.runnerLoginRelay}
+			if tc.conversation {
+				requirements.ConversationRoot = t.TempDir()
+			}
+			ctx := context.Background()
+			sandbox, err := createDocker(ctx, "host-gateway", workspace, domain.SandboxProfile{Driver: "docker"}, requirements, domain.DockerfileDefinition{Content: "FROM scratch"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sandbox.Close(ctx)
+			if err := sandbox.(*dockerSandbox).BindWorkspace(ctx); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(argsFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := string(data)
+			if count := strings.Count(args, "\n--add-host\nhost.docker.internal:host-gateway\n"); count != 1 {
+				t.Fatalf("docker create --add-host host.docker.internal:host-gateway count = %d, want exactly 1: %s", count, args)
 			}
 		})
 	}

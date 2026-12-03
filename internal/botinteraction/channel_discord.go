@@ -101,11 +101,11 @@ func (d *discordChannel) doJSON(ctx context.Context, method, target, token strin
 func (d *discordChannel) Verify(ctx context.Context, bot domain.NotificationBot, cred Credential) (Verification, error) {
 	token := strings.TrimSpace(cred.Secret)
 	if token == "" {
-		return Verification{}, errors.New("Discord Bot Token 未配置")
+		return Verification{}, errors.New("Discord Bot Token is not configured")
 	}
 	status, data, err := d.doJSON(ctx, http.MethodGet, d.apiBase()+"/users/@me", token, nil)
 	if err != nil {
-		return Verification{}, errors.New("Discord 开放平台暂不可用，请稍后重试")
+		return Verification{}, errors.New("Discord open platform temporarily unavailable; try again later")
 	}
 	var me struct {
 		ID       string `json:"id"`
@@ -115,7 +115,7 @@ func (d *discordChannel) Verify(ctx context.Context, bot domain.NotificationBot,
 	_ = json.Unmarshal(data, &me)
 	if status != http.StatusOK || !me.Bot {
 		detail := redactDiscordHTTPDetail(status, data, token)
-		return Verification{}, fmt.Errorf("Discord 拒绝了 Bot Token（%s）", detail)
+		return Verification{}, fmt.Errorf("Discord rejected Bot Token (%s)", detail)
 	}
 	// Optional application cross-check when the API returns it.
 	if appStatus, appData, appErr := d.doJSON(ctx, http.MethodGet, d.apiBase()+"/oauth2/applications/@me", token, nil); appErr == nil && appStatus == http.StatusOK {
@@ -123,7 +123,7 @@ func (d *discordChannel) Verify(ctx context.Context, bot domain.NotificationBot,
 			ID string `json:"id"`
 		}
 		if json.Unmarshal(appData, &app) == nil && app.ID != "" && bot.BotID != "" && app.ID != bot.BotID {
-			return Verification{}, errors.New("Discord Application ID 与 Bot Token 不匹配")
+			return Verification{}, errors.New("Discord Application ID does not match Bot Token")
 		}
 	}
 	return Verification{TenantKey: strings.TrimSpace(bot.TenantExpected)}, nil
@@ -146,7 +146,7 @@ func redactDiscordHTTPDetail(status int, data []byte, token string) string {
 func (d *discordChannel) Connect(ctx context.Context, bot domain.NotificationBot, cred Credential, sink InboundSink) (Conn, error) {
 	token := strings.TrimSpace(cred.Secret)
 	if token == "" {
-		return nil, errors.New("Discord Bot Token 未配置")
+		return nil, errors.New("Discord Bot Token is not configured")
 	}
 	gatewayURL, err := d.gatewayURL(ctx, token)
 	if err != nil {
@@ -154,7 +154,7 @@ func (d *discordChannel) Connect(ctx context.Context, bot domain.NotificationBot
 	}
 	u, err := url.Parse(gatewayURL)
 	if err != nil || u.Host == "" || (u.Scheme != "wss" && !(d.allowInsecureWS && u.Scheme == "ws")) {
-		return nil, errors.New("Discord Gateway 地址无效")
+		return nil, errors.New("Discord Gateway address invalid")
 	}
 	q := u.Query()
 	if q.Get("v") == "" {
@@ -176,7 +176,7 @@ func (d *discordChannel) Connect(ctx context.Context, bot domain.NotificationBot
 		resp.Body.Close()
 	}
 	if err != nil {
-		return nil, errors.New("Discord Gateway 连接建立失败")
+		return nil, errors.New("Discord Gateway connection failed")
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -201,10 +201,10 @@ func (d *discordChannel) Connect(ctx context.Context, bot domain.NotificationBot
 		return c, nil
 	case <-c.done:
 		cancel()
-		return nil, errors.New("Discord Gateway 握手失败")
+		return nil, errors.New("Discord Gateway handshake failed")
 	case <-timer.C:
 		c.Close()
-		return nil, errors.New("Discord Gateway 建立超时")
+		return nil, errors.New("Discord Gateway setup timed out")
 	case <-ctx.Done():
 		c.Close()
 		return nil, ctx.Err()
@@ -214,22 +214,23 @@ func (d *discordChannel) Connect(ctx context.Context, bot domain.NotificationBot
 func (d *discordChannel) gatewayURL(ctx context.Context, token string) (string, error) {
 	status, data, err := d.doJSON(ctx, http.MethodGet, d.apiBase()+"/gateway", token, nil)
 	if err != nil {
-		return "", errors.New("Discord Gateway 地址暂不可用")
+		return "", errors.New("Discord Gateway address temporarily unavailable")
 	}
 	if status != http.StatusOK {
-		return "", fmt.Errorf("Discord 拒绝获取 Gateway（HTTP %d）", status)
+		return "", fmt.Errorf("Discord refused Gateway lookup (HTTP %d)", status)
 	}
 	var out struct {
 		URL string `json:"url"`
 	}
 	if json.Unmarshal(data, &out) != nil || out.URL == "" {
-		return "", errors.New("Discord Gateway 响应无效")
+		return "", errors.New("Discord Gateway response invalid")
 	}
 	return out.URL, nil
 }
 
 type discordConn struct {
 	channel *discordChannel
+	botMu   sync.RWMutex
 	bot     domain.NotificationBot
 	token   string
 	ws      *websocket.Conn
@@ -249,6 +250,19 @@ type discordConn struct {
 	lastAck        atomic.Int64 // unix nano of last Heartbeat ACK; 0 = none yet
 	heartbeatEvery time.Duration
 	ackMissTimeout time.Duration
+}
+
+// refreshBot applies non-connection bot fields without dropping the Gateway session.
+func (c *discordConn) refreshBot(bot domain.NotificationBot) {
+	c.botMu.Lock()
+	c.bot = bot
+	c.botMu.Unlock()
+}
+
+func (c *discordConn) currentBot() domain.NotificationBot {
+	c.botMu.RLock()
+	defer c.botMu.RUnlock()
+	return c.bot
 }
 
 func (c *discordConn) Done() <-chan struct{} { return c.done }
@@ -419,7 +433,7 @@ func (c *discordConn) handleDispatch(event string, raw json.RawMessage) bool {
 func (c *discordConn) registerCommands() {
 	ctx, cancel := context.WithTimeout(c.ctx, sendTimeout)
 	defer cancel()
-	if err := c.channel.RegisterCommands(ctx, c.bot, c.token); err != nil {
+	if err := c.channel.RegisterCommands(ctx, c.currentBot(), c.token); err != nil {
 		log.Printf("discord slash command register failed")
 	}
 }
@@ -492,23 +506,24 @@ func (c *discordConn) handleInteraction(raw []byte) {
 	if lim := c.channel.limiter; lim != nil && !lim.Allow(senderID, now) {
 		_ = c.interactionCallback(ix, map[string]any{
 			"type": DiscordResponseChannelMessage,
-			"data": map[string]any{"content": "操作过于频繁，请稍后再试。", "flags": DiscordMessageFlagEphemeral},
+			"data": map[string]any{"content": "Too many requests; please try again later.", "flags": DiscordMessageFlagEphemeral},
 		})
 		return
 	}
-	if ok, reason := DiscordAllowed(ix.GuildID, ix.ChannelID, c.bot); !ok {
+	bot := c.currentBot()
+	if ok, reason := DiscordAllowed(ix.GuildID, ix.ChannelID, bot); !ok {
 		_ = c.interactionCallback(ix, map[string]any{
 			"type": DiscordResponseChannelMessage,
-			"data": map[string]any{"content": "此频道未授权使用该机器人。", "flags": DiscordMessageFlagEphemeral},
+			"data": map[string]any{"content": "This channel is not authorized to use this bot.", "flags": DiscordMessageFlagEphemeral},
 		})
 		log.Printf("discord inbound ignored reason=%s", reason)
 		return
 	}
-	ev, ok := discordInbound(c.bot, ix)
+	ev, ok := discordInbound(bot, ix)
 	if !ok {
 		_ = c.interactionCallback(ix, map[string]any{
 			"type": DiscordResponseChannelMessage,
-			"data": map[string]any{"content": "暂不支持该命令。", "flags": DiscordMessageFlagEphemeral},
+			"data": map[string]any{"content": "This command is not supported.", "flags": DiscordMessageFlagEphemeral},
 		})
 		return
 	}
@@ -552,21 +567,22 @@ func (c *discordConn) handleDiscordCardInteraction(ix DiscordInteraction) {
 	senderID, _ := discordSender(ix)
 	now := time.Now().UTC()
 	if lim := c.channel.limiter; lim != nil && !lim.Allow(senderID, now) {
-		_ = c.interactionCallback(ix, discordEphemeral("操作过于频繁，请稍后再试。"))
+		_ = c.interactionCallback(ix, discordEphemeral("Too many requests; please try again later."))
 		return
 	}
-	if ok, reason := DiscordAllowed(ix.GuildID, ix.ChannelID, c.bot); !ok {
-		_ = c.interactionCallback(ix, discordEphemeral("此频道未授权使用该机器人。"))
+	bot := c.currentBot()
+	if ok, reason := DiscordAllowed(ix.GuildID, ix.ChannelID, bot); !ok {
+		_ = c.interactionCallback(ix, discordEphemeral("This channel is not authorized to use this bot."))
 		log.Printf("discord inbound ignored reason=%s", reason)
 		return
 	}
 	if ix.Data == nil {
-		_ = c.interactionCallback(ix, discordEphemeral("这张卡片已失效，请到平台查看运行状态。"))
+		_ = c.interactionCallback(ix, discordEphemeral("This card is no longer valid; check the run status on the platform."))
 		return
 	}
 	action, deliveryID, ok := ParseDiscordCardCustomID(ix.Data.CustomID)
 	if !ok || !pushCardKey(action) {
-		_ = c.interactionCallback(ix, discordEphemeral("这张卡片已失效，请到平台查看运行状态。"))
+		_ = c.interactionCallback(ix, discordEphemeral("This card is no longer valid; check the run status on the platform."))
 		return
 	}
 	// Retry button opens a modal; enqueue only after the modal is submitted.
@@ -586,9 +602,9 @@ func (c *discordConn) handleDiscordCardInteraction(ix DiscordInteraction) {
 		log.Printf("discord card interaction ack failed")
 		return
 	}
-	ev, mapped := discordCardInbound(c.bot, ix, action, deliveryID, note)
+	ev, mapped := discordCardInbound(bot, ix, action, deliveryID, note)
 	if !mapped {
-		_ = c.followupEphemeral(ix, "这张卡片已失效，请到平台查看运行状态。")
+		_ = c.followupEphemeral(ix, "This card is no longer valid; check the run status on the platform.")
 		return
 	}
 	ackCtx, cancel := context.WithTimeout(c.ctx, c.channel.ackTimeout)
@@ -657,7 +673,7 @@ func discordCardInbound(bot domain.NotificationBot, ix DiscordInteraction, actio
 
 func (c *discordConn) applyDiscordCardAck(ix DiscordInteraction, ack InboundAck, err error) {
 	if err != nil {
-		_ = c.followupEphemeral(ix, "暂时无法处理，请稍后再点一次。")
+		_ = c.followupEphemeral(ix, "Unable to process right now; please try again.")
 		return
 	}
 	if ack.Ignored != "" && ack.Toast != "" && ack.Card == nil {
@@ -683,7 +699,7 @@ func (c *discordConn) applyDiscordCardAck(ix DiscordInteraction, ack InboundAck,
 func (c *discordConn) patchInteractionOriginal(ix DiscordInteraction, content string, components []map[string]any) error {
 	appID := strings.TrimSpace(ix.AppID)
 	if appID == "" {
-		appID = strings.TrimSpace(c.bot.BotID)
+		appID = strings.TrimSpace(c.currentBot().BotID)
 	}
 	if appID == "" || ix.Token == "" {
 		return errors.New("missing interaction")
@@ -706,7 +722,7 @@ func (c *discordConn) patchInteractionOriginal(ix DiscordInteraction, content st
 func (c *discordConn) followupEphemeral(ix DiscordInteraction, content string) error {
 	appID := strings.TrimSpace(ix.AppID)
 	if appID == "" {
-		appID = strings.TrimSpace(c.bot.BotID)
+		appID = strings.TrimSpace(c.currentBot().BotID)
 	}
 	if appID == "" || ix.Token == "" {
 		return errors.New("missing interaction")
@@ -749,7 +765,7 @@ func (d *discordChannel) startTaskThread(ctx context.Context, token, channelID, 
 	defer cancel()
 	msgURL := d.apiBase() + "/channels/" + url.PathEscape(channelID) + "/messages"
 	status, data, err := d.doJSON(ctx, http.MethodPost, msgURL, token, map[string]any{
-		"content": "LoopForge `/task`：进度会更新到本线程。",
+		"content": "LoopForge `/task`: progress updates in this thread.",
 	})
 	if err != nil {
 		return "", err
@@ -874,23 +890,23 @@ func discordInbound(bot domain.NotificationBot, ix DiscordInteraction) (InboundE
 // Reply edits the deferred interaction response (and follow-ups for long text).
 // msg.Route.Webhook is the opened interaction token (sealed like DingTalk).
 func (c *discordConn) Reply(ctx context.Context, msg OutboundMessage) SendResult {
-	return c.channel.replyInteraction(ctx, c.bot, c.token, msg)
+	return c.channel.replyInteraction(ctx, c.currentBot(), c.token, msg)
 }
 
 func (d *discordChannel) replyInteraction(ctx context.Context, bot domain.NotificationBot, botToken string, msg OutboundMessage) SendResult {
 	token := strings.TrimSpace(msg.Route.Webhook)
 	if token == "" {
-		return SendResult{Outcome: Rejected, Code: "route_missing", SafeDetail: "缺少 Discord 交互回复令牌，无法在原会话回复"}
+		return SendResult{Outcome: Rejected, Code: "route_missing", SafeDetail: "missing Discord interaction reply token; cannot reply in the original chat"}
 	}
 	if !msg.Route.ExpiresAt.IsZero() && !time.Now().Add(sendTimeout).Before(msg.Route.ExpiresAt) {
-		return SendResult{Outcome: Rejected, Code: "route_expired", SafeDetail: "会话回复授权已过期"}
+		return SendResult{Outcome: Rejected, Code: "route_expired", SafeDetail: "session reply authorization expired"}
 	}
 	appID := strings.TrimSpace(msg.Route.MessageID)
 	if appID == "" {
 		appID = strings.TrimSpace(bot.BotID)
 	}
 	if appID == "" {
-		return SendResult{Outcome: Rejected, Code: "route_missing", SafeDetail: "缺少 Discord Application ID，无法在原会话回复"}
+		return SendResult{Outcome: Rejected, Code: "route_missing", SafeDetail: "missing Discord Application ID; cannot reply in the original chat"}
 	}
 	chunks := ChunkDiscordMessage(msg.Text, discordTextLimit())
 	if len(chunks) == 0 {
@@ -931,16 +947,99 @@ func (d *discordChannel) replyInteraction(ctx context.Context, bot domain.Notifi
 	return out
 }
 
+// DiscordTargetAPI is the optional Channel capability for listing guild text
+// channels and opening DM channels used as notification Targets.
+type DiscordTargetAPI interface {
+	ListGuildTextChannels(ctx context.Context, token, guildID string) ([]DiscordGuildChannel, error)
+	OpenDMChannel(ctx context.Context, token, recipientUserID string) (string, error)
+}
+
+// DiscordGuildChannel is a guild text or announcement channel.
+type DiscordGuildChannel struct {
+	ID   string
+	Name string
+	Type int
+}
+
+const (
+	discordChannelTypeGuildText         = 0
+	discordChannelTypeGuildAnnouncement = 5
+)
+
+// ListGuildTextChannels returns guild text (0) and announcement (5) channels.
+func (d *discordChannel) ListGuildTextChannels(ctx context.Context, token, guildID string) ([]DiscordGuildChannel, error) {
+	token, guildID = strings.TrimSpace(token), strings.TrimSpace(guildID)
+	if token == "" || guildID == "" {
+		return nil, errors.New("missing Discord guild or Bot Token")
+	}
+	status, data, err := d.doJSON(ctx, http.MethodGet, d.apiBase()+"/guilds/"+url.PathEscape(guildID)+"/channels", token, nil)
+	if err != nil {
+		return nil, errors.New("Discord open platform temporarily unavailable; try again later")
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("Discord refused channel list (%s)", redactDiscordHTTPDetail(status, data, token))
+	}
+	var raw []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+		Type int    `json:"type"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, errors.New("Discord channel list response invalid")
+	}
+	out := make([]DiscordGuildChannel, 0, len(raw))
+	for _, ch := range raw {
+		if ch.Type != discordChannelTypeGuildText && ch.Type != discordChannelTypeGuildAnnouncement {
+			continue
+		}
+		id := strings.TrimSpace(ch.ID)
+		if id == "" {
+			continue
+		}
+		name := strings.TrimSpace(ch.Name)
+		if name == "" {
+			name = id
+		}
+		out = append(out, DiscordGuildChannel{ID: id, Name: name, Type: ch.Type})
+	}
+	return out, nil
+}
+
+// OpenDMChannel opens (or reuses) a DM channel for recipientUserID and returns
+// the DM channel snowflake. Never treat the user snowflake as a message target.
+func (d *discordChannel) OpenDMChannel(ctx context.Context, token, recipientUserID string) (string, error) {
+	token, recipientUserID = strings.TrimSpace(token), strings.TrimSpace(recipientUserID)
+	if token == "" || recipientUserID == "" {
+		return "", errors.New("missing Discord recipient or Bot Token")
+	}
+	status, data, err := d.doJSON(ctx, http.MethodPost, d.apiBase()+"/users/@me/channels", token, map[string]any{
+		"recipient_id": recipientUserID,
+	})
+	if err != nil {
+		return "", errors.New("Discord open platform temporarily unavailable; try again later")
+	}
+	if status < 200 || status >= 300 {
+		return "", fmt.Errorf("Discord refused DM open (%s)", redactDiscordHTTPDetail(status, data, token))
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(data, &out) != nil || strings.TrimSpace(out.ID) == "" {
+		return "", errors.New("Discord DM open response invalid")
+	}
+	return strings.TrimSpace(out.ID), nil
+}
+
 // Push posts a proactive message to a channel or thread (ChatID).
 // When msg.Card is set, the first chunk carries Discord components.
 func (d *discordChannel) Push(ctx context.Context, bot domain.NotificationBot, cred Credential, msg OutboundMessage) SendResult {
 	token := strings.TrimSpace(cred.Secret)
 	chat := strings.TrimSpace(msg.ChatID)
 	if chat == "" {
-		return SendResult{Outcome: Rejected, Code: "target_missing", SafeDetail: "缺少 Discord 频道"}
+		return SendResult{Outcome: Rejected, Code: "target_missing", SafeDetail: "missing Discord channel"}
 	}
 	if token == "" {
-		return SendResult{Outcome: Rejected, Code: "credential_missing", SafeDetail: "Discord Bot Token 未配置"}
+		return SendResult{Outcome: Rejected, Code: "credential_missing", SafeDetail: "Discord Bot Token is not configured"}
 	}
 	text := msg.Text
 	var components []map[string]any
@@ -991,23 +1090,23 @@ func classifyDiscordTransport(err error, token string) SendResult {
 	var op *net.OpError
 	var dns *net.DNSError
 	if (errors.As(err, &op) && op.Op == "dial") || errors.As(err, &dns) {
-		return SendResult{Outcome: NotDelivered, Code: "dial_failed", Retryable: true, SafeDetail: "无法连接 Discord 开放平台"}
+		return SendResult{Outcome: NotDelivered, Code: "dial_failed", Retryable: true, SafeDetail: "cannot connect to Discord open platform"}
 	}
-	detail := RedactDiscordSecrets("Discord 回复请求未返回结果", token)
+	detail := RedactDiscordSecrets("Discord reply request returned no result", token)
 	return SendResult{Outcome: Unknown, Code: "transport", SafeDetail: detail}
 }
 
 func classifyDiscordResponse(status int, data []byte, token string) SendResult {
 	switch {
 	case status == http.StatusTooManyRequests:
-		return SendResult{Outcome: NotDelivered, Code: "429", Retryable: true, SafeDetail: "Discord 限流，稍后重试"}
+		return SendResult{Outcome: NotDelivered, Code: "429", Retryable: true, SafeDetail: "Discord rate limited; retry later"}
 	case status >= 500:
-		return SendResult{Outcome: Unknown, Code: strconv.Itoa(status), SafeDetail: "Discord 返回服务端错误，送达结果未知"}
+		return SendResult{Outcome: Unknown, Code: strconv.Itoa(status), SafeDetail: "Discord returned a server error; delivery unknown"}
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return SendResult{Outcome: Rejected, Code: strconv.Itoa(status), SafeDetail: "Discord 拒绝了这次回复（" + strconv.Itoa(status) + "）"}
+		return SendResult{Outcome: Rejected, Code: strconv.Itoa(status), SafeDetail: "Discord rejected this reply (" + strconv.Itoa(status) + ")"}
 	case status < 200 || status >= 300:
 		detail := redactDiscordHTTPDetail(status, data, token)
-		return SendResult{Outcome: Rejected, Code: strconv.Itoa(status), SafeDetail: "Discord 拒绝了这次回复（" + detail + "）"}
+		return SendResult{Outcome: Rejected, Code: strconv.Itoa(status), SafeDetail: "Discord rejected this reply (" + detail + ")"}
 	}
 	return SendResult{Outcome: Delivered}
 }

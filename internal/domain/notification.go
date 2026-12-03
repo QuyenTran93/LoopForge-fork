@@ -78,9 +78,13 @@ type NotificationBot struct {
 	// ChannelWorkflowIDs maps Discord channel ID → SOP workflow ID.
 	ChannelWorkflowIDs map[string]string `json:"channelWorkflowIds,omitempty"`
 	// NotifyEvents is the Discord default notification event set shown in
-	// bot settings (waiting / succeeded / failed). Empty means the platform
-	// default of all three when auto-binding the default SOP.
+	// bot settings (waiting / succeeded / failed / cancelled / pr_opened).
+	// Empty means the platform default of waiting/succeeded/failed when
+	// auto-binding the default SOP.
 	NotifyEvents []string `json:"notifyEvents,omitempty"`
+	// Shared makes a Discord bot selectable from other projects' LOOP
+	// notification bindings. Stored in the JSON payload (no migration).
+	Shared bool `json:"shared,omitempty"`
 	// SecretHint is an API-only masked token hint (••••abcd); never store the real token.
 	SecretHint string `json:"secretHint,omitempty"`
 }
@@ -165,8 +169,11 @@ func (b NotificationBot) EffectiveWriteApproval() string {
 	return BotWriteReadOnly
 }
 
-// ConnectionFingerprint covers only the fields that require reconnecting.
-// Names, models, tenant locking and write policy are read per event/turn.
+// ConnectionFingerprint covers only the fields that require a new session:
+// channel kind, external BotID, credential version, and enabled flags.
+// Allowlists, TenantExpected, PublicKey, DefaultWorkflowID, names, models and
+// write policy are not included — botinteraction.reconcile copies those into
+// the live connection (and Conn snapshot) without reconnecting.
 func (b NotificationBot) ConnectionFingerprint() string {
 	return strings.Join([]string{b.ChannelKind(), b.BotID, strconv.FormatInt(b.CredentialVersion, 10), boolFlag(b.Enabled), boolFlag(b.InteractionEnabled)}, "|")
 }

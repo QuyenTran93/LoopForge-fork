@@ -230,7 +230,7 @@ func (h *assistantHandlers) models(c *gin.Context) {
 		_, kimiBaseURL := assistantEngineCredential(user, runtime.AgentCLIKimi)
 		catalog, ok := executorModelCatalogs(kimiBaseURL, assistantFixedCatalog())[id]
 		if !ok {
-			c.JSON(400, gin.H{"error": "不支持的执行器"})
+			c.JSON(400, gin.H{"error": "Unsupported executor"})
 			return
 		}
 		result := assistantModelCatalog{Models: make([]assistantModel, 0, len(catalog.Models))}
@@ -308,18 +308,10 @@ func (h *assistantHandlers) models(c *gin.Context) {
 				}
 			}
 		}
-		var runnerLogin map[string]bool
-		if c.Query("schedule") == "1" {
-			projectID := strings.TrimSpace(c.Query("projectId"))
-			runnerLogin = make(map[string]bool)
-			for i := range catalog.Engines {
-				engine := catalog.Engines[i].ID
-				if scheduleLoginRunner(h.repo, user.ID, projectID, engine).ID != "" {
-					runnerLogin[engine] = true
-					catalog.Engines[i].Configured = true
-				}
-			}
-		}
+		// Account login on any usable online runner counts for chat, LOOP
+		// designer, and schedule pickers (not only ?schedule=1 / default machine).
+		projectID := strings.TrimSpace(c.Query("projectId"))
+		runnerLogin := applyAssistantRunnerLogin(h.repo, h.engine, user.ID, projectID, catalog.Engines)
 		models, pending := assistantEngineModels(c.Request.Context(), user, runnerLogin)
 		catalog.Models = append(catalog.Models, models...)
 		catalog.CursorModelsPending = pending
@@ -457,7 +449,7 @@ func assistantFixedCatalog() assistantModelCatalog {
 	}
 	defaultName := defaultID
 	if defaultID == assistantDefaultModel {
-		defaultName = "CLI 默认模型"
+		defaultName = "CLI default model"
 	}
 	models := []assistantModel{assistantListedModel(defaultID, defaultName, "")}
 	seen := map[string]bool{defaultID: true}

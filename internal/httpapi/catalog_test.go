@@ -36,7 +36,7 @@ func TestPutAgentValidatesEffortLevel(t *testing.T) {
 	errBody := requestJSON[map[string]string](t, h, http.MethodPut, "/api/agents", domain.AgentDefinition{
 		ID: "effort-role", Name: "Effort", Version: 2, ProjectID: "gslb", ExecutorID: "codex", Effort: "ultracode",
 	}, http.StatusBadRequest)
-	if !strings.Contains(errBody["error"], "思考强度") {
+	if !strings.Contains(errBody["error"], "Reasoning effort") {
 		t.Fatalf("error = %#v", errBody)
 	}
 }
@@ -201,7 +201,7 @@ func TestSandboxDescriptionRoundTrips(t *testing.T) {
 	}
 	h := New(s, engine.New(s, runtime.NewManager(filepath.Join(t.TempDir(), "workspaces"))), tracker.NewService(), "", "")
 	requestJSON[map[string]bool](t, h, http.MethodPut, "/api/sandboxes", map[string]any{
-		"id": "alpha-native", "name": "Alpha native", "description": "前端构建用，含 Node 22", "projectId": "alpha", "driver": "native",
+		"id": "alpha-native", "name": "Alpha native", "description": "For frontend builds, includes Node 22", "projectId": "alpha", "driver": "native",
 	}, http.StatusOK)
 	find := func() domain.SandboxProfile {
 		t.Helper()
@@ -214,12 +214,12 @@ func TestSandboxDescriptionRoundTrips(t *testing.T) {
 		return domain.SandboxProfile{}
 	}
 	listed := find()
-	if listed.Description != "前端构建用，含 Node 22" {
+	if listed.Description != "For frontend builds, includes Node 22" {
 		t.Fatalf("description lost on save: %+v", listed)
 	}
 	listed.Shared = true
 	requestJSON[map[string]bool](t, h, http.MethodPut, "/api/sandboxes", listed, http.StatusOK)
-	if shared := find(); !shared.Shared || shared.Description != "前端构建用，含 Node 22" {
+	if shared := find(); !shared.Shared || shared.Description != "For frontend builds, includes Node 22" {
 		t.Fatalf("description lost on share toggle: %+v", shared)
 	}
 	if spec := domain.RunnerSandbox(find()); spec.Profile.Description != "" {
@@ -795,7 +795,7 @@ func TestGlobalRuleWorkflowBinding(t *testing.T) {
 	}
 	h := New(s, engine.New(s, runtime.NewManager(filepath.Join(t.TempDir(), "workspaces"))), tracker.NewService(), "", "")
 	requestJSON[map[string]bool](t, h, http.MethodPut, "/api/rules", domain.RuleDefinition{
-		ID: "alpha-global", Name: "全局约束", ProjectID: "alpha", Content: "所有节点都要遵守", Priority: 50,
+		ID: "alpha-global", Name: "Global constraints", ProjectID: "alpha", Content: "All nodes must follow this", Priority: 50,
 		Global: true, WorkflowIDs: []string{" alpha-sop ", "alpha-sop", ""},
 	}, http.StatusOK)
 	saved, ok := s.Rule("alpha-global")
@@ -803,21 +803,21 @@ func TestGlobalRuleWorkflowBinding(t *testing.T) {
 		t.Fatalf("saved rule = %#v", saved)
 	}
 	missing := requestJSON[map[string]string](t, h, http.MethodPut, "/api/rules", domain.RuleDefinition{
-		ID: "alpha-global", Name: "全局约束", ProjectID: "alpha", Content: "所有节点都要遵守",
+		ID: "alpha-global", Name: "Global constraints", ProjectID: "alpha", Content: "All nodes must follow this",
 		Global: true, WorkflowIDs: []string{"missing-sop"},
 	}, http.StatusBadRequest)
 	if missing["error"] == "" {
 		t.Fatal("expected missing LOOP error")
 	}
 	foreign := requestJSON[map[string]string](t, h, http.MethodPut, "/api/rules", domain.RuleDefinition{
-		ID: "alpha-global", Name: "全局约束", ProjectID: "alpha", Content: "所有节点都要遵守",
+		ID: "alpha-global", Name: "Global constraints", ProjectID: "alpha", Content: "All nodes must follow this",
 		Global: true, WorkflowIDs: []string{"beta-private"},
 	}, http.StatusBadRequest)
 	if foreign["error"] == "" {
 		t.Fatal("expected foreign LOOP error")
 	}
 	requestJSON[map[string]bool](t, h, http.MethodPut, "/api/rules", domain.RuleDefinition{
-		ID: "alpha-global", Name: "全局约束", ProjectID: "alpha", Content: "所有节点都要遵守",
+		ID: "alpha-global", Name: "Global constraints", ProjectID: "alpha", Content: "All nodes must follow this",
 		Global: false, WorkflowIDs: []string{"alpha-sop"},
 	}, http.StatusOK)
 	cleared, _ := s.Rule("alpha-global")
@@ -957,9 +957,11 @@ func TestExecutorModelsConfiguredMatchesRunTimeCredentials(t *testing.T) {
 		t.Fatalf("assistant models disagree for the shared key: %+v", engine)
 	}
 	check("runner login", login, map[string]availability{"codebuddy": {true, false}, "codex": {true, false}})
-	engines := assistantEngines(login, "?schedule=1")
-	if !engines[assistantEngineCodex].Configured || engines[assistantEngineClaude].Configured {
-		t.Fatalf("assistant models disagree for runner login: %+v", engines)
+	for _, query := range []string{"", "?schedule=1"} {
+		engines := assistantEngines(login, query)
+		if !engines[assistantEngineCodex].Configured || engines[assistantEngineClaude].Configured {
+			t.Fatalf("assistant models %q disagree for runner login: %+v", query, engines)
+		}
 	}
 	check("personal key with a shared key", personal, map[string]availability{"codebuddy": {true, false}, "codex": {true, true}})
 
@@ -983,7 +985,9 @@ func TestExecutorModelsConfiguredMatchesRunTimeCredentials(t *testing.T) {
 	if err := st.SetProjectDefaultRunner(member.ID, "picker-project", projectMachine.ID); err != nil {
 		t.Fatal(err)
 	}
-	for query, want := range map[string]bool{"": false, "?projectId=picker-project": true, "?projectId=other-project": false} {
+	// Empty projectId is a personal SOP: owned online runners count.
+	// other-project is not on the share list, so login stays closed there.
+	for query, want := range map[string]bool{"": true, "?projectId=picker-project": true, "?projectId=other-project": false} {
 		c, rec := workbenchContext(member, http.MethodGet, "/api/executor-models"+query, &bytes.Buffer{})
 		handler.executorModels(c)
 		var catalogs map[string]map[string]any

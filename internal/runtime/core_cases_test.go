@@ -83,6 +83,9 @@ func TestProtocolAdaptersCoverNativeFrames(t *testing.T) {
 	if nilObserver.VisibleOutput() != "" {
 		t.Fatal("nil observer has output")
 	}
+	if nilObserver.Completed() != nil {
+		t.Fatal("nil observer Completed() must return nil")
+	}
 }
 
 func TestProtocolHelpersAndMetadata(t *testing.T) {

@@ -362,6 +362,11 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 			terminateProcessGroup(cmd, processDone)
 			<-processDone
 		}
+		// After the PGID-based kill, walk /proc to find and kill processes
+		// that escaped into a separate session via setsid(). This is a
+		// no-op on non-Linux platforms and best-effort: some descendants
+		// may have already been reparented to init.
+		killDescendants(cmd)
 	}()
 
 	renewTicker := time.NewTicker(leaseRenewInterval)

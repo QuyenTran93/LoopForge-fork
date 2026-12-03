@@ -86,6 +86,11 @@ func (d *Daemon) executeSandboxProcess(ctx context.Context, task domain.RunnerTa
 	controlCh := d.taskControl(task.ID)
 	flushTicker := time.NewTicker(eventFlushInterval)
 	defer flushTicker.Stop()
+	// TODO(Item-3): Wire agentDoneDetector here using d.cfg.AgentDoneGracePeriod.
+	// Same integration as executeHostCommand: after the agent's final submission
+	// the detector should cancel the sandbox process once the grace period elapses.
+	_ = d.cfg.AgentDoneGracePeriod // resolved grace period available for Item 3
+
 	canceled := false
 	stoppedAfterDrain := false
 	ctxDone := ctx.Done()
@@ -375,6 +380,13 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 	drainCtx, stopDrain := context.WithCancel(ctx)
 	defer stopDrain()
 	drainDeadline := batcher.observer.CodeBuddySOPDrainDeadline(drainCtx)
+
+	// TODO(Item-3): Wire agentDoneDetector here using d.cfg.AgentDoneGracePeriod.
+	// The detector should monitor process output for the agent's final gate
+	// submission and, after the grace period elapses with no further meaningful
+	// activity, cancel the process to prevent dev servers from blocking the step.
+	_ = d.cfg.AgentDoneGracePeriod // resolved grace period available for Item 3
+
 	canceled := false
 	stoppedAfterDrain := false
 	ctxDone := ctx.Done()

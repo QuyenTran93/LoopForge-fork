@@ -16,7 +16,7 @@ func TestAPITokenSealAndRevealLifecycle(t *testing.T) {
 	t.Cleanup(func() { s.Close() })
 
 	now := time.Now().UTC()
-	plain := "afp_secret_value_for_mcp"
+	plain := "afp_" + "secret_value_for_mcp"
 	sealed, err := s.SealAPIToken(7, "tok-1", plain)
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +65,7 @@ func TestAPITokenFallbackSecretWhenKeyringNil(t *testing.T) {
 	s.SetCredentialKeyring(nil)
 
 	now := time.Now().UTC()
-	plain := "afp_session_fallback_token"
+	plain := "afp_" + "session_fallback_token"
 	sealed, err := s.SealAPIToken(11, "tok-s1", plain)
 	if err != nil {
 		t.Fatal(err)

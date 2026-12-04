@@ -327,7 +327,7 @@ func TestProjectContentReadsRequireMembership(t *testing.T) {
 				{http.MethodPut, "/backend"}, {http.MethodPut, "/sites/1/backend"},
 				{http.MethodDelete, ""},
 			} {
-				if w := request(other, route.method, base+route.suffix); (w.Code != http.StatusForbidden && w.Code != http.StatusNotFound) {
+				if w := request(other, route.method, base+route.suffix); w.Code != http.StatusForbidden && w.Code != http.StatusNotFound {
 					t.Fatalf("non-member %s %s: got %d", route.method, base+route.suffix, w.Code)
 				}
 			}

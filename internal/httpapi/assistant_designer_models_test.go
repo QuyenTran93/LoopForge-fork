@@ -68,7 +68,7 @@ func TestSOPDesignerUsesOwnerRunnerModelAndExecutesTurn(t *testing.T) {
 			}
 			target = option.ExecutionTarget
 		case "pi":
-			if option.Configured || !strings.Contains(option.UnavailableReason, "个人 API Key") {
+			if option.Configured || !strings.Contains(option.UnavailableReason, "personal API Key") {
 				t.Fatalf("installation alone was reported as usable: %#v", option)
 			}
 		}

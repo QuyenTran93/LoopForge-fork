@@ -475,7 +475,7 @@ func TestMCPImportRejectsRepeatedIDs(t *testing.T) {
 	for name, body := range cases {
 		c, rec := cvAContext(t, http.MethodPost, "/api/mcp-servers/import", body, nil)
 		h.mcpImport(c)
-		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "第 2 项与第 1 项") {
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Item 2 and item 1") {
 			t.Fatalf("%s: import=%d %s", name, rec.Code, rec.Body.String())
 		}
 	}

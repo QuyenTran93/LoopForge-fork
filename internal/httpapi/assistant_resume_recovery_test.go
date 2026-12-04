@@ -216,11 +216,11 @@ func TestContextLimitSuggestionDistinguishesCompactedTurns(t *testing.T) {
 	ctx := context.Background()
 	rawErr := errors.New("API Error: 400 prompt is too long")
 	plain := classifyAssistantFailure(ctx, rawErr)
-	if plain.Code != "CONTEXT_LIMIT_EXCEEDED" || strings.Contains(plain.Suggestion, "已尝试压缩") {
+	if plain.Code != "CONTEXT_LIMIT_EXCEEDED" || strings.Contains(plain.Suggestion, "already compacted") {
 		t.Fatalf("uncompacted context limit should not claim compaction: %+v", plain)
 	}
 	compacted := classifyAssistantFailure(ctx, assistantContextCompactedError{err: rawErr})
-	if compacted.Code != "CONTEXT_LIMIT_EXCEEDED" || !strings.Contains(compacted.Suggestion, "已尝试压缩") {
+	if compacted.Code != "CONTEXT_LIMIT_EXCEEDED" || !strings.Contains(compacted.Suggestion, "already compacted") {
 		t.Fatalf("compacted context limit should mention attempted compaction: %+v", compacted)
 	}
 }

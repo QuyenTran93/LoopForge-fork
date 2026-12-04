@@ -730,7 +730,7 @@ func TestChatClarificationKeysOfSyncedGitHubIssues(t *testing.T) {
 			t.Fatalf("ref %q = %q (%s), want %s", ref, issue.ID, refusal, want)
 		}
 	}
-	if _, refusal := f.h.findBotClarifyIssue(f.bot, domain.BotConversation{}, "7"); !strings.Contains(refusal, "对应多个需求") {
+	if _, refusal := f.h.findBotClarifyIssue(f.bot, domain.BotConversation{}, "7"); !strings.Contains(refusal, "matches multiple issues") {
 		t.Fatalf("bare number refusal = %q", refusal)
 	}
 	// Without a platform requirement of that number the old key still resolves.

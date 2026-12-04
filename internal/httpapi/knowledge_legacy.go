@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"agentflow/internal/domain"
 	"agentflow/internal/knowledge"
@@ -93,6 +94,9 @@ func (h *knowledgeHandlers) legacyCheck(c *gin.Context) {
 
 // Route: GET /api/knowledge/sources (TODO(knowledge-legacy-compat): deprecated)
 func (h *knowledgeHandlers) legacySources(c *gin.Context) {
+	if !h.requireKnowledgeProject(c, c.Query("projectId")) {
+		return
+	}
 	list, err := h.legacyService().Sources(c.Request.Context(), c.Query("projectId"))
 	render(c, list, err)
 }
@@ -107,12 +111,18 @@ func (h *knowledgeHandlers) legacySearch(c *gin.Context) {
 	if !decode(c, &input) {
 		return
 	}
+	if !h.requireKnowledgeProject(c, input.ProjectID) {
+		return
+	}
 	out, err := h.legacyService().Search(c.Request.Context(), input.ProjectID, input.Query, input.Sources)
 	render(c, out, err)
 }
 
 // Route: GET /api/knowledge/document (TODO(knowledge-legacy-compat): deprecated)
 func (h *knowledgeHandlers) legacyDocument(c *gin.Context) {
+	if !h.requireKnowledgeProject(c, c.Query("projectId")) {
+		return
+	}
 	start, _ := strconv.Atoi(c.Query("start"))
 	end, _ := strconv.Atoi(c.Query("end"))
 	doc, err := h.legacyService().Document(c.Request.Context(), c.Query("projectId"), c.Query("source"), c.Query("path"), start, end)
@@ -121,6 +131,9 @@ func (h *knowledgeHandlers) legacyDocument(c *gin.Context) {
 
 // Route: GET /api/knowledge/candidates (TODO(knowledge-legacy-compat): deprecated)
 func (h *knowledgeHandlers) legacyCandidates(c *gin.Context) {
+	if !h.requireKnowledgeProject(c, c.Query("projectId")) {
+		return
+	}
 	c.JSON(http.StatusOK, h.legacyService().Candidates(c.Query("projectId")))
 }
 
@@ -128,11 +141,17 @@ func (h *knowledgeHandlers) legacyCandidates(c *gin.Context) {
 func (h *knowledgeHandlers) legacySubmissions(c *gin.Context) {
 	svc := h.legacyService()
 	if c.Request.Method == http.MethodGet {
+		if !h.requireKnowledgeProject(c, c.Query("projectId")) {
+			return
+		}
 		c.JSON(http.StatusOK, svc.Submissions(c.Query("projectId"), c.Query("status")))
 		return
 	}
 	var input knowledge.LegacySubmissionInput
 	if !decode(c, &input) {
+		return
+	}
+	if !h.requireKnowledgeProject(c, input.ProjectID) {
 		return
 	}
 	item, err := svc.Submit(input, h.legacyActor(c.Request))
@@ -143,6 +162,9 @@ func (h *knowledgeHandlers) legacySubmissions(c *gin.Context) {
 func (h *knowledgeHandlers) legacySubmission(c *gin.Context) {
 	svc := h.legacyService()
 	id := c.Param("id")
+	if !h.requireKnowledgeSubmission(c, id) {
+		return
+	}
 	switch c.Request.Method {
 	case http.MethodGet:
 		item, err := svc.Submission(id)
@@ -167,12 +189,18 @@ func (h *knowledgeHandlers) legacySubmission(c *gin.Context) {
 
 // Route: POST /api/knowledge/submissions/:id/publish (TODO(knowledge-legacy-compat): deprecated)
 func (h *knowledgeHandlers) legacyPublish(c *gin.Context) {
+	if !h.requireKnowledgeSubmission(c, c.Param("id")) {
+		return
+	}
 	item, err := h.legacyService().Publish(c.Request.Context(), c.Param("id"), h.legacyActor(c.Request))
 	render(c, item, err)
 }
 
 // Route: POST /api/knowledge/submissions/:id/reject (TODO(knowledge-legacy-compat): deprecated)
 func (h *knowledgeHandlers) legacyReject(c *gin.Context) {
+	if !h.requireKnowledgeSubmission(c, c.Param("id")) {
+		return
+	}
 	svc := h.legacyService()
 	if _, err := svc.Submission(c.Param("id")); err != nil {
 		respond(c, err)
@@ -186,4 +214,25 @@ func (h *knowledgeHandlers) legacyReject(c *gin.Context) {
 	}
 	item, err := svc.Reject(c.Param("id"), input.ReviewNote, h.legacyActor(c.Request))
 	render(c, item, err)
+}
+
+// requireKnowledgeProject keeps the fork's private-project protection (#25) on
+// the legacy project-scoped knowledge routes.
+func (h *knowledgeHandlers) requireKnowledgeProject(c *gin.Context, projectID string) bool {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return true
+	}
+	return h.requireProjectReadable(c, projectID)
+}
+
+// requireKnowledgeSubmission applies the project read check to the project a
+// stored submission belongs to; unknown ids fall through to the handler's own
+// not-found response.
+func (h *knowledgeHandlers) requireKnowledgeSubmission(c *gin.Context, id string) bool {
+	item, err := h.legacyService().Submission(id)
+	if err != nil {
+		return true
+	}
+	return h.requireKnowledgeProject(c, item.ProjectID)
 }

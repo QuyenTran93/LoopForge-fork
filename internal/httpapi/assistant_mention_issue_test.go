@@ -115,7 +115,7 @@ func TestConversationContinuesAfterLinkedIssueIsDeleted(t *testing.T) {
 		Role: "user", Content: "@待讨论需求 派发",
 		References: []domain.AssistantReference{{Type: "issue", ID: issue.ID}},
 	}))
-	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "移除引用后可继续发送") {
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "Remove the reference to keep sending") {
 		t.Fatalf("explicit reference to deleted issue: %d %s", rec.Code, rec.Body.String())
 	}
 }

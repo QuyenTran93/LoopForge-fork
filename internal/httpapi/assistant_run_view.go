@@ -115,7 +115,7 @@ var assistantCredentialRules = append([]assistantCredentialRule{
 		"In LoopForge Personal settings → Claude Code API Key, enter the Key (and Base URL) and save, or switch the execution machine auth back to local login",
 		"Return to the run to retry failed nodes",
 	}},
-	{"codeBuddyApiKey", "CodeBuddy API Key", regexp.MustCompile(`(?i)CodeBuddy[^.\n]{0,20}(API Key|Key|credential)|rejected your API Key`), "https://www.codebuddy.ai/profile/keys", []string{
+	{"codeBuddyApiKey", "CodeBuddy API Key", regexp.MustCompile(`(?i)CodeBuddy[^.\n]{0,20}(API Key|Key|credential)`), "https://www.codebuddy.ai/profile/keys", []string{
 		"Confirm which CodeBuddy site the account uses and create an API Key there: international https://www.codebuddy.ai/profile/keys , China https://copilot.tencent.com/profile/ , iOA https://tencent.sso.copilot.tencent.com/profile/keys",
 		"In LoopForge Personal settings → CodeBuddy API Key, pick the same network environment, paste the Key, and save; DeepSeek, OpenAI, and other third-party model keys cannot be used as a CodeBuddy Key",
 		"Return to the run to retry failed nodes",

@@ -62,7 +62,7 @@ func TestBotRevocationAppliesToNextTurn(t *testing.T) {
 	if _, err := s.SetUserDisabled(43, true, "bot-owner"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.botExecutionUser(bot, "new-wecom-user"); err == nil || !strings.Contains(err.Error(), "已停用") {
+	if _, err := h.botExecutionUser(bot, "new-wecom-user"); err == nil || !strings.Contains(err.Error(), "has been disabled") {
 		t.Fatalf("disabled account kept execution rights: %v", err)
 	}
 	if _, err := s.SetUserDisabled(43, false, "bot-owner"); err != nil {

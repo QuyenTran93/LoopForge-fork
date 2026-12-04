@@ -246,7 +246,10 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	if basicUser != "" && basicPass != "" {
 		g.Use(basicAuth(basicUser, basicPass))
 	}
-	g.Use(d.runWriteGuard(), d.assetWriteGuard(), d.projectReadGuard())
+	// projectReadGuard (fork #25) runs first so non-members get the same 404 as a
+	// missing project; the upstream run/asset guards still enforce 403 for the
+	// remaining read routes and all writes.
+	g.Use(d.projectReadGuard(), d.runWriteGuard(), d.assetWriteGuard())
 
 	g.GET("/api/notification-bots", api.notifications.bots)
 	g.POST("/api/notification-bots", api.notifications.bots)

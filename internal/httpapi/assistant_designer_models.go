@@ -27,7 +27,9 @@ func (h *assistantHandlers) addSOPDesignerRunnerModels(ctx context.Context, user
 			engine, _ := assistantModelEngine(model.ID)
 			return engine == option.ID
 		})
-		if option.Configured && hasModels && !option.ServerMissing {
+		// A CLI counted as configured only through a runner login (no personal
+		// credential) still needs a private per-turn runner target below.
+		if option.Configured && hasModels && !option.ServerMissing && (option.Personal || option.Source != "runner") {
 			continue
 		}
 		option.UnavailableReason = designerModelUnavailable(*option, hasModels)

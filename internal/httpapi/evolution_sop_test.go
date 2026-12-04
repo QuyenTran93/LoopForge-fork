@@ -957,7 +957,7 @@ func TestEvolutionSOPInheritedRoleModelFallsBack(t *testing.T) {
 	if _, _, ok := env.h.resolveSOPActorUser(policy, env.wf); ok {
 		t.Fatal("automated jobs must not borrow the shared key without opt-in")
 	}
-	if reason := env.h.diagnoseSOPAutoBlockReason("evo-p", env.wf, policy, domain.EvoBudgetStatus{}, nil, nil, time.Now().UTC()); !strings.Contains(reason, "平台共享 Key") {
+	if reason := env.h.diagnoseSOPAutoBlockReason("evo-p", env.wf, policy, domain.EvoBudgetStatus{}, nil, nil, time.Now().UTC()); !strings.Contains(reason, "platform shared Key") {
 		t.Fatalf("no-personal-key block reason = %q", reason)
 	}
 	t.Setenv("AGENTFLOW_EVOLUTION_AUTO_ALLOW_SHARED_KEY", "true")

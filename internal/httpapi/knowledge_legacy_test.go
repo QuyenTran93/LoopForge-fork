@@ -35,7 +35,7 @@ func TestLegacyKnowledgeCompatRoutes(t *testing.T) {
 	}
 
 	rec = doJSONAsUser(t, handler, alice, http.MethodGet, "/api/knowledge/sources", "")
-	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "知识库") {
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "knowledge base") {
 		t.Fatalf("GET /api/knowledge/sources = %d %s", rec.Code, rec.Body.String())
 	}
 

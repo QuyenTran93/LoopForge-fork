@@ -130,7 +130,7 @@ func TestScheduleJobRunsWithTheSaversKey(t *testing.T) {
 	if _, err := st.SetUserDisabled(member.ID, true, "runas-owner"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := a.scheduleJobAssistantUser(saved, saved.AssistantModel); err == nil || !strings.Contains(err.Error(), "runas-member 的账号已停用") {
+	if _, _, err := a.scheduleJobAssistantUser(saved, saved.AssistantModel); err == nil || !strings.Contains(err.Error(), "runas-member is disabled") {
 		t.Fatalf("disabled member = %v", err)
 	}
 	if _, err := st.SetUserDisabled(member.ID, false, "runas-owner"); err != nil {

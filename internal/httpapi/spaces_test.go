@@ -122,7 +122,7 @@ func TestConversationLifecycle(t *testing.T) {
 	if rec.Code != http.StatusCreated || err != nil || json.NewDecoder(gz).Decode(&asked) != nil {
 		t.Fatalf("ask ai: %d %v", rec.Code, err)
 	}
-	if asked.Reply.Kind != domain.ChatKindAI || asked.Reply.AIStatus != domain.AIStatusFailed || !strings.Contains(asked.Reply.AIError, "至少一个 CLI 的凭据") || strings.Contains(asked.Reply.AIError, "CodeBuddy") {
+	if asked.Reply.Kind != domain.ChatKindAI || asked.Reply.AIStatus != domain.AIStatusFailed || !strings.Contains(asked.Reply.AIError, "at least one CLI credential") || strings.Contains(asked.Reply.AIError, "CodeBuddy") {
 		t.Fatalf("AI reply should direct an unconfigured member to executor setup: %+v", asked.Reply)
 	}
 

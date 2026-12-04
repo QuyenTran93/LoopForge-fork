@@ -91,7 +91,7 @@ esac
 	}
 	t.Setenv("AGENTFLOW_CODEBUDDY_BIN", bin)
 	for _, test := range []struct{ environment, message string }{
-		{"internal", "国内站鉴权失败（HTTP 401）"}, {"ioa", "iOA拒绝访问"}, {"", ""},
+		{"internal", "on the China site: authentication failed (HTTP 401)"}, {"ioa", "on iOA: access denied"}, {"", ""},
 	} {
 		body := bytes.NewBufferString(`{"engine":"codebuddy","apiKey":"ck_fixture","baseUrl":"","environment":"` + test.environment + `","connectOnly":true}`)
 		c, response := workbenchContext(owner, http.MethodPost, "/", body)

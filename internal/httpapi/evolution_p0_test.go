@@ -319,7 +319,7 @@ func TestEvolutionP0CanaryGoalGate(t *testing.T) {
 	if !ok {
 		t.Fatal("missing updated canary proposal")
 	}
-	if got.Status != domain.EvoProposalFailed || got.Canary.Status != domain.EvoCanaryFailed || !strings.Contains(got.Canary.Verdict, "未达成 P1 目标") {
+	if got.Status != domain.EvoProposalFailed || got.Canary.Status != domain.EvoCanaryFailed || !strings.Contains(got.Canary.Verdict, "did not reach the P1 goal") {
 		t.Fatalf("expected canary to fail when tokens increased despite 100%% clean rate: status=%s canary=%+v", got.Status, got.Canary)
 	}
 	if got.Canary.Control.AvgTokens != 100000 || got.Canary.Canary.AvgTokens != 110000 {
@@ -396,7 +396,7 @@ func TestEvolutionP0BudgetPrecheckSleepAndWake(t *testing.T) {
 		t.Fatalf("budget-exceeded auto-batch must not create proposals, got %d", len(props))
 	}
 	detailBlocked := requestJSONAuthed[domain.EvoSOPDetail](t, env.router, env.user, http.MethodGet, "/api/evolution/sops/"+env.wf.ID+"?projectId=evo-p", nil, http.StatusOK)
-	if !strings.Contains(detailBlocked.AutoBlockReason, "预算已用尽") {
+	if !strings.Contains(detailBlocked.AutoBlockReason, "is exhausted") {
 		t.Fatalf("expected autoBlockReason to explain budget block, got %q", detailBlocked.AutoBlockReason)
 	}
 

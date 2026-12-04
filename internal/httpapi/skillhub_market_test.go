@@ -709,7 +709,7 @@ func TestSkillhubSourcedSkillIsReadOnlyAndSourceTamperProof(t *testing.T) {
 	rec = skillhubRequest(t, h, http.MethodPut, "/api/skills", map[string]any{
 		"id": "pdf-tools", "name": "改名", "description": "新描述", "projectId": "platform",
 	})
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "只读") {
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "read-only") {
 		t.Fatalf("renaming a sourced skill %d: %s", rec.Code, rec.Body.String())
 	}
 	rec = skillhubRequest(t, h, http.MethodPut, "/api/skills", map[string]any{

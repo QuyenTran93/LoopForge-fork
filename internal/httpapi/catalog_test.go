@@ -296,7 +296,7 @@ func TestSharedWorkflowSharesDirectRolesAndBlocksRoleUnshare(t *testing.T) {
 	unshareAttempt := role
 	unshareAttempt.Shared = false
 	conflict := requestJSON[map[string]string](t, h, http.MethodPut, "/api/agents", unshareAttempt, http.StatusConflict)
-	if !strings.Contains(conflict["error"], "共享 LOOP") {
+	if !strings.Contains(conflict["error"], "shared LOOPs") {
 		t.Fatalf("unexpected conflict message: %+v", conflict)
 	}
 
@@ -306,7 +306,7 @@ func TestSharedWorkflowSharesDirectRolesAndBlocksRoleUnshare(t *testing.T) {
 		t.Fatal("expected pre-share agent revision to exist")
 	}
 	restoreConflict := requestJSON[map[string]string](t, h, http.MethodPost, "/api/agents/"+role.ID+"/revisions/"+revs[0].ID+"/restore", map[string]any{}, http.StatusConflict)
-	if !strings.Contains(restoreConflict["error"], "共享 LOOP") {
+	if !strings.Contains(restoreConflict["error"], "shared LOOPs") {
 		t.Fatalf("unexpected restore conflict message: %+v", restoreConflict)
 	}
 

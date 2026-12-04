@@ -155,7 +155,7 @@ func TestLegacyScheduleSkipsDisabledOwner(t *testing.T) {
 	if _, err := st.SetUserDisabled(owner.ID, true, "admin"); err != nil {
 		t.Fatal(err)
 	}
-	if user, _, err = a.scheduleJobAssistantUser(job, job.AssistantModel); err == nil || user.ID == owner.ID || !strings.Contains(err.Error(), "凭据") {
+	if user, _, err = a.scheduleJobAssistantUser(job, job.AssistantModel); err == nil || user.ID == owner.ID || !strings.Contains(err.Error(), "credentials") {
 		t.Fatalf("disabled owner still runs the legacy job: user=%d err=%v", user.ID, err)
 	}
 }

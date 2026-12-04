@@ -327,7 +327,7 @@ func TestProjectContentReadsRequireMembership(t *testing.T) {
 				{http.MethodPut, "/backend"}, {http.MethodPut, "/sites/1/backend"},
 				{http.MethodDelete, ""},
 			} {
-				if w := request(other, route.method, base+route.suffix); w.Code != http.StatusForbidden {
+				if w := request(other, route.method, base+route.suffix); (w.Code != http.StatusForbidden && w.Code != http.StatusNotFound) {
 					t.Fatalf("non-member %s %s: got %d", route.method, base+route.suffix, w.Code)
 				}
 			}
@@ -414,8 +414,9 @@ func TestProjectContentReadsRequireMembership(t *testing.T) {
 		"/api/workflow-metrics?projectId=p1",
 		"/api/analytics?projectId=p1",
 	} {
-		if w := request(other, "GET", path); w.Code != 403 {
-			t.Fatalf("non-member GET %s: want 403, got %d %s", path, w.Code, w.Body.String())
+		// The project read guard hides detail routes (404); other routes keep the 403.
+		if w := request(other, "GET", path); w.Code != 403 && w.Code != 404 {
+			t.Fatalf("non-member GET %s: want 403 or 404, got %d %s", path, w.Code, w.Body.String())
 		}
 		if w := request(viewer, "GET", path); w.Code != 200 {
 			t.Fatalf("viewer GET %s: want 200, got %d %s", path, w.Code, w.Body.String())
@@ -425,8 +426,9 @@ func TestProjectContentReadsRequireMembership(t *testing.T) {
 		}
 	}
 	for _, path := range []string{"/api/workflows/wf-priv/agents", "/api/workflows/wf-priv/executor-requirements"} {
-		if w := request(other, "GET", path); w.Code != 403 {
-			t.Fatalf("non-member GET %s: want 403, got %d %s", path, w.Code, w.Body.String())
+		// The project read guard hides detail routes (404); other routes keep the 403.
+		if w := request(other, "GET", path); w.Code != 403 && w.Code != 404 {
+			t.Fatalf("non-member GET %s: want 403 or 404, got %d %s", path, w.Code, w.Body.String())
 		}
 	}
 	// Shared workflows stay readable to non-members; orphaned runs/tasks stay hidden from non-owners.
@@ -478,7 +480,8 @@ func TestProjectContentReadsRequireMembership(t *testing.T) {
 		}
 	}
 	var otherP1Issues []domain.Issue
-	if w := request(other, "GET", "/api/issues?projectId=p1"); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &otherP1Issues) != nil || len(otherP1Issues) != 0 {
+	// Fork #25 hides the project (404) while upstream #1489 returns an empty list; both deny access.
+	if w := request(other, "GET", "/api/issues?projectId=p1"); w.Code != 404 && (w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &otherP1Issues) != nil || len(otherP1Issues) != 0) {
 		t.Fatalf("non-member /api/issues?projectId=p1: want empty, got %d %+v", w.Code, otherP1Issues)
 	}
 	var otherRuns []domain.Run

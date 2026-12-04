@@ -16,7 +16,7 @@ func TestRunContextReachesRolesAndNodeTaskPromptDoesNot(t *testing.T) {
 	run := domain.Run{Input: "验证图片、PPT 和网页", Nodes: map[string]*domain.NodeRun{"source": {Output: "已完成前置调研"}}}
 	for _, role := range []*domain.AgentDefinition{nil, {Name: "分析师"}, {Prompt: "完成分析"}, {Prompt: "{{input}}\n{{upstream}}"}} {
 		got := applyPromptPlaceholders(nil, wf, node, role, run)
-		if strings.Contains(got, node.TaskPrompt) || strings.Contains(got, "本节点任务") {
+		if strings.Contains(got, node.TaskPrompt) || strings.Contains(got, "Task for this node") {
 			t.Fatalf("node taskPrompt must not reach a role node: %s", got)
 		}
 		for _, content := range []string{run.Input, "已完成前置调研"} {
@@ -33,10 +33,10 @@ func TestNodePromptAppendsOnlyToAgentTaskbook(t *testing.T) {
 	run := domain.Run{}
 	first := applyPromptPlaceholders(nil, domain.WorkflowDefinition{}, domain.WorkflowNode{ID: "small", Type: "agent", NodePrompt: "只检查小流量配置"}, role, run)
 	second := applyPromptPlaceholders(nil, domain.WorkflowDefinition{}, domain.WorkflowNode{ID: "large", Type: "agent", NodePrompt: "只检查大流量配置"}, role, run)
-	if !strings.Contains(first, "## 本节点补充要求\n\n只检查小流量配置") || strings.Contains(first, "只检查大流量配置") {
+	if !strings.Contains(first, "## Additional requirements for this node\n\n只检查小流量配置") || strings.Contains(first, "只检查大流量配置") {
 		t.Fatalf("first node prompt was not isolated: %s", first)
 	}
-	if !strings.Contains(second, "## 本节点补充要求\n\n只检查大流量配置") || strings.Contains(second, "只检查小流量配置") {
+	if !strings.Contains(second, "## Additional requirements for this node\n\n只检查大流量配置") || strings.Contains(second, "只检查小流量配置") {
 		t.Fatalf("second node prompt was not isolated: %s", second)
 	}
 	approval := applyPromptPlaceholders(nil, domain.WorkflowDefinition{}, domain.WorkflowNode{ID: "review", Type: "approval", TaskPrompt: "确认结果", NodePrompt: "不应注入"}, role, run)

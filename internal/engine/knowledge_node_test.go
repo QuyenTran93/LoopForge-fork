@@ -311,7 +311,7 @@ func TestMarkNodeKnowledgeReadsOnFailurePreservesFrozenArtifactCitations(t *test
 		t.Fatalf("expected kr-1 cited before failNode")
 	}
 	evs := nr.KnowledgeReads[0].Evidences
-	if !evs[0].Cited || len(evs[0].CitedIn) != 1 || evs[0].CitedIn[0] != "节点输出" {
+	if !evs[0].Cited || len(evs[0].CitedIn) != 1 || evs[0].CitedIn[0] != "Node output" {
 		t.Fatalf("unexpected ev_1 state: %+v", evs[0])
 	}
 	if !evs[1].Cited || len(evs[1].CitedIn) != 1 || evs[1].CitedIn[0] != "partial.md" {

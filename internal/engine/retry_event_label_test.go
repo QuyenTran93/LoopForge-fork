@@ -16,17 +16,17 @@ func TestRetryEventDoesNotRepeatRetryLabel(t *testing.T) {
 		name, nodeID, reason, context string
 		wantEvent, wantTelemetry      string
 	}{
-		{"resume with label as reason", "", "从中断处继续", "", "从中断处继续", "从中断处继续"},
-		{"resume without reason", "", "", "", "从中断处继续", "从中断处继续"},
-		{"resume with label and context", "", "从中断处继续", "依赖已装好", "从中断处继续\n\n人工补充上下文：\n依赖已装好", "从中断处继续"},
+		{"resume with label as reason", "", "从中断处继续", "", "Continue from interruption", "Continue from interruption"},
+		{"resume without reason", "", "", "", "Continue from interruption", "Continue from interruption"},
+		{"resume with label and context", "", "从中断处继续", "依赖已装好", "Continue from interruption\n\nHuman-provided context:\n依赖已装好", "Continue from interruption"},
 		// The web's withHumanContext also folds the context into the reason.
-		{"web resume with context folded into reason", "", "从中断处继续\n\n人工补充上下文：\n依赖已装好", "依赖已装好", "从中断处继续\n\n人工补充上下文：\n依赖已装好", "从中断处继续\n\n人工补充上下文：\n依赖已装好"},
-		{"web rerun with context folded into reason", "first", "从指定节点重跑\n\n人工补充上下文：\n先看上游", "先看上游", "从指定节点重跑\n\n人工补充上下文：\n先看上游", "从指定节点重跑\n\n人工补充上下文：\n先看上游"},
-		{"rerun chosen node with label as reason", "first", "从指定节点重跑", "", "从指定节点重跑", "从指定节点重跑"},
-		{"resume with own reason", "", "环境已修复", "", "从中断处继续：环境已修复", "从中断处继续：环境已修复"},
-		{"rerun chosen node with own reason", "first", "补充说明", "", "从指定节点重跑：补充说明", "从指定节点重跑：补充说明"},
+		{"web resume with context folded into reason", "", "从中断处继续\n\n人工补充上下文：\n依赖已装好", "依赖已装好", "Continue from interruption\n\nHuman-provided context:\n依赖已装好", "Continue from interruption\n\nHuman-provided context:\n依赖已装好"},
+		{"web rerun with context folded into reason", "first", "从指定节点重跑\n\n人工补充上下文：\n先看上游", "先看上游", "Rerun from the specified node\n\nHuman-provided context:\n先看上游", "Rerun from the specified node\n\nHuman-provided context:\n先看上游"},
+		{"rerun chosen node with label as reason", "first", "从指定节点重跑", "", "Rerun from the specified node", "Rerun from the specified node"},
+		{"resume with own reason", "", "环境已修复", "", "Continue from interruption: 环境已修复", "Continue from interruption: 环境已修复"},
+		{"rerun chosen node with own reason", "first", "补充说明", "", "Rerun from the specified node: 补充说明", "Rerun from the specified node: 补充说明"},
 		// The chatbot retry card sends only the failed node, no reason.
-		{"chatbot retry of failed node without reason", "second", "", "", "从指定节点重跑", "从指定节点重跑"},
+		{"chatbot retry of failed node without reason", "second", "", "", "Rerun from the specified node", "Rerun from the specified node"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -65,7 +65,7 @@ func TestRetryEventDoesNotRepeatRetryLabel(t *testing.T) {
 			if retried == "" {
 				retried = "second"
 			}
-			if feedback := got.Nodes[retried].Feedback; feedback != "" && strings.Count(feedback, "人工补充上下文：") > 1 {
+			if feedback := got.Nodes[retried].Feedback; feedback != "" && strings.Count(feedback, "Human-provided context:") > 1 {
 				t.Fatalf("node feedback repeats the human context: %q", feedback)
 			}
 		})
@@ -77,12 +77,12 @@ func TestRetryEventDoesNotRepeatRetryLabel(t *testing.T) {
 func TestComposeHumanFeedbackKeepsFoldedContextOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ reason, context, want string }{
-		{"验证未通过\n\n人工补充上下文：\n先修单测", "先修单测", "验证未通过\n\n人工补充上下文：\n先修单测"},
-		{"验证未通过", "先修单测", "验证未通过\n\n人工补充上下文：\n先修单测"},
-		{"", "先修单测", "人工补充上下文：\n先修单测"},
+		{"验证未通过\n\n人工补充上下文：\n先修单测", "先修单测", "验证未通过\n\nHuman-provided context:\n先修单测"},
+		{"验证未通过", "先修单测", "验证未通过\n\nHuman-provided context:\n先修单测"},
+		{"", "先修单测", "Human-provided context:\n先修单测"},
 		{"验证未通过", "", "验证未通过"},
 		// Only a block that ends the reason counts as already folded in.
-		{"人工补充上下文：\n先修单测\n还有别的", "先修单测", "人工补充上下文：\n先修单测\n还有别的\n\n人工补充上下文：\n先修单测"},
+		{"人工补充上下文：\n先修单测\n还有别的", "先修单测", "Human-provided context:\n先修单测\n还有别的\n\nHuman-provided context:\n先修单测"},
 	} {
 		if got := composeHumanFeedback(tc.reason, tc.context); got != tc.want {
 			t.Errorf("composeHumanFeedback(%q, %q) = %q, want %q", tc.reason, tc.context, got, tc.want)

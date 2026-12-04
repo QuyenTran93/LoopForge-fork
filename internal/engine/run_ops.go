@@ -707,7 +707,7 @@ func allSinksSkippedJoin(r domain.Run) bool {
 // to it when none is given, so a note that already opens with the label is
 // kept as is rather than reading "Continue from interruption: Continue from interruption".
 func labelRetryMessage(label, note string) string {
-	note = strings.TrimSpace(note)
+	note = strings.TrimSpace(legacyRetryText.Replace(note))
 	if note == label || strings.HasPrefix(note, label+"\n") {
 		return note
 	}

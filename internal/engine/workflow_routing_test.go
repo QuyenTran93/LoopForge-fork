@@ -424,11 +424,11 @@ func TestConditionalRoutingJoinAndArtifacts(t *testing.T) {
 		t.Fatalf("artifact condition: %+v %v", d, err)
 	}
 	_, err = decideRoute(wf, wf.Nodes[0], nil, []domain.Artifact{{Name: "classification", Content: `{}`}})
-	if err == nil || !strings.Contains(err.Error(), "没有匹配") {
+	if err == nil || !strings.Contains(err.Error(), "no matching condition") {
 		t.Fatalf("missing field: %v", err)
 	}
 	_, err = decideRoute(wf, wf.Nodes[0], nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "没有匹配") {
+	if err == nil || !strings.Contains(err.Error(), "no matching condition") {
 		t.Fatalf("missing artifact: %v", err)
 	}
 	_, err = decideRoute(wf, wf.Nodes[0], domain.RouteValues{"unknown"}, nil)
@@ -641,7 +641,7 @@ func TestConditionalRoutingRefreshRejectsNewConditionsOnCompletedNode(t *testing
 	if err := s.PutWorkflow(latest); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.RefreshRunSOP(r.ID); err == nil || !strings.Contains(err.Error(), "classify") || !strings.Contains(err.Error(), "路由决策") {
+	if err := e.RefreshRunSOP(r.ID); err == nil || !strings.Contains(err.Error(), "classify") || !strings.Contains(err.Error(), "routing decision") {
 		t.Fatalf("expected actionable refresh error, got %v", err)
 	}
 	unchanged, _ := s.Run(r.ID)
@@ -685,7 +685,7 @@ func TestConditionalRoutingRefreshRejectsPendingHumanRoute(t *testing.T) {
 	if err := s.PutWorkflow(latest); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.RefreshRunSOP(r.ID); err == nil || !strings.Contains(err.Error(), "classify") || !strings.Contains(err.Error(), "路由决策") {
+	if err := e.RefreshRunSOP(r.ID); err == nil || !strings.Contains(err.Error(), "classify") || !strings.Contains(err.Error(), "routing decision") {
 		t.Fatalf("expected pending route refresh error, got %v", err)
 	}
 }
@@ -926,7 +926,7 @@ func TestConditionalRoutingRefreshRejectsPendingRouteWithoutFrozenConditions(t *
 	if err := s.PutWorkflow(latest); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.RefreshRunSOP(r.ID); err == nil || !strings.Contains(err.Error(), "classify") || !strings.Contains(err.Error(), "路由决策") {
+	if err := e.RefreshRunSOP(r.ID); err == nil || !strings.Contains(err.Error(), "classify") || !strings.Contains(err.Error(), "routing decision") {
 		t.Fatalf("expected refresh to be refused for a pending route value, got %v", err)
 	}
 }
@@ -973,7 +973,7 @@ func TestConditionalRoutingRefreshRejectsConditionsAddedToManualRoleGate(t *test
 	if err := s.PutWorkflow(latest); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.RefreshRunSOP(r.ID); err == nil || !strings.Contains(err.Error(), "classify") || !strings.Contains(err.Error(), "条件分支") {
+	if err := e.RefreshRunSOP(r.ID); err == nil || !strings.Contains(err.Error(), "classify") || !strings.Contains(err.Error(), "conditional branches") {
 		t.Fatalf("expected refresh to be refused while a manual role gate waits, got %v", err)
 	}
 }
@@ -1016,7 +1016,7 @@ func TestConditionalRoutingRefreshRejectsConditionsAddedToWaitingGate(t *testing
 	if err := s.PutWorkflow(latest); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.RefreshRunSOP(r.ID); err == nil || !strings.Contains(err.Error(), "classify") || !strings.Contains(err.Error(), "条件分支") {
+	if err := e.RefreshRunSOP(r.ID); err == nil || !strings.Contains(err.Error(), "classify") || !strings.Contains(err.Error(), "conditional branches") {
 		t.Fatalf("expected refresh to be refused, got %v", err)
 	}
 }

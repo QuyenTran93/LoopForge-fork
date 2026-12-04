@@ -9,13 +9,22 @@ import (
 
 const maxHumanContextBytes = 8000
 
+// legacyRetryText maps the Chinese wording older web/chatbot clients still send
+// as a retry reason onto the English wording the engine records, so the
+// de-duplication below keeps working for both.
+var legacyRetryText = strings.NewReplacer(
+	"人工补充上下文：", "Human-provided context:",
+	"从指定节点重跑", "Rerun from the specified node",
+	"从中断处继续", "Continue from interruption",
+)
+
 func composeHumanFeedback(reason, context string) string {
-	reason = strings.TrimSpace(reason)
+	reason = strings.TrimSpace(legacyRetryText.Replace(reason))
 	context = strings.TrimSpace(context)
 	// The web folds the context into the reason as well as sending it on its
 	// own (withHumanContext), so the block is already there; appending it
 	// again would hand the agent and the timeline the same context twice.
-	if context != "" && strings.HasSuffix(reason, "\n\n人工补充上下文：\n"+context) {
+	if context != "" && strings.HasSuffix(reason, "\n\nHuman-provided context:\n"+context) {
 		return reason
 	}
 	if context != "" && len(context) > maxHumanContextBytes {

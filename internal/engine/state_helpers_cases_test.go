@@ -59,7 +59,7 @@ func TestLifecycleResetSettleAndForceTerminate(t *testing.T) {
 	if !scheduledIntegratePending(scheduled) || scheduledIntegratePending(run) {
 		t.Fatal("scheduled integration")
 	}
-	if orphanSettleStatus("用户取消") != "cancelled" || orphanSettleStatus("lost") != "failed" {
+	if orphanSettleStatus("User cancelled") != "cancelled" || orphanSettleStatus("lost") != "failed" {
 		t.Fatal("orphan status")
 	}
 

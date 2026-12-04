@@ -170,7 +170,8 @@ func (e *Engine) forceTerminate(runID, status, msg string) {
 }
 
 func orphanSettleStatus(reason string) string {
-	if strings.Contains(reason, "Force terminate") || strings.Contains(reason, "Cancel") {
+	lower := strings.ToLower(reason)
+	if strings.Contains(lower, "force-terminat") || strings.Contains(lower, "force terminat") || strings.Contains(lower, "manually terminat") || strings.Contains(lower, "cancel") {
 		return "cancelled"
 	}
 	return "failed"

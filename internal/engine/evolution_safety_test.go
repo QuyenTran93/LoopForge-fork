@@ -35,7 +35,7 @@ func TestEvolutionReplayRejectsExternalWorkflows(t *testing.T) {
 			w.Nodes[0].Type = "script"
 			w.Nodes[0].Script = "exit 0"
 		}, "script"},
-		{"nested LOOP", func(w *domain.WorkflowDefinition, _ *domain.AgentDefinition, _ *domain.Run) { w.Nodes[0].Type = "sop" }, "sop 类型（脚本、命令和子 LOOP 不在首版范围内）"},
+		{"nested LOOP", func(w *domain.WorkflowDefinition, _ *domain.AgentDefinition, _ *domain.Run) { w.Nodes[0].Type = "sop" }, "of type sop (scripts, commands, and child SOPs are out of scope for v1)"},
 		{"external credential", func(w *domain.WorkflowDefinition, _ *domain.AgentDefinition, _ *domain.Run) {
 			w.Nodes[0].CredentialEnv = map[string]string{"TOKEN": "deployment"}
 		}, "external credentials"},
@@ -95,7 +95,7 @@ func TestEvolutionReplayRejectsExternalWorkflows(t *testing.T) {
 	if err := st.PutWorkflow(cmdNativeWF); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.ValidateEvolutionReplay(domain.Run{WorkflowID: cmdNativeWF.ID}); err == nil || !strings.Contains(err.Error(), "非特权 Docker") {
+	if err := e.ValidateEvolutionReplay(domain.Run{WorkflowID: cmdNativeWF.ID}); err == nil || !strings.Contains(err.Error(), "non-privileged Docker") {
 		t.Fatalf("expected command gate on native sandbox to be rejected, got: %v", err)
 	}
 	// 2. Privileged Docker sandbox must reject command gate in replay.
@@ -110,7 +110,7 @@ func TestEvolutionReplayRejectsExternalWorkflows(t *testing.T) {
 	if err := st.PutWorkflow(cmdPrivWF); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.ValidateEvolutionReplay(domain.Run{WorkflowID: cmdPrivWF.ID}); err == nil || !strings.Contains(err.Error(), "非特权 Docker") {
+	if err := e.ValidateEvolutionReplay(domain.Run{WorkflowID: cmdPrivWF.ID}); err == nil || !strings.Contains(err.Error(), "non-privileged Docker") {
 		t.Fatalf("expected command gate on privileged docker sandbox to be rejected, got: %v", err)
 	}
 	// 3. Non-privileged Docker sandbox (e.g. generic-docker) allows command gate in cloud replay
@@ -132,7 +132,7 @@ func TestEvolutionReplayRejectsExternalWorkflows(t *testing.T) {
 	if err := e.ValidateEvolutionReplay(domain.Run{
 		WorkflowID:       cmdStdDockerWF.ID,
 		ExecutionContext: domain.TelemetryContext{ExecutionMode: domain.ExecutionModeRunner},
-	}); err == nil || !strings.Contains(err.Error(), "非特权 Docker") {
+	}); err == nil || !strings.Contains(err.Error(), "non-privileged Docker") {
 		t.Fatalf("expected remote runner command gate in replay to be rejected, got: %v", err)
 	}
 }

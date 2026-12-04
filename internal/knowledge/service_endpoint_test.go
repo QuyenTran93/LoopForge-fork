@@ -83,7 +83,7 @@ func TestSavedCredentialsRequireUnchangedEndpoint(t *testing.T) {
 		t.Run("update rejects "+changed, func(t *testing.T) {
 			svc, id := newService()
 			_, err := svc.UpdateConnector(ctx, uid, id, ConnectorInput{Endpoint: changed})
-			if !isAppErrKind(err, apperr.Invalid) || !strings.Contains(err.Error(), "重新填写凭据") {
+			if !isAppErrKind(err, apperr.Invalid) || !strings.Contains(err.Error(), "re-enter the credential") {
 				t.Fatalf("UpdateConnector error = %v, want credential-required Invalid", err)
 			}
 			saved, _ := svc.store.GetKnowledgeConnector(uid, id)
@@ -96,7 +96,7 @@ func TestSavedCredentialsRequireUnchangedEndpoint(t *testing.T) {
 	t.Run("check rejects changed path before dialing", func(t *testing.T) {
 		svc, id := newService()
 		res := svc.CheckConnector(ctx, uid, id, &ConnectorInput{Endpoint: "https://example.com/tenant/b?version=1"})
-		if res.OK || !strings.Contains(res.Error, "重新填写凭据") {
+		if res.OK || !strings.Contains(res.Error, "re-enter the credential") {
 			t.Fatalf("CheckConnector = %+v, want credential-required failure", res)
 		}
 	})

@@ -131,7 +131,7 @@ func TestBuildEvidenceWithToolsAndRefinePrompt(t *testing.T) {
 		"隐藏留出/回归集共 1 条：修好 0，回归 0。",
 		[]string{"[有效经验] 合并读取"},
 	)
-	if !strings.Contains(refSys, "失败回放反思修正") || !strings.Contains(refPrompt, "第一轮草稿") || !strings.Contains(refPrompt, "隐藏留出/回归集汇总") || !strings.Contains(refPrompt, "grep(TODO) ×2") {
+	if !strings.Contains(refSys, "failed-replay reflection and correction") || !strings.Contains(refPrompt, "第一轮草稿") || !strings.Contains(refPrompt, "Hidden holdout/regression set summary") || !strings.Contains(refPrompt, "grep(TODO) ×2") {
 		t.Fatalf("refine prompt missing expected reflection context:\nsys=%s\nprompt=%s", refSys, refPrompt)
 	}
 }
@@ -158,7 +158,7 @@ func TestSummarizeWithPreferencesGoalGate(t *testing.T) {
 	flat := SummarizeWithPreferences([]domain.EvoReplay{
 		makeReplay(domain.EvoGroupDiagnosis, domain.EvoOutcomeSame, 2, 2, 100000, 98000, 10, 10, 60000, 59000),
 	}, []string{domain.EvoPrefTokens})
-	if flat.Passed || flat.GoalMet || !strings.Contains(flat.Verdict, "未达标") {
+	if flat.Passed || flat.GoalMet || !strings.Contains(flat.Verdict, "not met") {
 		t.Fatalf("expected flat P1 tokens replay to fail, got %+v", flat)
 	}
 
@@ -200,7 +200,7 @@ func TestJudgeCanaryWithPreferencesGoalGate(t *testing.T) {
 		Canary:  domain.EvoArmStats{Runs: 5, Clean: 5, Rate: 1, AvgTokens: 82000, AvgTools: 8, AvgDuration: 48},
 	}
 	status, verdict := JudgeCanaryWithPreferences(base, []string{domain.EvoPrefTokens})
-	if status != domain.EvoCanaryPassed || !strings.Contains(verdict, "已达成 P1 目标") {
+	if status != domain.EvoCanaryPassed || !strings.Contains(verdict, "reached the P1 goal") {
 		t.Fatalf("expected P1 tokens canary pass, got status=%s verdict=%q", status, verdict)
 	}
 
@@ -208,7 +208,7 @@ func TestJudgeCanaryWithPreferencesGoalGate(t *testing.T) {
 	worseTok := base
 	worseTok.Canary.AvgTokens = 106000
 	status, verdict = JudgeCanaryWithPreferences(worseTok, []string{domain.EvoPrefTokens})
-	if status != domain.EvoCanaryFailed || !strings.Contains(verdict, "未达成 P1 目标") {
+	if status != domain.EvoCanaryFailed || !strings.Contains(verdict, "did not reach the P1 goal") {
 		t.Fatalf("expected higher-token canary to fail P1 tokens gate, got status=%s verdict=%q", status, verdict)
 	}
 
@@ -225,7 +225,7 @@ func TestJudgeCanaryWithPreferencesGoalGate(t *testing.T) {
 	running.Canary.Runs = 3
 	running.Canary.Clean = 3
 	status, verdict = JudgeCanaryWithPreferences(running, []string{domain.EvoPrefTokens})
-	if status != domain.EvoCanaryRunning || !strings.Contains(verdict, "当前 P1 省 Token") {
+	if status != domain.EvoCanaryRunning || !strings.Contains(verdict, "current P1 fewer tokens") {
 		t.Fatalf("expected running canary verdict with live P1 progress, got status=%s verdict=%q", status, verdict)
 	}
 }

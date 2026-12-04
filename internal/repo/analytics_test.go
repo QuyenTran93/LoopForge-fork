@@ -57,7 +57,7 @@ func TestAnalyticsKeepsFailuresFromRetriedAttempts(t *testing.T) {
 		events                       []domain.RunEvent
 	}{
 		{"recovered", "alpha", "succeeded", "", []domain.RunEvent{
-			{NodeID: "test", Type: "node.retry", Message: "执行失败，准备重试：tests timed out", Timestamp: start},
+			{NodeID: "test", Type: "node.retry", Message: "Execution failed; preparing to retry: tests timed out", Timestamp: start},
 			{NodeID: "test", Type: "node.failed", Message: "assertion failed", Timestamp: start.Add(time.Second)},
 			{NodeID: "test", Type: "node.succeeded", Timestamp: start.Add(3 * time.Second)},
 		}},

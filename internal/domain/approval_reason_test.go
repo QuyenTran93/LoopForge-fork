@@ -23,7 +23,7 @@ func TestApprovalWaitReason(t *testing.T) {
 	}
 
 	run.Nodes["impl"].Status = "skipped"
-	want = strings.Replace(want, "「代码实现」、", "", 1)
+	want = strings.Replace(want, "\"代码实现\", ", "", 1)
 	if got := ApprovalWaitReason(run, "gate"); got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}

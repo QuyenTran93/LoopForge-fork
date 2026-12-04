@@ -8,11 +8,11 @@ import (
 
 func TestCodeBuddyNodeCredentialErrorsIdentifyTheAttemptedSite(t *testing.T) {
 	credential := CodeBuddyCredential{InternetEnvironment: "ioa"}
-	if err := ExplainCodeBuddyCredentialRejection(credential, "401 Unauthorized", nil); err == nil || !strings.Contains(err.Error(), "iOA鉴权失败（HTTP 401）") {
+	if err := ExplainCodeBuddyCredentialRejection(credential, "401 Unauthorized", nil); err == nil || !strings.Contains(err.Error(), "on iOA: authentication failed (HTTP 401)") {
 		t.Fatalf("terminal rejection = %v", err)
 	}
 	cliErr := errors.New("CodeBuddy provider returned status code 403")
-	if err := ExplainCodeBuddyCredentialRejection(credential, "", cliErr); err == nil || !strings.Contains(err.Error(), "iOA拒绝访问") {
+	if err := ExplainCodeBuddyCredentialRejection(credential, "", cliErr); err == nil || !strings.Contains(err.Error(), "on iOA: access denied") {
 		t.Fatalf("failed invocation = %v", err)
 	}
 	gitErr := errors.New("git fetch failed with HTTP 403")

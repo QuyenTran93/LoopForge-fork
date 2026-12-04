@@ -199,7 +199,7 @@ func TestSemanticJudgeSwappedConsistencyAndReplayHardGate(t *testing.T) {
 		},
 	}
 	sum := SummarizeWithPreferences(replays, []string{domain.EvoPrefTokens})
-	if sum.Passed || sum.AssertionsFailed != 1 || !strings.Contains(sum.Verdict, "L2 结果验收拦截") {
+	if sum.Passed || sum.AssertionsFailed != 1 || !strings.Contains(sum.Verdict, "L2 result acceptance blocked") {
 		t.Fatalf("expected L2 assertion failure to hard-block summary, got %+v", sum)
 	}
 }

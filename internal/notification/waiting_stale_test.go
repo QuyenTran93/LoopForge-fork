@@ -98,7 +98,7 @@ func TestApprovalReminderAfterOneHour(t *testing.T) {
 			}
 			switch outcome {
 			case "waiting":
-				if got.Status != "sent" || provider.sent != 2 || !strings.Contains(provider.content, "至少 1 小时") ||
+				if got.Status != "sent" || provider.sent != 2 || !strings.Contains(provider.content, "at least 1 hour") ||
 					!strings.Contains(provider.content, "https://platform.example/#/runs/r") {
 					t.Fatalf("reminder: status=%s sends=%d content=%q", got.Status, provider.sent, provider.content)
 				}

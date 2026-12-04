@@ -20,7 +20,7 @@ type evoFeedbackResponse struct {
 func (h *evolutionHandlers) feedbackFinding(run domain.Run, sig domain.EvoSignal) evoFeedbackResponse {
 	out := evoFeedbackResponse{EvoSignal: sig}
 	if run.IsWorkspace() {
-		out.Message = "Feedback saved. The workspace dialogue does not currently support asset evolution, please verify during the SOP run of bound saved characters."
+		out.Message = "Feedback saved. The workspace dialogue does not currently support asset evolution, please verify during the LOOP run of a bound saved character."
 		return out
 	}
 	if !domain.TerminalRunStatus(run.Status) {
@@ -34,7 +34,7 @@ func (h *evolutionHandlers) feedbackFinding(run domain.Run, sig domain.EvoSignal
 	}
 	agent, ok := h.evolvableAgent(run.WorkflowSnapshot, node.AgentID)
 	if !ok {
-		out.Message = "Feedback saved. This node is not bound to an evolveable saved character. Please bind the project character in SOP and then create a new one and run it."
+		out.Message = "Feedback saved. This node is not bound to an evolveable saved character. Please bind the project character in LOOP and then create a new run."
 		return out
 	}
 	if h.repo.EvoLevel(domain.EvoAssetAgent, agent.ID) == domain.EvoLevelOff {

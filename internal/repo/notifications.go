@@ -571,6 +571,7 @@ func (r *NotificationsRepo) enqueueRunNotifications(tx *gorm.DB, run domain.Run,
 	if nodeTrigger == "" && runTrigger == "" {
 		return nil
 	}
+	reminderAt := approvalReminderTime(run, event, nodeTrigger)
 	nodes := append([]domain.WorkflowNode(nil), run.WorkflowSnapshot.Nodes...)
 	nodes = append(nodes, domain.WorkflowNode{Type: "agent", Notifications: domain.WorkflowNotifications(run.WorkflowSnapshot)})
 	for _, node := range nodes {
@@ -615,23 +616,53 @@ func (r *NotificationsRepo) enqueueRunNotifications(tx *gorm.DB, run domain.Run,
 			item := domain.NotificationDelivery{ProjectID: projectID, BotID: binding.BotID, RunID: run.ID, NodeID: nodeID, EventType: trigger, Attempt: attempt, ReworkCount: rework, SourceType: "run", SourceID: run.ID, SourceName: sourceName}
 			key := fmt.Sprintf("run:%s:%d:%s", run.ID, seq, binding.BotID)
 			context := domain.NotificationContext{Values: values, Result: result, Fallback: sourceName + ": " + values["status"] + ". View details on the platform.", SourceType: "run"}
-			if err := r.enqueueNotification(tx, key, binding, context, item); err != nil {
+			if err := r.enqueueNotification(tx, key, binding, context, item, reminderAt); err != nil {
 				return err
 			}
 		}
 	}
-	return r.enqueueOriginNotification(tx, run, event, seq, nodeTrigger, runTrigger)
+	return r.enqueueOriginNotification(tx, run, event, seq, nodeTrigger, runTrigger, reminderAt)
+}
+
+func approvalReminderTime(run domain.Run, event domain.RunEvent, trigger string) time.Time {
+	node := run.Nodes[event.NodeID]
+	if trigger != "waiting" || event.NodeID == "" || node == nil || node.Status != "waiting_approval" ||
+		!run.AcceptsApproval() {
+		return time.Time{}
+	}
+	start := event.Timestamp
+	if start.IsZero() {
+		start = time.Now().UTC()
+	}
+	return start.Add(time.Hour)
+}
+
+func saveNotificationDelivery(tx *gorm.DB, item domain.NotificationDelivery, reminderAt time.Time) error {
+	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&item).Error; err != nil {
+		return err
+	}
+	if reminderAt.IsZero() || item.Status != "pending" || item.EventType != "waiting" || item.WaitingPolicy == "event" {
+		return nil
+	}
+	// A workflow binding and its originating chat can address the same
+	// recipient. Keep just one reminder per recipient and approval round.
+	key := fmt.Sprintf("waiting-reminder:%q:%q:%d:%d:%q:%q:%q", item.RunID, item.NodeID, item.Attempt, item.ReworkCount, item.BotID, item.TargetType, item.TargetID)
+	item.ID = hexSHA256(key)
+	item.EventType = domain.NotificationEventWaitingReminder
+	item.Content = "This node has been waiting for human handling for at least 1 hour.\n\n" + item.Content
+	item.NextAttemptAt = reminderAt
+	return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&item).Error
 }
 
 // Templates of the messages sent back to the chat a run was started from.
 var originTemplates = map[string]string{
-	"waiting":        "### Needs human action\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nNode: {{node}}\nView details: {{url}}",
-	"question":       "### Node needs more information\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nNode: {{node}}\nView details: {{url}}",
-	"failed":         "### Node failed\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nNode: {{node}}\nReason: {{error}}\nView details: {{url}}",
-	"run.succeeded":  "### LOOP completed\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\n{{result}}\nView details: {{url}}",
-	"run.failed":     "### LOOP failed\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nReason: {{error}}\nView details: {{url}}",
-	"run.cancelled":  "### LOOP cancelled\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nView details: {{url}}",
-	"pr_opened":      "### PR/MR opened\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\n{{result}}\nView details: {{url}}",
+	"waiting":       "### Needs human action\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nNode: {{node}}\nView details: {{url}}",
+	"question":      "### Node needs more information\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nNode: {{node}}\nView details: {{url}}",
+	"failed":        "### Node failed\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nNode: {{node}}\nReason: {{error}}\nView details: {{url}}",
+	"run.succeeded": "### LOOP completed\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\n{{result}}\nView details: {{url}}",
+	"run.failed":    "### LOOP failed\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nReason: {{error}}\nView details: {{url}}",
+	"run.cancelled": "### LOOP cancelled\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nView details: {{url}}",
+	"pr_opened":     "### PR/MR opened\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\n{{result}}\nView details: {{url}}",
 }
 
 // shortRunDeliveryLinks collects PR/MR URLs from node outputs for Discord/IM
@@ -672,7 +703,7 @@ func shortRunDeliveryLinks(run domain.Run) string {
 // run. A run failure already explained by a node failure is not repeated.
 // When the LOOP itself notifies the same person through the same Bot the
 // delivery key is shared, so only one message goes out.
-func (r *NotificationsRepo) enqueueOriginNotification(tx *gorm.DB, run domain.Run, event domain.RunEvent, seq int64, nodeTrigger, runTrigger string) error {
+func (r *NotificationsRepo) enqueueOriginNotification(tx *gorm.DB, run domain.Run, event domain.RunEvent, seq int64, nodeTrigger, runTrigger string, reminderAt time.Time) error {
 	kind := ""
 	switch {
 	case event.NodeID != "" && (nodeTrigger == "waiting" || nodeTrigger == "failed"):
@@ -784,7 +815,7 @@ func (r *NotificationsRepo) enqueueOriginNotification(tx *gorm.DB, run domain.Ru
 	item.Content, item.ContentSource, item.Status = content, source, "pending"
 	item.CreatedAt = time.Now().UTC()
 	item.NextAttemptAt = item.CreatedAt
-	return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&item).Error
+	return saveNotificationDelivery(tx, item, reminderAt)
 }
 
 // runNotificationBindings selects the bindings evaluated for one node of a run.
@@ -825,7 +856,7 @@ func (r *NotificationsRepo) enqueueTaskNotifications(tx *gorm.DB, sourceType, id
 		item := domain.NotificationDelivery{ProjectID: projectID, BotID: binding.BotID, EventType: trigger, SourceType: sourceType, SourceID: id, SourceName: name}
 		key := fmt.Sprintf("%s:%s:%d:%s:%s", sourceType, id, at.UTC().UnixMilli(), trigger, binding.BotID)
 		context := domain.NotificationContext{Values: values, Result: result, Fallback: name + ": " + values["status"] + ". View details on the platform.", SourceType: sourceType}
-		if err := r.enqueueNotification(tx, key, binding, context, item); err != nil {
+		if err := r.enqueueNotification(tx, key, binding, context, item, time.Time{}); err != nil {
 			return err
 		}
 	}
@@ -854,7 +885,7 @@ func notificationStatus(trigger, scope string) string {
 		return "Needs human action"
 	}
 }
-func (r *NotificationsRepo) enqueueNotification(tx *gorm.DB, key string, binding domain.NotificationBinding, context domain.NotificationContext, item domain.NotificationDelivery) error {
+func (r *NotificationsRepo) enqueueNotification(tx *gorm.DB, key string, binding domain.NotificationBinding, context domain.NotificationContext, item domain.NotificationDelivery, reminderAt time.Time) error {
 	var row notificationBotRow
 	if err := tx.Where("id = ?", binding.BotID).First(&row).Error; err == gorm.ErrRecordNotFound {
 		return nil
@@ -901,7 +932,7 @@ func (r *NotificationsRepo) enqueueNotification(tx *gorm.DB, key string, binding
 	}
 	item.CreatedAt = time.Now().UTC()
 	item.NextAttemptAt = item.CreatedAt
-	return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&item).Error
+	return saveNotificationDelivery(tx, item, reminderAt)
 }
 func (r *NotificationsRepo) ValidateNotificationBindings(projectID string, bindings []domain.NotificationBinding, task bool) error {
 	return r.validateNotificationBindings(r.DB, projectID, bindings, task)
@@ -994,7 +1025,7 @@ func (r *NotificationsRepo) EnqueuePROpenedNotifications(run domain.Run, mrs []d
 			bind.Template = tpl
 			bind.ContentMode = "template"
 			bind.AIInstruction = ""
-			if err := r.enqueueNotification(tx, key, bind, context, item); err != nil {
+			if err := r.enqueueNotification(tx, key, bind, context, item, time.Time{}); err != nil {
 				return err
 			}
 		}

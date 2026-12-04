@@ -54,6 +54,58 @@ export const ALLOWLIST_HAN_RUNS = [
  */
 export const ALLOWLIST = [
   {
+    text: "${isConfigured ? `${lfT('已绑定连接器：', 'Connector: ')}",
+    reason: "broken nested-template extract (lfT inside nested template in knowledge.js); lfT args are translated",
+  },
+  {
+    text: "${lfT('文档：', 'Document: ')}",
+    reason: "template slice around lfT call in knowledge.js; lfT args are translated",
+  },
+  {
+    text: "${lfT('按任务和执行方式选择所需凭据。访问私有仓库或推送代码时，检查对应仓库的授权。','Add credentials as needed for the task and execution method. Check repository access when using a private repository or pushing code.')}",
+    reason: "template slice around lfT call in workbench.js; lfT args are translated",
+  },
+  {
+    text: "].map(h=>lfT(h,{运行:",
+    reason: "broken extract of observability report header map (header keys are translated individually)",
+  },
+  {
+    text: "].map(h=>lfT(h,{模型:",
+    reason: "broken extract of observability report header map (header keys are translated individually)",
+  },
+  {
+    text: "].map(h=>lfT(h,{成员:",
+    reason: "broken extract of observability report header map (header keys are translated individually)",
+  },
+  {
+    text: "].map(h=>lfT(h,{日期:",
+    reason: "broken extract of observability report header map (header keys are translated individually)",
+  },
+  {
+    text: "].map(h=>lfT(h,{来源:",
+    reason: "broken extract of observability report header map (header keys are translated individually)",
+  },
+  {
+    text: "].map(h=>lfT(h,{版本:",
+    reason: "broken extract of observability report header map (header keys are translated individually)",
+  },
+  {
+    text: "].map(h=>lfT(h,{周期:",
+    reason: "broken extract of observability report header map (header keys are translated individually)",
+  },
+  {
+    text: "].map(h=>lfT(h,{项目:",
+    reason: "broken extract of observability report header map (header keys are translated individually)",
+  },
+  {
+    text: "].map(h=>lfT(h,{单号:",
+    reason: "broken extract of observability report header map (header keys are translated individually)",
+  },
+  {
+    text: "路由 [",
+    reason: "startsWith matcher fragment in runs.js; not rendered",
+  },
+  {
     text: "本",
     reason: "single-char fragment excluded by i18n.js (≥3 Han); EN-only stub",
   },
@@ -2452,6 +2504,50 @@ export function findCssHanViolations(repo = REPO) {
  */
 export const GO_HAN_ALLOWLIST = [
   {
+    file: "internal/botinteraction/clarify_card.go",
+    reason: "Account-disabled sentinel matched against server error text (web/login.js translates it)",
+  },
+  {
+    file: "internal/domain/knowledge_ref.go",
+    reason: "Persisted knowledge reference status values (stored in DB; legacy Chinese tokens, UI translates)",
+  },
+  {
+    file: "internal/domain/run_recovery.go",
+    reason: "Legacy recovery-reason detector substrings matched against stored run text",
+  },
+  {
+    file: "internal/engine/human_context.go",
+    reason: "Prefix must match what the web client sends for human supplemental context",
+  },
+  {
+    file: "internal/engine/run_preflight.go",
+    reason: "Git host name matcher (工蜂) for remote detection",
+  },
+  {
+    file: "internal/evolution/assertions.go",
+    reason: "Chinese assertion-phrase INPUT parsers (user-authored SOP assertions)",
+  },
+  {
+    file: "internal/httpapi/assistant_failure.go",
+    reason: "Upstream provider quota error INPUT matchers",
+  },
+  {
+    file: "internal/httpapi/auth_tokens.go",
+    reason: "accountDisabledMessage sentinel matched by several files/tests; web/login.js translates it",
+  },
+  {
+    file: "internal/httpapi/evolution_sop.go",
+    reason: "Legacy LOOP/SOP preference-note prefix INPUT matchers",
+  },
+  {
+    file: "internal/knowledge/connector_siyuan.go",
+    reason: "SiYuan upstream Chinese error text matcher",
+  },
+  {
+    file: "internal/knowledge/evidence.go",
+    reason: "Chinese field-label prefixes parsed from connector evidence text",
+  },
+  {
     file: "internal/httpapi/bot_clarify.go",
     reason: "Chinese clarify bot command / phrase INPUT matchers",
   },
@@ -2563,6 +2659,10 @@ export const GO_HAN_ALLOWLIST = [
 /** AST shapes that are known noise (keep minimal). */
 export const ALLOWLIST_AST = [
   // Empty by default — add { segment, reason } only for proven non-UI noise.
+  {
+    re: /^\(\?:共\\s\*\)\?\(\\d\+\)\\s\*个|^每\\s\*\(\\d\+\)\\s\*次$/,
+    reason: "regex source strings passed to counted() in web/i18n.js; matchers, never rendered",
+  },
 ];
 
 function goAllowlisted(rel, text) {

@@ -98,12 +98,15 @@ type assistantRunBrief struct {
 	UpdatedAt    time.Time             `json:"updatedAt"`
 }
 
-var assistantCredentialRules = []struct {
+type assistantCredentialRule struct {
 	field, label string
 	rule         *regexp.Regexp
 	help         string
 	steps        []string
-}{
+}
+
+var assistantCredentialRules = append([]assistantCredentialRule{
+	{"executors", "Executors", regexp.MustCompile(`configure at least one CLI credential|choose an executor with personal credentials configured`), "", []string{"Add the executor you want to use in Personal settings, then retry"}},
 	{"codexApiKey", "Codex API Key", regexp.MustCompile(`(?i)Codex[^。\n]{0,16}API Key`), "", []string{
 		"In LoopForge Personal settings → Codex API Key, enter the Key (and Base URL) and save, or switch the execution machine auth back to local login",
 		"Return to the run to retry failed nodes",
@@ -128,6 +131,20 @@ var assistantCredentialRules = []struct {
 		"In LoopForge Personal settings → GitHub Git Token, paste it, click Verify, and it saves automatically when verification passes",
 		"Return to the run to retry failed nodes",
 	}},
+}, agentCLICredentialRules()...)
+
+func agentCLICredentialRules() []assistantCredentialRule {
+	var rules []assistantCredentialRule
+	for _, kind := range domain.AgentCLIExecutorKinds {
+		name := assistantEngineLabel(kind)
+		label := name + " API Key"
+		rules = append(rules, assistantCredentialRule{
+			field: assistantEngineCredentialField(kind), label: label,
+			rule:  regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(name) + `[^.\n]{0,20}API Key`),
+			steps: []string{"In Personal settings → " + label + ", check the credential, save, and retry"},
+		})
+	}
+	return rules
 }
 
 // assistantCredentialProblem mirrors credentialHint in chatbot/src/credentials.js.
@@ -304,6 +321,10 @@ func assistantRunProblems(run domain.Run, owner string, limit int) []assistantRu
 		name := def.Name
 		if name == "" {
 			name = id
+		}
+		if reason, next := node.RecoverySummary(); reason != "" && !run.PauseRequested {
+			out = append(out, assistantRunProblem{NodeID: id, NodeName: name, Kind: "failed", Reason: truncateRunes(reason+next, limit)})
+			continue
 		}
 		switch node.Status {
 		case "failed":

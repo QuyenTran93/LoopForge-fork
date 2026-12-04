@@ -1080,7 +1080,7 @@ func (h *runnersHandlers) runnerTaskClaim(c *gin.Context) {
 			switch {
 			case profile.Privileged && c.GetHeader(domain.RunnerPrivilegedSandboxHeader) != "1":
 				err = errors.New(domain.RunnerPrivilegedSandboxUpgradeMessage)
-			case profile.HasResourceLimits() && !input.SupportsDockerSandboxLimits:
+			case profile.HasCPUMemoryLimits() && !input.SupportsDockerSandboxLimits:
 				err = errors.New(domain.RunnerDockerSandboxLimitsUpgradeMessage)
 			case task.RunID != "" && task.Action == "":
 				err = domain.ValidateFrozenSandbox(profile)
@@ -1461,6 +1461,11 @@ func validateRunnerTaskOutputs(outputs *domain.RunnerTaskOutputs) string {
 	if outputs == nil {
 		return ""
 	}
+	switch outputs.RecoveryState {
+	case "", domain.RunRecoveryNone, domain.RunRecoveryMissingResult, domain.RunRecoveryRepositoryMismatch, domain.RunRecoveryRetryDecision:
+	default:
+		return "Unknown node recovery status"
+	}
 	if len(outputs.Files) > 64 {
 		return "Up to 64 product files can be reported at a time"
 	}
@@ -1480,9 +1485,11 @@ func validateRunnerTaskOutputs(outputs *domain.RunnerTaskOutputs) string {
 			return "Invalid product error report"
 		}
 	}
-	for _, path := range outputs.TooLarge {
-		if !domain.SafeWorkspaceRelPath(path) {
-			return fmt.Sprintf("Product path %q is illegal", path)
+	for _, paths := range [][]string{outputs.TooLarge, outputs.FreshOutputFiles} {
+		for _, path := range paths {
+			if !domain.SafeWorkspaceRelPath(path) {
+				return fmt.Sprintf("Product path %q is illegal", path)
+			}
 		}
 	}
 	for dir, patch := range outputs.Patches {

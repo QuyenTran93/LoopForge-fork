@@ -30,6 +30,9 @@ func (h *assistantHandlers) botExecutionUser(bot domain.NotificationBot, senderI
 	if !ok {
 		return user, errors.New("Bound platform account is unavailable")
 	}
+	if user.Disabled() {
+		return user, errors.New("The bound platform account has been disabled")
+	}
 	project, ok := h.repo.Project(current.ProjectID)
 	if !ok {
 		return user, errors.New("Bot project not found")

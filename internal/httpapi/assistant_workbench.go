@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"agentflow/internal/domain"
@@ -29,6 +30,8 @@ import (
 
 const workbenchAttachmentLimit = 10 << 20
 const workbenchAttachmentCount = 8
+
+var errWorkbenchReferenceUnavailable = errors.New("Referenced object does not exist or is not in the current project")
 
 type workbenchAttachmentRecord struct {
 	domain.AssistantAttachment
@@ -65,8 +68,8 @@ func (h *assistantHandlers) workbenchReference(ref domain.AssistantReference, pr
 	var data any
 	switch ref.Type {
 	case "issue":
-		v, ok := h.repo.Issue(ref.ID)
-		if !ok || v.ProjectID != project || project == "" {
+		v, ok := h.workbenchIssue(project, ref.ID)
+		if !ok {
 			break
 		}
 		ref.Name = v.Title
@@ -79,7 +82,10 @@ func (h *assistantHandlers) workbenchReference(ref domain.AssistantReference, pr
 			issueData["sopMode"] = domain.IssueSOPNone
 		} else {
 			if wfID := strings.TrimSpace(v.WorkflowID); wfID != "" {
-				issueData["workflowId"] = wfID
+				if wf, exists := h.repo.Workflow(wfID); exists && workflowVisibleToProject(wf, project) {
+					issueData["workflowId"] = wf.ID
+					issueData["workflowName"] = wf.Name
+				}
 			}
 			if bound := h.issueBoundSOPs(v); len(bound) > 0 {
 				issueData["boundSops"] = bound
@@ -92,14 +98,26 @@ func (h *assistantHandlers) workbenchReference(ref domain.AssistantReference, pr
 			break
 		}
 		ref.Name = v.Name
-		data = gin.H{"id": v.ID, "name": v.Name, "status": v.Status, "nodes": v.Nodes, "edges": v.Edges}
+		roleKB := map[string]bool{}
+		for _, n := range v.Nodes {
+			if n.Type == "agent" && n.AgentID != "" {
+				if ag, exists := h.repo.Agent(n.AgentID); exists && ag.KnowledgeBase {
+					roleKB[n.AgentID] = true
+				}
+			}
+		}
+		sopData := gin.H{"id": v.ID, "name": v.Name, "status": v.Status, "nodes": v.Nodes, "edges": v.Edges}
+		if len(roleKB) > 0 {
+			sopData["roleKnowledgeBase"] = roleKB
+		}
+		data = sopData
 	case "agent":
 		v, ok := h.repo.Agent(ref.ID)
 		if !ok || !allowed(v.ProjectID, v.Shared) {
 			break
 		}
 		ref.Name = v.Name
-		data = gin.H{"id": v.ID, "name": v.Name, "description": v.Description, "prompt": v.Prompt}
+		data = gin.H{"id": v.ID, "name": v.Name, "description": v.Description, "prompt": v.Prompt, "knowledgeBase": v.KnowledgeBase}
 	case "skill":
 		v, ok := h.repo.Skill(ref.ID)
 		if !ok || !allowed(v.ProjectID, v.Shared) {
@@ -130,7 +148,7 @@ func (h *assistantHandlers) workbenchReference(ref domain.AssistantReference, pr
 		data = gin.H{"id": v.ID, "status": v.Status, "input": v.Input, "nodes": nodes, "pauseRequested": v.PauseRequested, "cancelRequested": v.CancelRequested}
 	}
 	if data == nil {
-		return ref, "", fmt.Errorf("Referenced object does not exist or is not in the current project: %s/%s", ref.Type, ref.ID)
+		return ref, "", fmt.Errorf("%w: %s/%s", errWorkbenchReferenceUnavailable, ref.Type, ref.ID)
 	}
 	raw, _ := json.Marshal(data)
 	return ref, truncateRunes(string(raw), 18000), nil
@@ -234,21 +252,19 @@ func (h *assistantHandlers) buildWorkbenchContext(c *gin.Context, req *assistant
 	}
 	req.attachmentIDs = map[string]bool{}
 	req.attachmentOwners = map[string]int64{}
-	if len(req.Messages) > 200 {
-		return fmt.Errorf("Session is too long; start a new one")
-	}
 	var context strings.Builder
-	if s, ok := h.repo.AssistantSession(assistantStorageOwner(h.repo, req.SessionID, user.ID), req.SessionID); ok && s.IssueID != "" && req.RunID == "" {
-		if err := h.validateSessionIssue(c, req.ProjectID, s.IssueID, user.ID); err != nil {
-			return err
-		}
+	if s, ok := h.repo.AssistantSession(assistantStorageOwner(h.repo, req.SessionID, user.ID), req.SessionID); ok && s.IssueID != "" && !s.Shared && req.RunID == "" {
 		_, data, err := h.workbenchReference(domain.AssistantReference{Type: "issue", ID: s.IssueID}, req.ProjectID)
 		if err != nil {
-			return fmt.Errorf("Linked issue unavailable; change or unlink it: %w", err)
+			req.issueUnavailable = true
+			context.WriteString("The originally linked primary issue is currently unavailable. Continue the conversation from the session history; if the user asks to act on the original issue, first say it is unavailable and let the user specify a valid target.\n")
+		} else {
+			context.WriteString("Primary issue linked to this session (latest data loaded from the platform each turn):" + data + "\nThis is ongoing issue context; other @issues are reference for this message only. Linking does not auto-create or dispatch a run, and does not change session visibility.\n")
 		}
-		context.WriteString("Primary issue linked to this session (latest data loaded from the platform each turn):" + data + "\nThis is ongoing issue context; other @issues are reference for this message only. Linking does not auto-create or dispatch a run, and does not change session visibility.\n")
 	}
 	context.WriteString("The current task is defined by runId; ordinary session mentions are context only. @role means dispatch that role as a sub-agent for this work.\n")
+	context.WriteString("Use only real, reachable, verified addresses for delivery links. Reserved example domains (such as git.example.com) are illustrative only and must not be given as results or delivery entry points. Publish execution-machine files with workbench_publish_artifact and then point to the conversation artifact; for pages that can be previewed in an authorized workspace, use the workspace address verified in the browser.\n")
+	context.WriteString("Session scope: a personal session not bound to a project is visible only to its owner. Ordinary project sessions and sent attachments are visible to users with project access; an ordinary project session without personal knowledge-base references can also be viewed read-only by other signed-in users who hold the link. A LOOP run session additionally requires access to the run's project. Distinguish what the UI makes visible from the context obtained this turn, and do not claim to have read other sessions that were not provided.\n")
 	if branch, ok := h.repo.AssistantSession(assistantStorageOwner(h.repo, req.SessionID, user.ID), req.SessionID); ok && branch.ParentSessionID != "" {
 		context.WriteString("This is a discussion branch after editing a message. File edits and platform changes from later in the original session are not rolled back and may already exist; read real state before writing to avoid duplicate imports, creates, or dispatches. Historical inherited drafts are reference only—do not treat them as re-executed on this branch.\n")
 	}
@@ -265,6 +281,8 @@ func (h *assistantHandlers) buildWorkbenchContext(c *gin.Context, req *assistant
 	}
 	var mentioned []domain.AgentDefinition
 	var mentionedSkills []domain.SkillDefinition
+	var mentionedSOPs []domain.WorkflowDefinition
+	var issueSOPs []domain.WorkflowDefinition
 	addSkill := func(skill domain.SkillDefinition) {
 		for _, known := range req.skills {
 			if known.ID == skill.ID {
@@ -327,6 +345,9 @@ func (h *assistantHandlers) buildWorkbenchContext(c *gin.Context, req *assistant
 			}
 			canonical, text, err := h.accessibleWorkbenchReference(c, user.ID, ref, req.ProjectID)
 			if err != nil {
+				if ref.Type == "issue" && errors.Is(err, errWorkbenchReferenceUnavailable) {
+					return fmt.Errorf("The issue referenced in this message is no longer available. Remove the reference to keep sending, or choose another issue.")
+				}
 				return err
 			}
 			m.References[j] = canonical
@@ -341,6 +362,18 @@ func (h *assistantHandlers) buildWorkbenchContext(c *gin.Context, req *assistant
 				if skill, ok := h.repo.Skill(ref.ID); ok {
 					addSkill(skill)
 					mentionedSkills = append(mentionedSkills, skill)
+				}
+			}
+			if ref.Type == "sop" {
+				if wf, ok := h.repo.Workflow(ref.ID); ok {
+					mentionedSOPs = append(mentionedSOPs, wf)
+				}
+			}
+			if ref.Type == "issue" && req.ProjectID != "" {
+				if issue, ok := h.repo.Issue(ref.ID); ok && issue.ProjectID == req.ProjectID && issue.WorkflowID != "" {
+					if wf, ok := h.repo.Workflow(issue.WorkflowID); ok && (wf.Generic || wf.ProjectID == req.ProjectID || wf.Shared) {
+						issueSOPs = append(issueSOPs, wf)
+					}
 				}
 			}
 		}
@@ -407,7 +440,32 @@ func (h *assistantHandlers) buildWorkbenchContext(c *gin.Context, req *assistant
 		}
 		context.WriteString("User @mentioned skills this turn: " + use.String() + "Call the Skill tool by name and follow its instructions for what the user wants; if you dispatch this to a sub-agent, say in the dispatch prompt that this skill should be used.\n")
 	}
+	if req.RunID == "" && len(mentionedSOPs) > 0 {
+		var sops strings.Builder
+		for _, wf := range mentionedSOPs {
+			sops.WriteString("\"" + wf.Name + "\" (id=" + wf.ID + "); ")
+		}
+		context.WriteString("The user @mentioned these LOOPs this turn: " + sops.String() + "If the user asks to execute or trigger a LOOP, you must start a real LOOP run through runs_start (or issues_dispatch for an existing issue; outside Full access mode, first check parameters with workbench_tool_schema and then put them into the drafts of submit_assistant_reply); never run the LOOP directly inside this conversation (gates and artifact contracts are only assembled and enforced during a LOOP run). If the user is only asking about or editing the LOOP definition, or wants a content overview, solution assessment, or judgment using the knowledge bases linked to that LOOP or its roles, the matching personal knowledge-base tools under the current user are already mounted into this conversation; you may first call the knowledge search/read tools to consult the real documents before giving a judgment.\n")
+	}
+	if req.RunID == "" && len(issueSOPs) > 0 {
+		seenSOP := make(map[string]bool, len(mentionedSOPs)+len(issueSOPs))
+		for _, m := range mentionedSOPs {
+			seenSOP[m.ID] = true
+		}
+		var sops strings.Builder
+		for _, wf := range issueSOPs {
+			if seenSOP[wf.ID] {
+				continue
+			}
+			seenSOP[wf.ID] = true
+			sops.WriteString("\"" + wf.Name + "\" (id=" + wf.ID + "); ")
+		}
+		if sops.Len() > 0 {
+			context.WriteString("The issues the user @mentioned this turn are bound to these LOOPs: " + sops.String() + "If the user asks to execute, dispatch, or advance the issue, you must start a real LOOP run through issues_dispatch (outside Full access mode, first check parameters with workbench_tool_schema and then put them into the drafts of submit_assistant_reply); never run the LOOP directly inside this conversation (gates and artifact contracts are only assembled and enforced during a LOOP run). " + dispatchClarificationGuide + "If the user is only asking about or discussing the issue, or wants an overview and judgment using the linked knowledge bases, the personal knowledge-base tools linked to that LOOP's nodes/roles are already mounted into this conversation; first call the knowledge search/read tools to consult the real documents before answering.\n")
+		}
+	}
 	if req.RunID == "" {
+		context.WriteString("When the user asks you to deliver a LOOP, first say whether you will deliver previewable files or a platform LOOP draft. When they explicitly ask to save it as a LOOP draft, use only the attachments the user specified, confirmed conversation content, or files verified in an authorized workspace. Preserve steps, human gates, and delivery artifacts, and check the project, roles, and dependencies. When a file is unreadable or has multiple sources, ask the user to provide or choose one first and do not guess paths; submit a workflows_save draft for confirmation under the current project, and do not publish or run it directly.\n")
 		if note := h.linkMentionedIssue(req, user); note != "" {
 			context.WriteString(note + "\n")
 		}
@@ -421,6 +479,188 @@ func (h *assistantHandlers) buildWorkbenchContext(c *gin.Context, req *assistant
 	}
 	req.contextText = beijingTimestamps(context.String())
 	return nil
+}
+
+// resolveMentionedKnowledgeRefs merges existing session KnowledgeRefs with any
+// personal knowledge bases referenced via @role (agent.KnowledgeBase), @SOP
+// (node.KnowledgeRefs + node role agent.KnowledgeBase) or @issue (issue.WorkflowID
+// expanded to its bound SOP) in the current turn's user message, following the
+// A-Union precedence rule:
+//  1. Session saved.KnowledgeRefs take highest priority per ConnectorID.
+//  2. @SOP node.KnowledgeRefs owned by userID come next (across multiple nodes in
+//     the same SOP, mode="all" wins over "allowlist", and multiple "allowlist"
+//     entries for the same ConnectorID union their Sources).
+//  3. Any remaining enabled connectors owned by userID are appended with mode="all"
+//     if an explicitly @-mentioned role (or an @-mentioned SOP's node role) has
+//     KnowledgeBase == true.
+func (h *assistantHandlers) resolveMentionedKnowledgeRefs(userID int64, projectID string, saved assistantConversation, messages []assistantMessage) ([]domain.KnowledgeRef, bool) {
+	if saved.RunID != "" || saved.Shared || userID <= 0 || (saved.UserID > 0 && saved.UserID != userID) || h.deps == nil || h.deps.knowledgeSvc == nil || len(messages) == 0 {
+		return saved.KnowledgeRefs, false
+	}
+	var lastRefs []domain.AssistantReference
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == "" || messages[i].Role == "user" {
+			lastRefs = messages[i].References
+			break
+		}
+	}
+	if len(lastRefs) == 0 {
+		return saved.KnowledgeRefs, false
+	}
+	userConnectors := h.deps.knowledgeSvc.ListConnectors(userID)
+	enabledByID := make(map[string]domain.KnowledgeConnector, len(userConnectors))
+	for _, conn := range userConnectors {
+		if conn.Enabled {
+			enabledByID[conn.ID] = conn
+		}
+	}
+	if len(enabledByID) == 0 {
+		return saved.KnowledgeRefs, false
+	}
+
+	var sopNodeOrder []string
+	sopNodeByConn := map[string]domain.KnowledgeRef{}
+	addSOPNodeRef := func(ref domain.KnowledgeRef) {
+		cid := strings.TrimSpace(ref.ConnectorID)
+		if cid == "" {
+			return
+		}
+		if _, ok := enabledByID[cid]; !ok {
+			return
+		}
+		mode := strings.TrimSpace(ref.Mode)
+		if mode == "" {
+			mode = "all"
+		}
+		existing, exists := sopNodeByConn[cid]
+		if !exists {
+			sopNodeOrder = append(sopNodeOrder, cid)
+			cp := domain.KnowledgeRef{ConnectorID: cid, Mode: mode}
+			if mode == "allowlist" {
+				cp.Sources = append([]string(nil), ref.Sources...)
+			}
+			sopNodeByConn[cid] = cp
+			return
+		}
+		if existing.Mode == "all" || mode == "all" {
+			sopNodeByConn[cid] = domain.KnowledgeRef{ConnectorID: cid, Mode: "all"}
+			return
+		}
+		seenSrc := make(map[string]bool, len(existing.Sources))
+		mergedSrc := append([]string(nil), existing.Sources...)
+		for _, s := range existing.Sources {
+			seenSrc[s] = true
+		}
+		for _, s := range ref.Sources {
+			if !seenSrc[s] {
+				seenSrc[s] = true
+				mergedSrc = append(mergedSrc, s)
+			}
+		}
+		existing.Sources = mergedSrc
+		sopNodeByConn[cid] = existing
+	}
+
+	allowed := func(itemProject string, shared bool) bool {
+		if projectID == "" {
+			return itemProject == "" || shared
+		}
+		return itemProject == projectID || shared
+	}
+
+	roleToggle := false
+	addSOPKnowledge := func(wf domain.WorkflowDefinition) {
+		for _, node := range wf.Nodes {
+			if node.Type != "agent" {
+				continue
+			}
+			for _, nref := range node.KnowledgeRefs {
+				addSOPNodeRef(nref)
+			}
+			if node.AgentID != "" {
+				if ag, ok := h.repo.Agent(node.AgentID); ok && ag.KnowledgeBase {
+					roleToggle = true
+				}
+			}
+		}
+	}
+	for _, ref := range lastRefs {
+		switch ref.Type {
+		case "agent":
+			ag, ok := h.repo.Agent(ref.ID)
+			if !ok || !allowed(ag.ProjectID, ag.Shared) {
+				continue
+			}
+			if ag.KnowledgeBase {
+				roleToggle = true
+			}
+		case "sop":
+			wf, ok := h.repo.Workflow(ref.ID)
+			if !ok || !(wf.Generic || allowed(wf.ProjectID, wf.Shared)) {
+				continue
+			}
+			addSOPKnowledge(wf)
+		case "issue":
+			issue, ok := h.repo.Issue(ref.ID)
+			if !ok || projectID == "" || issue.ProjectID != projectID || issue.WorkflowID == "" {
+				continue
+			}
+			wf, ok := h.repo.Workflow(issue.WorkflowID)
+			if !ok || !(wf.Generic || allowed(wf.ProjectID, wf.Shared)) {
+				continue
+			}
+			addSOPKnowledge(wf)
+		}
+	}
+	if len(sopNodeOrder) == 0 && !roleToggle {
+		return saved.KnowledgeRefs, false
+	}
+
+	seen := make(map[string]bool, len(saved.KnowledgeRefs)+len(userConnectors))
+	var merged []domain.KnowledgeRef
+	for _, ref := range saved.KnowledgeRefs {
+		cid := strings.TrimSpace(ref.ConnectorID)
+		if cid == "" || seen[cid] {
+			continue
+		}
+		seen[cid] = true
+		merged = append(merged, ref)
+	}
+	for _, cid := range sopNodeOrder {
+		if seen[cid] {
+			continue
+		}
+		seen[cid] = true
+		merged = append(merged, sopNodeByConn[cid])
+	}
+	if roleToggle {
+		for _, conn := range userConnectors {
+			if !conn.Enabled || seen[conn.ID] {
+				continue
+			}
+			seen[conn.ID] = true
+			merged = append(merged, domain.KnowledgeRef{ConnectorID: conn.ID, Mode: "all"})
+		}
+	}
+	changed := !equalKnowledgeRefSlice(merged, saved.KnowledgeRefs) || (len(merged) > 0 && !saved.KnowledgeRestricted)
+	return merged, changed
+}
+
+func equalKnowledgeRefSlice(a, b []domain.KnowledgeRef) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ConnectorID != b[i].ConnectorID || a[i].Mode != b[i].Mode || len(a[i].Sources) != len(b[i].Sources) {
+			return false
+		}
+		for j := range a[i].Sources {
+			if a[i].Sources[j] != b[i].Sources[j] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (h *assistantHandlers) workbenchReferences(c *gin.Context) {
@@ -473,32 +713,47 @@ func (h *assistantHandlers) workbenchReferences(c *gin.Context) {
 		}
 		out = append(out, domain.AssistantReference{Type: kind, ID: id, Name: name, ProjectID: objectProject, ProjectName: projectNames[objectProject]})
 	}
-	for _, v := range h.repo.Agents() {
-		add("agent", v.ID, v.Name, v.ProjectID, v.Shared)
+	// A typed lookup (the confirmation card names one LOOP, repository or
+	// target at a time) reads only that kind's table.
+	wants := func(kind string) bool { return kindFilter == "" || kindFilter == kind }
+	if wants("agent") {
+		for _, v := range h.repo.Agents() {
+			add("agent", v.ID, v.Name, v.ProjectID, v.Shared)
+		}
 	}
-	for _, v := range h.repo.Workflows() {
-		add("sop", v.ID, v.Name, v.ProjectID, v.Shared || v.Generic)
+	if wants("sop") {
+		for _, v := range h.repo.Workflows() {
+			add("sop", v.ID, v.Name, v.ProjectID, v.Shared || v.Generic)
+		}
 	}
-	for _, v := range h.repo.Skills() {
-		add("skill", v.ID, v.Name, v.ProjectID, v.Shared)
+	if wants("skill") {
+		for _, v := range h.repo.Skills() {
+			add("skill", v.ID, v.Name, v.ProjectID, v.Shared)
+		}
 	}
-	for _, v := range h.repo.Issues() {
-		add("issue", v.ID, v.Title, v.ProjectID, false)
+	if wants("issue") {
+		for _, v := range h.repo.Issues() {
+			add("issue", v.ID, v.Title, v.ProjectID, false)
+		}
 	}
-	filter := domain.AnalyticsFilter{}
-	if !global {
-		filter.ProjectID = project
+	if wants("run") {
+		filter := domain.AnalyticsFilter{}
+		if !global {
+			filter.ProjectID = project
+		}
+		runs, err := h.repo.RunSummariesFor(filter, "")
+		if err != nil {
+			c.JSON(500, gin.H{"error": "Failed to read run"})
+			return
+		}
+		for _, v := range runs {
+			add("run", v.ID, v.WorkflowSnapshot.Name+" · "+v.ID, v.ExecutionContext.ProjectID, false)
+		}
 	}
-	runs, err := h.repo.RunSummariesFor(filter, "")
-	if err != nil {
-		c.JSON(500, gin.H{"error": "Failed to read run"})
-		return
-	}
-	for _, v := range runs {
-		add("run", v.ID, v.WorkflowSnapshot.Name+" · "+v.ID, v.ExecutionContext.ProjectID, false)
-	}
-	for _, v := range h.repo.Repositories() {
-		add("repository", v.ID, v.Name, v.ProjectID, false)
+	if wants("repository") {
+		for _, v := range h.repo.Repositories() {
+			add("repository", v.ID, v.Name, v.ProjectID, false)
+		}
 	}
 	sortAssistantReferences(out)
 	if global {
@@ -899,10 +1154,13 @@ func stripWorkbuddyLinks(message string) string {
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
-func materializeWorkspaceImages(ownerID int64, conv *assistantConversation) bool {
+func materializeWorkspaceImages(ownerID int64, conv *assistantConversation, canImport func() bool) bool {
 	if conv == nil {
 		return false
 	}
+	// Most conversations have no legacy media. Only look up the generation
+	// once an attachment actually needs recovery.
+	idle := sync.OnceValue(canImport)
 	seen := map[string]bool{}
 	changed := false
 	for i := range conv.Messages {
@@ -918,17 +1176,20 @@ func materializeWorkspaceImages(ownerID int64, conv *assistantConversation) bool
 			continue
 		}
 		if hasImage {
-			if cleaned := stripMediaPathsInContent(message.Content); cleaned != message.Content {
+			if cleaned := stripMediaPathsInContent(message.Content); cleaned != message.Content && idle() {
 				message.Content = cleaned
 				changed = true
 			}
 			continue
 		}
-		if attachWorkspaceDeck(ownerID, message, seen) {
+		if attachWorkspaceDeck(ownerID, message, seen, idle) {
 			changed = true
 		}
 		if !strings.Contains(message.Content, "generated-images") && !strings.Contains(message.Content, ".png") && !strings.Contains(message.Content, ".jpg") && !strings.Contains(message.Content, ".webp") {
 			continue
+		}
+		if !idle() {
+			return false
 		}
 		since := message.CreatedAt.Add(-3 * time.Minute)
 		if message.StartedAt != nil && !message.StartedAt.IsZero() {
@@ -953,7 +1214,7 @@ func materializeWorkspaceImages(ownerID int64, conv *assistantConversation) bool
 	return changed
 }
 
-func attachWorkspaceDeck(ownerID int64, message *assistantMessage, seen map[string]bool) bool {
+func attachWorkspaceDeck(ownerID int64, message *assistantMessage, seen map[string]bool, idle func() bool) bool {
 	if message == nil || strings.Contains(message.Content, "```slides") || strings.Contains(message.Content, "```ppt") {
 		return false
 	}
@@ -973,6 +1234,9 @@ func attachWorkspaceDeck(ownerID int64, message *assistantMessage, seen map[stri
 	since := message.CreatedAt.Add(-3 * time.Minute)
 	if message.StartedAt != nil && !message.StartedAt.IsZero() {
 		since = message.StartedAt.Add(-3 * time.Second)
+	}
+	if !idle() {
+		return false
 	}
 	deck := workspaceDecks(ownerID, since, message.CreatedAt.Add(2*time.Minute))
 	if deck.Slides == "" && len(deck.Files) == 0 {
@@ -1121,6 +1385,12 @@ func (h *assistantHandlers) uploadAttachment(c *gin.Context) {
 		return
 	}
 	defer f.Close()
+	name := filepath.Base(strings.ReplaceAll(header.Filename, "\\", "/"))
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(name))) {
+	case ".crdownload", ".part", ".partial", ".download":
+		c.JSON(http.StatusBadRequest, gin.H{"error": "The file has not finished downloading; wait for the download to finish before uploading."})
+		return
+	}
 	data, err := io.ReadAll(io.LimitReader(f, workbenchAttachmentLimit+1))
 	if err != nil || len(data) > workbenchAttachmentLimit {
 		c.JSON(413, gin.H{"error": "Attachments cannot exceed 10 MB"})
@@ -1136,7 +1406,6 @@ func (h *assistantHandlers) uploadAttachment(c *gin.Context) {
 		return
 	}
 	id := hex.EncodeToString(token)
-	name := filepath.Base(strings.ReplaceAll(header.Filename, "\\", "/"))
 	if len(name) > 240 {
 		name = name[:240]
 	}
@@ -1229,9 +1498,38 @@ func (h *assistantHandlers) downloadAttachment(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "Attachment not found"})
 		return
 	}
-	c.Header("Content-Type", record.MimeType)
 	c.Header("X-Content-Type-Options", "nosniff")
-	c.Header("Cache-Control", "private, no-store")
+	if assistantImageMIME(record.MimeType) {
+		// IDs are immutable. Revalidate access before permitting a browser to reuse either representation.
+		id := c.Param("id")
+		c.Header("Cache-Control", "private, no-cache")
+		c.Header("ETag", strconv.Quote(id))
+		if c.Query("view") == "thumbnail" && thumbnailImageType(record.MimeType) {
+			thumbTag := strconv.Quote(id + "-thumbnail-v1")
+			// The preview tag is only issued after a preview was built, and the original never
+			// changes, so a matching validator can be answered without decoding the image again.
+			if attachmentETagMatches(c.Request.Header.Values("If-None-Match"), thumbTag) {
+				c.Header("ETag", thumbTag)
+				// ServeContent reads only the first If-None-Match line. Pass the matched tag
+				// so it checks higher-priority preconditions without reading the image.
+				req := c.Request.Clone(c.Request.Context())
+				req.Header.Set("If-None-Match", thumbTag)
+				http.ServeContent(c.Writer, req, "", info.ModTime(), bytes.NewReader(nil))
+				return
+			}
+			thumb := h.attachmentThumbnail(ownerID, id, file, info.Size())
+			if len(thumb) != 0 {
+				c.Header("ETag", thumbTag)
+				c.Header("Content-Type", http.DetectContentType(thumb))
+				c.Header("Content-Disposition", "inline")
+				http.ServeContent(c.Writer, c.Request, "", info.ModTime(), bytes.NewReader(thumb))
+				return
+			}
+		}
+	} else {
+		c.Header("Cache-Control", "private, no-store")
+	}
+	c.Header("Content-Type", record.MimeType)
 	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": record.Name}))
 	http.ServeContent(c.Writer, c.Request, record.Name, info.ModTime(), file)
 }
@@ -1284,6 +1582,11 @@ func runNodeAgentID(r domain.Run, id string) string {
 	return ""
 }
 
+func workflowVisibleToProject(wf domain.WorkflowDefinition, project string) bool {
+	project = strings.TrimSpace(project)
+	return project != "" && (wf.Generic || wf.ProjectID == project || wf.Shared)
+}
+
 func (h *assistantHandlers) issueBoundSOPs(issue domain.Issue) []gin.H {
 	if issue.WithoutSOP() {
 		return nil
@@ -1294,8 +1597,12 @@ func (h *assistantHandlers) issueBoundSOPs(issue domain.Issue) []gin.H {
 	}
 	out := make([]gin.H, 0, len(bindings))
 	for _, b := range bindings {
+		wf, ok := h.repo.Workflow(b.WorkflowID)
+		if ok && !workflowVisibleToProject(wf, issue.ProjectID) {
+			continue
+		}
 		item := gin.H{"workflowId": b.WorkflowID}
-		if wf, ok := h.repo.Workflow(b.WorkflowID); ok && strings.TrimSpace(wf.Name) != "" {
+		if ok && strings.TrimSpace(wf.Name) != "" {
 			item["name"] = strings.TrimSpace(wf.Name)
 		}
 		out = append(out, item)
@@ -1313,7 +1620,11 @@ func (h *assistantHandlers) issueBoundSOPLabels(issue domain.Issue) []string {
 	}
 	out := make([]string, 0, len(bindings))
 	for _, b := range bindings {
-		if wf, ok := h.repo.Workflow(b.WorkflowID); ok && strings.TrimSpace(wf.Name) != "" {
+		wf, ok := h.repo.Workflow(b.WorkflowID)
+		if ok && !workflowVisibleToProject(wf, issue.ProjectID) {
+			continue
+		}
+		if ok && strings.TrimSpace(wf.Name) != "" {
 			out = append(out, fmt.Sprintf("%s (%s)", strings.TrimSpace(wf.Name), b.WorkflowID))
 		} else {
 			out = append(out, b.WorkflowID)
@@ -1374,7 +1685,7 @@ func (h *assistantHandlers) workspaceTurnContext(req *assistantRequest, user dom
 	}
 	if len(issues) > 0 {
 		b.WriteString("Issues @mentioned in this message and the session's linked primary issue:\n" + strings.Join(issues, "\n") + "\n")
-		b.WriteString("If the issue is already bound to a LOOP, the user chose that LOOP for delivery—do not ask again whether to \"edit code directly or use a LOOP\" or require re-selecting delivery. When they only @ an issue or ask to clarify/analyze it, clarify fuzzy points, edge cases, or acceptance criteria from the issue description (open the workspace first if you need to check current code); if the issue is already clear, give an assessment and say they can update the issue (issues_save) or, when ready, dispatch with the bound LOOP (issues_dispatch). If the issue is marked not to use a LOOP, collaborate on clarification and direct implementation in the conversation workspace by default—do not proactively suggest switching to a LOOP.\n")
+		b.WriteString("If the issue is already bound to a LOOP, the user chose that LOOP for delivery—do not ask again whether to \"edit code directly or use a LOOP\" or require re-selecting delivery. When they only @ an issue or ask to clarify/analyze it, clarify fuzzy points, edge cases, or acceptance criteria from the issue description (open the workspace first if you need to check current code); if the issue is already clear, give an assessment and say they can update the issue (issues_save) or, when ready, dispatch with the bound LOOP (issues_dispatch)." + dispatchClarificationGuide + "If the issue is marked not to use a LOOP, collaborate on clarification and direct implementation in the conversation workspace by default—do not proactively suggest switching to a LOOP.\n")
 	}
 	if b.Len() == 0 {
 		return ""
@@ -1382,6 +1693,11 @@ func (h *assistantHandlers) workspaceTurnContext(req *assistantRequest, user dom
 	b.WriteString("Decide from what this user message actually needs (@ is only a clue): enter a workspace only to view or edit code or run commands. Workspaces are per runtime environment—use the current one when it fits; pass sandboxProfileId to switch when another language or toolchain is required. Creating files and running commands can be done directly in the workspace. When an existing repo is needed, git clone and switch branches inside the workspace yourself. To restore and continue a LOOP run's live workspace (keeping unpushed edits and artifacts, or returning to the LOOP afterward to rerun test nodes / continue), pass that LOOP's workspaceRunId when opening the workspace (reuse the original workspace on the same execution machine, restoring snapshots if reclaimed; if not on the same machine, tell the user which execution machine needs a new conversation).")
 	return b.String()
 }
+
+// dispatchClarificationGuide tells Main Bot that issues_dispatch freezes only
+// what the issue stores, so answers given in the conversation must travel in
+// body.clarification.
+const dispatchClarificationGuide = "issues_dispatch only freezes the issue title, description, and the clarification conclusions already saved on the issue; it does not carry this conversation's content. When you clarified questions with the user in this conversation, the dispatch must write the confirmed conclusions and the user's item-by-item answers into body.clarification (write questions and answers in pairs, keeping the user's numbers, ranges, and trade-offs verbatim); if they are not written, do not tell the user that the clarification results were sent or are already in the input. "
 
 // sopWorkBranches lists the work branches a LOOP run pushed, as repo:branch.
 func sopWorkBranches(run domain.Run) string {

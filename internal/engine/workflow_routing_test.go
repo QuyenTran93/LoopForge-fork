@@ -828,7 +828,7 @@ func TestConditionalRoutingRefreshAllowsUserPausedRoutingScript(t *testing.T) {
 	// nodeCancelled leaves exactly this shape: waiting_approval, a pause
 	// activity, and no GateResult.
 	r.Nodes["classify"] = &domain.NodeRun{
-		NodeID: "classify", Status: "waiting_approval", Activity: "已由用户暂停，继续后脚本将从头执行",
+		NodeID: "classify", Status: "waiting_approval", Activity: "Paused by the user; the script will restart from the beginning on continue",
 	}
 	if err := s.PutRun(r); err != nil {
 		t.Fatal(err)

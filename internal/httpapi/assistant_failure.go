@@ -139,6 +139,10 @@ func classifyAssistantFailure(ctx context.Context, err error) domain.AssistantFa
 	// error itself first so unrelated stderr words (an earlier retry warning,
 	// sandbox notices) cannot outrank the real cause; stderr is the fallback.
 	f, _ = classifyAssistantFailureParts(f, err)
+	var compacted assistantContextCompactedError
+	if f.Code == "CONTEXT_LIMIT_EXCEEDED" && errors.As(err, &compacted) {
+		f.Suggestion = "The system already compacted earlier history but the limit is still exceeded; shorten this turn's input, switch to a model with a larger context window, or start a new conversation."
+	}
 	return f
 }
 
@@ -162,9 +166,32 @@ func classifyAssistantFailureParts(f domain.AssistantFailure, err error) (domain
 	return c, false
 }
 
+// assistantQuotaWording names an exhausted balance or quota in the
+// provider's own words.
+var assistantQuotaWording = []string{"insufficient_quota", "quota exceeded", "credit balance", "insufficient balance", "insufficient credits", "insufficient account balance", "insufficient_balance", "billing", "额度不足", "余额不足"}
+
+func assistantQuotaExceeded(f domain.AssistantFailure) domain.AssistantFailure {
+	f.Code, f.Phase, f.Message, f.Suggestion = "QUOTA_EXCEEDED", "provider", "Model service quota exhausted; cannot continue generation", "Check the model service balance or quota."
+	return f
+}
+
 var assistantModelMissingRe = regexp.MustCompile("(?i)\\bmodel\\s+[`'\"]?[^\\s`'\"]*[`'\"]?\\s*(?:does not exist|not found|is not available)")
 
 func classifyAssistantFailureText(f domain.AssistantFailure, err error, text string) domain.AssistantFailure {
+	var credential assistantCredentialError
+	if errors.As(err, &credential) {
+		f.Code, f.Phase, f.Message = "AUTHENTICATION_FAILED", "provider", credential.Error()
+		f.StatusCode = credential.status
+		f.Suggestion = "Check the API Key and Base URL for the CLI in use."
+		if credential.status == http.StatusForbidden {
+			f.Code = "PERMISSION_DENIED"
+			f.Suggestion = "Ask the model service administrator to confirm this account's project and model authorization."
+		}
+		return f
+	}
+	status := assistantHTTPStatus(text)
+	var credentialFailure assistantCredentialError
+	codeBuddyCredential := errors.As(err, &credentialFailure) && credentialFailure.engine == assistantEngineCodeBuddy
 	message := strings.ToLower(text)
 	has := func(parts ...string) bool {
 		for _, p := range parts {
@@ -175,25 +202,40 @@ func classifyAssistantFailureText(f domain.AssistantFailure, err error, text str
 		return false
 	}
 	switch {
+	case status == http.StatusPaymentRequired:
+		f.Code, f.Phase, f.Message, f.Suggestion = "QUOTA_EXCEEDED", "provider", "Model service requires payment (HTTP 402)", "Check the balance and billing status of the model service account."
+		if has("insufficient balance", "insufficient_balance", "余额不足") {
+			f.Message = "Model service account balance is insufficient (HTTP 402)"
+		}
 	case has("local login"):
 		f.Code, f.Phase, f.Message, f.Suggestion = "RUNNER_LOGIN_REQUIRED", "setup", "CLI local login on the execution machine is unavailable; check CLI login on that machine", "Check CLI login under the system account that runs the Runner, or switch to personal credentials."
 	case has("Upgrade execution machine to"):
 		f.Code, f.Phase, f.Message, f.Suggestion = "EXECUTION_MACHINE_UPDATE_REQUIRED", "setup", "Execution machine version is too old; upgrade the Runner and retry", "Upgrade the Runner on the execution machine and retry."
-	case has("insufficient_quota", "quota exceeded", "credit balance", "billing", "quota exceeded", "insufficient balance"):
-		f.Code, f.Phase, f.Message, f.Suggestion = "QUOTA_EXCEEDED", "provider", "Model service quota exhausted; cannot continue generation", "Check the model service balance or quota."
+	case has("execution machine does not have cli installed"):
+		// Reported by the runner (internal/runner, internal/runtime) when the
+		// session's CLI is not on that machine; installing it on the platform
+		// server would not help, so this is not CLI_NOT_INSTALLED.
+		f.Code, f.Phase, f.Message, f.Suggestion = "EXECUTION_MACHINE_CLI_MISSING", "setup", "The execution machine does not have the CLI selected for this conversation installed", "Install that CLI on the execution machine and restart the Runner, or switch to an executor installed on this machine, or use a different execution machine."
+	case has(assistantQuotaWording...):
+		// Quota wording outranks the status it arrives with: OpenAI reports
+		// an exhausted quota as HTTP 429 insufficient_quota.
+		f = assistantQuotaExceeded(f)
 	case has("rate limit", "rate_limit", "too many requests", "http 429", "status 429", "status code 429", "status=429"):
 		f.Code, f.Phase, f.Message, f.Suggestion = "RATE_LIMITED", "provider", "Model service rate limited (429)", "Try again later, or check the model service rate-limit settings."
-	case errors.Is(err, errAssistantCredentialRejected), has("unauthorized", "invalid api key", "invalid_api_key", "invalid token", "api key expired", "invalid credential", "http 401", "status 401", "status code 401", "status=401", "authentication_error"):
-		f.Code, f.Phase, f.Message, f.Suggestion = "AUTHENTICATION_FAILED", "provider", "Model service credentials are invalid or expired; check personal settings and retry", "Check the API Key and Base URL for the CLI in use."
-		var credential assistantCredentialError
-		if errors.As(err, &credential) {
-			f.Message = credential.Error()
+	case status == http.StatusForbidden:
+		f.Code, f.Phase, f.Message, f.Suggestion = "PERMISSION_DENIED", "provider", "Model service denied access (HTTP 403)", "Check the API Key permissions and model access scope."
+		if codeBuddyCredential {
+			f.Message = credentialFailure.Error()
 		}
-		if err == errAssistantCredentialRejected {
+	case errors.Is(err, errAssistantCredentialRejected), status == http.StatusUnauthorized, has("unauthorized", "invalid api key", "invalid_api_key", "invalid token", "api key expired", "invalid credential", "authentication_error"):
+		f.Code, f.Phase, f.Message, f.Suggestion = "AUTHENTICATION_FAILED", "provider", "Model service credentials are invalid or expired; check personal settings and retry", "Check the API Key and Base URL for the CLI in use."
+		if err == errAssistantCredentialRejected || codeBuddyCredential {
 			f.Message = err.Error()
 		}
-	case has("forbidden", "http 403", "status 403", "status code 403", "status=403"):
-		f.Code, f.Phase, f.Message, f.Suggestion = "PERMISSION_DENIED", "provider", "Model service denied access (403)", "Check the API Key permissions and model access scope."
+	case has("payment required"):
+		f = assistantQuotaExceeded(f)
+	case has("forbidden"):
+		f.Code, f.Phase, f.Message, f.Suggestion = "PERMISSION_DENIED", "provider", "Model service denied access", "Check the API Key permissions and model access scope."
 	case has("context_length", "context window", "maximum context", "prompt is too long", "too many tokens"):
 		f.Code, f.Phase, f.Message, f.Suggestion = "CONTEXT_LIMIT_EXCEEDED", "provider", "Conversation exceeds the model context limit", "Shorten the input, start a new conversation, or use a model with a larger context window."
 	case has("model_not_found", "model not found", "unknown model", "model does not exist") || assistantModelMissingRe.MatchString(text):
@@ -213,6 +255,9 @@ func classifyAssistantFailureText(f domain.AssistantFailure, err error, text str
 		case errors.As(err, &exit), has("exit status"):
 			f.Code, f.Message = "CLI_EXIT_NONZERO", "CLI exited abnormally without finishing this turn's reply"
 		}
+	}
+	if f.Phase == "provider" && status >= 400 && status <= 599 {
+		f.StatusCode = status
 	}
 	return f
 }

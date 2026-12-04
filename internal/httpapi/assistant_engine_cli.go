@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 
+	"agentflow/internal/domain"
 	"agentflow/internal/managedcli"
 	"agentflow/internal/runtime"
 )
@@ -134,13 +136,31 @@ func (e assistantCLIMissingError) Is(target error) bool {
 	return target == errAssistantCLIMissing
 }
 
-// assistantCredentialError is the authorization failure of a CLI other than CodeBuddy;
-// it matches errAssistantCredentialRejected so callers stop retrying.
-type assistantCredentialError struct{ engine string }
+// Keep the CLI and observed HTTP status without exposing provider text in
+// shared transcripts. Matching errAssistantCredentialRejected prevents retries.
+type assistantCredentialError struct {
+	engine           string
+	status           int
+	runnerLogin      bool
+	codeBuddyMessage string
+}
 
 func (e assistantCredentialError) Error() string {
 	label := assistantEngineLabel(e.engine)
-	return fmt.Sprintf("%s rejected your API Key (401/403); check the %s API Key and Base URL in Settings", label, label)
+	if e.codeBuddyMessage != "" {
+		return e.codeBuddyMessage
+	}
+	switch e.status {
+	case http.StatusForbidden:
+		if e.runnerLogin {
+			return fmt.Sprintf("%s model service denied access (HTTP 403); check the project and model permissions of the account logged in on the execution machine", label)
+		}
+		return fmt.Sprintf("%s API Key request was denied by the model service (HTTP 403); check project and model access permissions", label)
+	case http.StatusUnauthorized:
+		return fmt.Sprintf("%s API Key authentication failed (HTTP 401); check the key and Base URL", label)
+	default:
+		return fmt.Sprintf("%s rejected your API Key; check the %s API Key and Base URL in Settings", label, label)
+	}
 }
 
 func (e assistantCredentialError) Is(target error) bool {
@@ -151,10 +171,30 @@ func assistantRunnerLoginError(engine string) error {
 	return fmt.Errorf("Local login for %s on the execution machine is invalid or expired; check the Runner account's CLI login", assistantEngineLabel(engine))
 }
 
-var assistantAuthFailureRe = regexp.MustCompile(`(?i)\b(401|403)\b|unauthorized|invalid api key|invalid x-api-key|authentication_error|incorrect api key`)
+var assistantAuthFailureRe = regexp.MustCompile(`(?i)unauthorized|invalid api key|invalid x-api-key|authentication_error|incorrect api key`)
 
 func assistantAuthFailureText(text string) bool {
+	if status := assistantHTTPStatus(text); status != 0 {
+		return status == http.StatusUnauthorized || status == http.StatusForbidden
+	}
 	return assistantAuthFailureRe.MatchString(text)
+}
+
+func assistantAuthFailure(engine string, runnerLogin bool, text string) error {
+	status := assistantHTTPStatus(text)
+	if runnerLogin && status != http.StatusForbidden {
+		return assistantRunnerLoginError(engine)
+	}
+	return assistantCredentialError{engine: engine, status: status, runnerLogin: runnerLogin}
+}
+
+func codeBuddyAuthFailure(user domain.User, text string) error {
+	status := assistantHTTPStatus(text)
+	if status == 0 {
+		return assistantAuthFailure(assistantEngineCodeBuddy, false, text)
+	}
+	return assistantCredentialError{engine: assistantEngineCodeBuddy, status: status,
+		codeBuddyMessage: runtime.CodeBuddyCredentialRejectionMessage(runtime.CodeBuddyUserCredential(user), status)}
 }
 
 // Claude Code adds tools CodeBuddy does not have. Task is its subagent tool,

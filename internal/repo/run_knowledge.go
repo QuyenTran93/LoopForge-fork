@@ -6,6 +6,10 @@ import (
 	"agentflow/internal/domain"
 )
 
+// TODO(knowledge-legacy-compat): keeps the legacy GET /api/knowledge/candidates
+// query that scans run artifacts (knowledge.md), automatically filtering out personal-workspace runs to prevent private artifacts from leaking.
+// Remove together with internal/repo/knowledge_legacy.go once the legacy knowledge review queue is retired.
+
 // KnowledgeArtifacts returns the newest run artifacts named knowledge.md
 // (metadata only) with the owning run's project/issue/workflow. An empty
 // projectID lists every project.
@@ -16,7 +20,6 @@ func (r *RunsRepo) KnowledgeArtifacts(projectID string, limit int) []domain.Know
 	}
 	base := domain.KnowledgeArtifactBasename
 	var rows []runArtifactRow
-	// Over-fetch so project filtering below still fills the page.
 	fetch := limit
 	if strings.TrimSpace(projectID) != "" {
 		fetch = limit * 4
@@ -45,8 +48,6 @@ func (r *RunsRepo) KnowledgeArtifacts(projectID string, limit int) []domain.Know
 			meta[run.ID] = run
 		}
 	}
-	// Retries emit one artifact per attempt; only the latest per run/node/path
-	// is a meaningful candidate.
 	latest := map[string]bool{}
 	for _, row := range rows {
 		m, ok := meta[row.RunID]
@@ -62,9 +63,11 @@ func (r *RunsRepo) KnowledgeArtifacts(projectID string, limit int) []domain.Know
 		}
 		latest[key] = true
 		out = append(out, domain.KnowledgeCandidate{
-			Artifact:  artifactFromRow(row, false),
-			ProjectID: m.ExecutionContext.ProjectID, IssueID: m.ExecutionContext.IssueID,
-			WorkflowID: m.WorkflowID, RunStatus: m.Status,
+			Artifact:   artifactFromRow(row, false),
+			ProjectID:  m.ExecutionContext.ProjectID,
+			IssueID:    m.ExecutionContext.IssueID,
+			WorkflowID: m.WorkflowID,
+			RunStatus:  m.Status,
 		})
 		if len(out) >= limit {
 			break

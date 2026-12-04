@@ -166,9 +166,6 @@ func (h *assistantHandlers) prepareSOPDesignerContext(c *gin.Context, req *assis
 	if old, ok := h.repo.AssistantSession(user.ID, req.SessionID); ok && old.ProjectID != req.ProjectID {
 		return fmt.Errorf("Session belongs to another project; start a new session")
 	}
-	if len(req.Messages) > 200 {
-		return fmt.Errorf("Session is too long; start a new one")
-	}
 	req.attachmentIDs = map[string]bool{}
 	req.attachmentOwners = map[string]int64{}
 	var b strings.Builder
@@ -298,12 +295,16 @@ func sopDesignerTurnContext(req assistantRequest) string {
 }
 
 func (h *assistantHandlers) sopDesignerTurnPrompt(req assistantRequest, resume bool) string {
+	return h.sopDesignerTurnPromptWithBudget(req, resume, 0, 0)
+}
+
+func (h *assistantHandlers) sopDesignerTurnPromptWithBudget(req assistantRequest, resume bool, maxRunes, maxMessageRunes int) string {
 	context := sopDesignerTurnContext(req)
 	if resume {
 		return context + assistantUnfinishedTurnNote(req.Messages) + "\nUser: \n" + lastAssistantUserContent(req.Messages)
 	}
-	history, _ := json.Marshal(assistantPromptMessages(req.Messages))
-	return context + "\nConversation:\n" + string(history)
+	history := formatAssistantHistoryForPrompt(req.Messages, maxRunes, maxMessageRunes)
+	return context + "\nConversation:\n" + history
 }
 
 // vetSOPDesignerReply runs when the model submits its reply: the designer

@@ -511,3 +511,21 @@ func TestObservationIngressWorkspaceStatusAndStateTransitions(t *testing.T) {
 		t.Fatalf("cancelled node = %+v", cancelled.Nodes["script"])
 	}
 }
+
+func TestAgentLoopMessagesDescribeExecutorFailures(t *testing.T) {
+	if got := agentLoopSkipMessage(""); strings.Contains(got, "policy is ,") || !strings.Contains(got, "not a gate failure") {
+		t.Fatalf("executor failure skip message = %q", got)
+	}
+	if got := agentLoopSkipMessage("human"); got != "Gate failure policy is human; skipping self-correction" {
+		t.Fatalf("gate policy skip message = %q", got)
+	}
+	if got := agentLoopHumanMessage(1, 3, ""); strings.Contains(got, "exhausted") || !strings.Contains(got, "round 1 failed") {
+		t.Fatalf("early hand-off message = %q", got)
+	}
+	if got := agentLoopHumanMessage(1, 3, "fail"); strings.Contains(got, "round 1 failed") || !strings.Contains(got, "round 1 gate failed (failure policy fail)") {
+		t.Fatalf("early gate hand-off message = %q", got)
+	}
+	if got := agentLoopHumanMessage(3, 3, "loop"); got != "Agent self-correction budget exhausted; escalating to human judgment: " {
+		t.Fatalf("exhausted message = %q", got)
+	}
+}

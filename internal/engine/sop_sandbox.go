@@ -38,7 +38,7 @@ type SOPSandboxCandidate struct {
 	Project   bool   `json:"projectSandbox,omitempty"`
 }
 
-func (e *Engine) selectSOPSandbox(ctx context.Context, wf domain.WorkflowDefinition, ec *domain.TelemetryContext, repositories []domain.RepositoryContext, input, workspaceSandboxID string) (domain.SandboxProfile, string, error) {
+func (e *Engine) selectSOPSandbox(ctx context.Context, wf domain.WorkflowDefinition, ec *domain.TelemetryContext, repositories []domain.RepositoryContext, input, workspaceSandboxID string, preflight bool) (domain.SandboxProfile, string, error) {
 	runner, _ := e.repo.Runner(ec.ExecutionRunnerID)
 	nativeAvailable := runner.SupportsNativeSandbox
 	dockerAvailable := runner.SupportsDockerSandbox()
@@ -86,10 +86,21 @@ func (e *Engine) selectSOPSandbox(ctx context.Context, wf domain.WorkflowDefinit
 		}
 		return true
 	}
-	return e.selectSOPSandboxForTargets(ctx, wf, *ec, repositories, input, workspaceSandboxID, supported, bind)
+	return e.selectSOPSandboxForTargets(ctx, wf, *ec, repositories, input, workspaceSandboxID, supported, bind, preflight)
 }
 
-func (e *Engine) selectSOPSandboxForTargets(ctx context.Context, wf domain.WorkflowDefinition, ec domain.TelemetryContext, repositories []domain.RepositoryContext, input, workspaceSandboxID string, supported, bind func(domain.SandboxProfile) bool) (domain.SandboxProfile, string, error) {
+func (e *Engine) selectSOPSandboxForTargets(ctx context.Context, wf domain.WorkflowDefinition, ec domain.TelemetryContext, repositories []domain.RepositoryContext, input, workspaceSandboxID string, supported, bind func(domain.SandboxProfile) bool, preflight bool) (domain.SandboxProfile, string, error) {
+	preferred, err := e.repositorySandboxPreference(ec.ProjectID, repositories)
+	if err != nil {
+		return domain.SandboxProfile{}, "", err
+	}
+	if preferred != "" {
+		profile, err := e.repo.ConversationSandbox(ec.ProjectID, preferred)
+		if err != nil || profile.Privileged || !supported(profile) || (bind != nil && !bind(profile)) {
+			return domain.SandboxProfile{}, "", fmt.Errorf("The current execution machine or project cannot use the repository's preferred sandbox %q; update the repository configuration or specify a sandbox explicitly in the LOOP", preferred)
+		}
+		return profile, "Using the repository's preferred sandbox " + profile.ID, nil
+	}
 	choices := e.repo.ConversationSandboxes(ec.ProjectID)
 	choices = slices.DeleteFunc(choices, func(profile domain.SandboxProfile) bool { return !supported(profile) })
 	if len(choices) == 0 {
@@ -111,7 +122,7 @@ func (e *Engine) selectSOPSandboxForTargets(ctx context.Context, wf domain.Workf
 		return cmp.Or(rank(a)-rank(b), cmp.Compare(a.ID, b.ID))
 	})
 	var selected string
-	if len(choices) > 1 && e.SelectSOPSandbox != nil {
+	if !preflight && len(choices) > 1 && e.SelectSOPSandbox != nil {
 		request := e.sopSandboxSelection(wf, ec, repositories, input, choices, workspaceSandboxID)
 		selectionCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		selected = strings.TrimSpace(e.SelectSOPSandbox(selectionCtx, request))
@@ -148,6 +159,21 @@ func (e *Engine) selectSOPSandboxForTargets(ctx context.Context, wf domain.Workf
 		return profile, source + " " + profile.ID, nil
 	}
 	return domain.SandboxProfile{}, "", fmt.Errorf("Current project and executor machine have no available LOOP sandbox")
+}
+
+func (e *Engine) repositorySandboxPreference(projectID string, repositories []domain.RepositoryContext) (string, error) {
+	var preferred string
+	for _, rc := range repositories {
+		definition, ok := e.repo.Repository(rc.RepositoryID)
+		if !ok || definition.ProjectID != projectID || definition.PreferredSandboxID == "" {
+			continue
+		}
+		if preferred != "" && preferred != definition.PreferredSandboxID {
+			return "", fmt.Errorf("The selected repositories have different preferred sandboxes. A multi-repository LOOP shares one sandbox; specify a sandbox explicitly in the LOOP, or align the repositories' preferred sandboxes")
+		}
+		preferred = definition.PreferredSandboxID
+	}
+	return preferred, nil
 }
 
 func sopNativeRunnerSupports(runner domain.Runner, driver string, wf domain.WorkflowDefinition, repositories []domain.RepositoryContext) bool {

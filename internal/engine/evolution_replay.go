@@ -23,13 +23,14 @@ func (e *Engine) ValidateEvolutionReplay(source domain.Run) error {
 	if !ok {
 		return fmt.Errorf("workflow not found")
 	}
-	return e.validateEvolutionReplayDefinition(wf, nil)
+	return e.validateEvolutionReplayDefinition(wf, nil, source.ExecutionContext)
 }
 
-func (e *Engine) validateEvolutionReplayDefinition(wf domain.WorkflowDefinition, repositories []domain.RepositoryContext) error {
+func (e *Engine) validateEvolutionReplayDefinition(wf domain.WorkflowDefinition, repositories []domain.RepositoryContext, execCtx ...domain.TelemetryContext) error {
 	if len(normalizeRepositories(repositories)) > 0 {
 		return fmt.Errorf("Currently only history replay without a bound code repository is supported; Git / MR flows are not supported yet")
 	}
+	isRemoteRunner := len(execCtx) > 0 && strings.EqualFold(strings.TrimSpace(execCtx[0].ExecutionMode), domain.ExecutionModeRunner)
 	for _, node := range wf.Nodes {
 		if len(node.CredentialEnv) > 0 {
 			return fmt.Errorf("Evolution replay does not allow node %q to use external credentials", node.ID)
@@ -51,9 +52,47 @@ func (e *Engine) validateEvolutionReplayDefinition(wf domain.WorkflowDefinition,
 			if strings.EqualFold(gate.Mode, domain.VerificationModeMR) {
 				return fmt.Errorf("Evolution replay does not yet support MR verification for role %q", agent.ID)
 			}
+			if isCommandVerificationGate(gate) {
+				if isRemoteRunner || !e.workflowSupportsIsolatedCommandGate(wf) {
+					return fmt.Errorf("Evolution replay only allows running the command acceptance gate of role %q in a cloud non-privileged Docker sandbox (gate commands run isolated in a --network none container during replay)", agent.ID)
+				}
+			}
 		}
 	}
 	return nil
+}
+
+func isCommandVerificationGate(gate domain.VerificationGate) bool {
+	mode := strings.ToLower(strings.TrimSpace(gate.Mode))
+	if mode == "command" {
+		return true
+	}
+	if mode == "" {
+		for _, cmd := range gate.Commands {
+			if strings.TrimSpace(cmd) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (e *Engine) workflowSupportsIsolatedCommandGate(wf domain.WorkflowDefinition) bool {
+	if wf.SandboxSnapshot != nil {
+		return wf.SandboxSnapshot.Profile.SupportsIsolatedCommandGate()
+	}
+	id := strings.TrimSpace(wf.SandboxProfileID)
+	if id == "" {
+		id = repo.DefaultSandboxProfileID
+	}
+	if e == nil || e.repo == nil {
+		return false
+	}
+	profile, ok := e.repo.Sandbox(id)
+	if !ok {
+		return false
+	}
+	return profile.SupportsIsolatedCommandGate()
 }
 
 // Evolution replay runs execute a historical input with candidate asset

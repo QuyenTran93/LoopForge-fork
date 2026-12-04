@@ -536,3 +536,65 @@ func TestSQLMigrateConcurrentRunners(t *testing.T) {
 		t.Fatalf("distinct versions = %d want %d (double-apply?)", versions, len(files))
 	}
 }
+
+// Existing deployment: 001..046 already recorded in schema_migrations, new
+// upstream files (047..052) must run, not be baselined away.
+func TestResolveSQLMigrationActionNewFilesOnRecordedDB(t *testing.T) {
+	files, err := loadSQLMigrations(migrations.SQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, f := range files {
+		if f.Name < "047_" {
+			continue
+		}
+		seen++
+		// legacyBaseline=false is what applySQLMigrations uses when
+		// schema_migrations is non-empty.
+		action, err := resolveSQLMigrationAction(context.Background(), nil, f, false)
+		if err != nil || action != sqlMigrationApply {
+			t.Fatalf("%s on recorded DB = %v %v want apply", f.Name, action, err)
+		}
+	}
+	if seen < 6 {
+		t.Fatalf("expected 047..052 migrations, saw %d files >= 047", seen)
+	}
+}
+
+func TestSQLMigrateExistingRecordedNewFilesRun(t *testing.T) {
+	dsn := mysqlTestDSN(t, "AGENTFLOW_SQLMIGRATE_NEWFILES_DSN", "loopforge_newfiles")
+	resetMySQLDatabase(t, dsn)
+	s := openMigratedStore(t, dsn)
+	files, err := loadSQLMigrations(migrations.SQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := countSchemaMigrations(t, s); got != len(files) {
+		t.Fatalf("schema_migrations rows = %d want %d", got, len(files))
+	}
+	// Pretend the DB was upgraded from a build that only knew 001..046.
+	if err := s.DB.Exec("DELETE FROM schema_migrations WHERE version >= '047_'").Error; err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(prev)
+
+	s = openMigratedStore(t, dsn)
+	out := buf.String()
+	if strings.Contains(out, "baselining historical migrations") {
+		t.Fatalf("recorded DB must not be legacy-baselined:\n%s", out)
+	}
+	for _, f := range files {
+		if f.Name >= "047_" && !strings.Contains(out, "applied "+f.Name) {
+			t.Fatalf("expected %s to run, got:\n%s", f.Name, out)
+		}
+	}
+	if got := countSchemaMigrations(t, s); got != len(files) {
+		t.Fatalf("schema_migrations rows = %d want %d", got, len(files))
+	}
+}

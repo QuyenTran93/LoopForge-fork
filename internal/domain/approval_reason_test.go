@@ -15,9 +15,16 @@ func TestApprovalWaitReason(t *testing.T) {
 		},
 		Edges: []WorkflowEdge{{Source: "impl", Target: "gate"}, {Source: "test", Target: "gate"}, {Source: "gate", Target: "release"}},
 	}}
+	run.Nodes = map[string]*NodeRun{"impl": {Status: "succeeded"}, "test": {Status: "succeeded"}}
 	got := ApprovalWaitReason(run, "gate")
 	want := "LOOP \"通用后端交付 LOOP\" set a human gate at this step: \"代码实现\", \"测试\" finished; a permitted member must review the results and confirm; after confirmation continue with \"发布\"; rejection can send the run back to \"代码实现\" to redo. Confirmation requirements: 检查测试报告和 MR 改动范围"
 	if got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+
+	run.Nodes["impl"].Status = "skipped"
+	want = strings.Replace(want, "\"代码实现\", ", "", 1)
+	if got := ApprovalWaitReason(run, "gate"); got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
 
@@ -56,7 +63,8 @@ func TestApprovalNeighborsIgnoresEmptyEdgeEnds(t *testing.T) {
 		Nodes: []WorkflowNode{{ID: "a", Name: "甲"}, {ID: "gate"}, {ID: "b", Name: "乙"}},
 		Edges: []WorkflowEdge{{Source: "", Target: "gate"}, {Source: "gate", Target: ""}, {Source: "a", Target: "gate"}},
 	}
-	up, down := approvalNeighbors(wf, 1)
+	run := Run{WorkflowSnapshot: wf, Nodes: map[string]*NodeRun{"a": {Status: "succeeded"}}}
+	up, down := approvalNeighbors(run, 1)
 	if strings.Join(up, ",") != "\"甲\"" || len(down) != 0 {
 		t.Fatalf("up=%v down=%v", up, down)
 	}

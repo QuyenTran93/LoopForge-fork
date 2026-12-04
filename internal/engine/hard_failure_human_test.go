@@ -58,7 +58,7 @@ func TestNodeFailedAtHumanOnExhaustedAttempts(t *testing.T) {
 	if nr == nil || nr.Status != "waiting_approval" {
 		t.Fatalf("node status = %+v", nr)
 	}
-	if nr.Activity != "执行失败，等待人工决策" {
+	if nr.Activity != "Execution failed; awaiting human decision" {
 		t.Fatalf("activity = %q", nr.Activity)
 	}
 }

@@ -258,7 +258,7 @@ func (h *assistantHandlers) scheduleJobAssistantUser(job domain.ScheduleJob, mod
 		if id == 0 || h.repo == nil {
 			return
 		}
-		if user, ok := h.repo.User(id); ok {
+		if user, ok := h.repo.User(id); ok && !user.Disabled() {
 			candidates = append(candidates, user)
 		}
 	}
@@ -294,6 +294,9 @@ func (h *assistantHandlers) scheduleJobRunAsUser(job domain.ScheduleJob, model s
 	user, ok := h.repo.User(job.RunAsUserID)
 	if !ok {
 		return domain.User{}, nil, fmt.Errorf("Task saver %s's account no longer exists; edit and save the task once to run with your credentials", name)
+	}
+	if user.Disabled() {
+		return domain.User{}, nil, fmt.Errorf("The account of the task's saver %s is disabled; edit and save the task once to run it with your credentials", name)
 	}
 	if !scheduleProjectWriter(h.repo, job.ProjectID, user) {
 		return domain.User{}, nil, fmt.Errorf("%s is no longer a writable member of this project; edit and save the task once to run with your credentials", name)

@@ -20,14 +20,15 @@ import (
 )
 
 func TestAssistantCLIReportsTerminalFailuresWithoutResult(t *testing.T) {
+	const rejectedCodeBuddyKey = "CodeBuddy rejected your API Key"
 	for _, tc := range []struct {
 		name, output, want string
 	}{
 		{"max turns in assistant text", `{"type":"assistant","message":{"content":[{"type":"text","text":"Max turns (30) exceeded"}]}}`, "execution-turn limit"},
 		{"max turns result", `{"type":"result","is_error":true,"result":"Max turns (30) exceeded"}`, "execution-turn limit"},
-		{"auth event", `{"type":"error","error":"Unauthorized: test-private-key"}`, "credentials are invalid or expired"},
-		{"structured auth event", `{"type":"error","error":{"message":"Invalid API key: test-private-key"}}`, "credentials are invalid or expired"},
-		{"auth result", `{"type":"result","is_error":true,"result":"Unauthorized: test-private-key"}`, "credentials are invalid or expired"},
+		{"auth event", `{"type":"error","error":"Unauthorized: test-private-key"}`, rejectedCodeBuddyKey},
+		{"structured auth event", `{"type":"error","error":{"message":"Invalid API key: test-private-key"}}`, rejectedCodeBuddyKey},
+		{"auth result", `{"type":"result","is_error":true,"result":"Unauthorized: test-private-key"}`, rejectedCodeBuddyKey},
 		{"missing result", `{"type":"assistant","message":{"content":[{"type":"text","text":"正在检查代码"}]}}`, "without a full answer"},
 		{"other event", `{"type":"error","error":"upstream unavailable: test-private-key"}`, "Model service temporarily unavailable"},
 	} {

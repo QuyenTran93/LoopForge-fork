@@ -18,6 +18,7 @@ func (e *Engine) waitApproval(runID string, node domain.WorkflowNode, msg string
 	e.updateRun(runID, func(r *domain.Run) {
 		nr := r.Nodes[node.ID]
 		nr.Status = "waiting_approval"
+		nr.RecoveryState = domain.RunRecoveryNone
 		nr.FinishedAt = time.Now().UTC()
 		e.event(r, node.ID, "gate.waiting", msg)
 	})
@@ -61,6 +62,7 @@ func (e *Engine) nodeFailedAt(runID string, node domain.WorkflowNode, attempt, g
 		}
 		previousStatus := nr.Status
 		nr.Error = err.Error()
+		nr.RecoveryState = domain.RunRecoveryForError(err)
 		nr.FinishedAt = time.Now().UTC()
 		reworkBudget := node.RejectTo != "" && r.Nodes[node.RejectTo] != nil && r.Nodes[node.RejectTo].ReworkCount >= max(1, node.MaxReworks)
 		if shouldRetryFailedAttempt(node, nr.Attempt, err) && !gateReworkReject(allowReject, nr) {
@@ -77,6 +79,7 @@ func (e *Engine) nodeFailedAt(runID string, node domain.WorkflowNode, attempt, g
 			// the node on a human gate instead: approve accepts the current
 			// upstream output and continues; anything else stays a human call.
 			nr.Status = "waiting_approval"
+			nr.RecoveryState = domain.RunRecoveryNone
 			nr.Activity = "Rework budget exhausted; awaiting human decision"
 			nr.Error = fmt.Sprintf("Upstream node %s has no rework attempts left (MaxReworks=%d); cannot reject again. Awaiting human decision (approve = accept current result and continue downstream). Agent reason: %s", node.RejectTo, max(1, node.MaxReworks), err.Error())
 			e.event(r, node.ID, "gate.waiting", "Rework budget exhausted; awaiting human decision: "+err.Error())
@@ -85,6 +88,7 @@ func (e *Engine) nodeFailedAt(runID string, node domain.WorkflowNode, attempt, g
 			// node did not explicitly choose fail/reject. Crash and exhausted
 			// maxAttempts then open the same waiting gate as other human paths.
 			nr.Status = "waiting_approval"
+			nr.RecoveryState = domain.RunRecoveryNone
 			nr.Activity = "Execution failed; awaiting human decision"
 			nr.Error = err.Error()
 			e.event(r, node.ID, "gate.waiting", "Hard failure routed to human: "+err.Error())
@@ -178,7 +182,7 @@ func isMaxTurnsErr(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, runtime.ErrMaxTurns) {
+	if errors.Is(err, runtime.ErrMaxTurns) || domain.RunRecoveryForError(err) == domain.RunRecoveryRetryDecision {
 		return true
 	}
 	msg := strings.ToLower(err.Error())
@@ -259,6 +263,7 @@ func (e *Engine) nodeCancelled(runID string, node domain.WorkflowNode) {
 		nr := r.Nodes[node.ID]
 		if r.PauseRequested {
 			nr.Status = "waiting_approval"
+			nr.RecoveryState = domain.RunRecoveryNone
 			nr.Error = ""
 			nr.Activity = "Paused by the user; waiting for more information"
 			if isScriptNode(node) {
@@ -289,9 +294,9 @@ func (e *Engine) finishInterruptedAt(runID string, generation int) {
 		return
 	}
 	if ok {
-		status, msg, done := settleStatusForCompletedGraph(workflowForRun(e.repo, current), current)
+		status, msg, reason, done := settleStatusForCompletedGraph(workflowForRun(e.repo, current), current)
 		if done && !(status == "succeeded" && scheduledIntegratePending(current)) {
-			e.finishAt(runID, generation, status, msg)
+			e.finishAtReason(runID, generation, status, msg, reason)
 			return
 		}
 	}
@@ -346,6 +351,7 @@ func (e *Engine) pauseAt(runID string, generation int, message string) {
 				continue
 			}
 			nr.Status = "waiting_approval"
+			nr.RecoveryState = domain.RunRecoveryNone
 			nr.Error = ""
 			nr.Activity = "Paused by the user; waiting for more information"
 			for _, node := range r.WorkflowSnapshot.Nodes {
@@ -372,11 +378,10 @@ func (e *Engine) finish(id, status, msg string) {
 	e.finishAt(id, r.Generation, status, msg)
 }
 
-// stalePipelineFailure reports that a "graph failed" settle is looking at a
-// failure the rework has already cleared. Stopping the scheduler or writing
-// run.failed in that window aborts the rewind.
-func (e *Engine) stalePipelineFailure(id, status, msg string) bool {
-	if status != "failed" || msg != pipelineFailedMessage {
+// staleGraphFailure prevents an outdated graph outcome from stopping a
+// scheduler after a concurrent retry or completion changed the graph.
+func (e *Engine) staleGraphFailure(id string, reason graphFinishReason) bool {
+	if reason != finishFailedNode && reason != finishAllSinksSkipped {
 		return false
 	}
 	e.stateMu.Lock()
@@ -385,11 +390,19 @@ func (e *Engine) stalePipelineFailure(id, status, msg string) bool {
 	if !ok {
 		return false
 	}
-	return !hasFailed(workflowForRun(e.repo, current), current)
+	wf := workflowForRun(e.repo, current)
+	if reason == finishFailedNode {
+		return !hasFailed(wf, current)
+	}
+	return !allRoutingFinished(wf, current) || allSucceeded(wf, current)
 }
 
 func (e *Engine) finishAt(id string, generation int, status, msg string) {
-	if e.stalePipelineFailure(id, status, msg) {
+	e.finishAtReason(id, generation, status, msg, finishOther)
+}
+
+func (e *Engine) finishAtReason(id string, generation int, status, msg string, reason graphFinishReason) {
+	if e.staleGraphFailure(id, reason) {
 		return
 	}
 	e.stopRunScheduler(id)
@@ -406,9 +419,13 @@ func (e *Engine) finishAt(id string, generation int, status, msg string) {
 			ignored = true
 			return
 		}
-		if status == "failed" && msg == pipelineFailedMessage && !hasFailed(workflowForRun(e.repo, *r), *r) {
+		if reason == finishFailedNode && !hasFailed(workflowForRun(e.repo, *r), *r) {
 			ignored = true
 			e.event(r, "", "run.finish_ignored", "Failed node was already rejected; ignoring stale failure finalization")
+			return
+		}
+		if reason == finishAllSinksSkipped && (!allRoutingFinished(workflowForRun(e.repo, *r), *r) || allSucceeded(workflowForRun(e.repo, *r), *r)) {
+			ignored = true
 			return
 		}
 		if status == "failed" && hasActiveNode(*r) {

@@ -66,6 +66,11 @@ type Issue struct {
 	CompletedAt time.Time `json:"completedAt,omitempty"`
 	// Operations is the requirement's own audit trail: create, edit, close, reopen, dispatch.
 	Operations []IssueOperation `json:"operations,omitempty"`
+	// DependsOnIssueIDs lists issue IDs (same project) this issue depends on.
+	// A scheduled dispatch skips this issue until every dependency is satisfied
+	// (see issue_dependency.go). Stored in the JSON payload; issues written
+	// before this field unmarshal to nil (no dependencies).
+	DependsOnIssueIDs []string `json:"dependsOnIssueIds,omitempty"`
 }
 
 func (i Issue) Completed() bool {

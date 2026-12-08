@@ -231,6 +231,94 @@ func TestWorkspaceGateReader(t *testing.T) {
 	}
 }
 
+// TestWorkspaceGateReaderHardening covers the three vectors the reader must
+// resist at the gate path: a symlink (must not be followed), a FIFO (must not
+// block on read), and an oversized file (must be rejected before it is read into
+// memory). Each case must surface as (nil, err) so the detector treats it as "no
+// gate yet" and never fires on a hostile file.
+func TestWorkspaceGateReaderHardening(t *testing.T) {
+	t.Parallel()
+	validGate := []byte(`{"decision":"pass","reason":"ok"}`)
+
+	t.Run("symlink to in-workspace file is rejected", func(t *testing.T) {
+		t.Parallel()
+		workspace := t.TempDir()
+		target := filepath.Join(workspace, "real.json")
+		if err := os.WriteFile(target, validGate, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(workspace, "gate.json")
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		if gate, _, err := newWorkspaceGateReader(workspace, "gate.json")(); err == nil || gate != nil {
+			t.Fatalf("symlink gate path accepted: gate=%+v err=%v", gate, err)
+		}
+	})
+
+	t.Run("symlink escaping workspace is rejected", func(t *testing.T) {
+		t.Parallel()
+		outside := t.TempDir()
+		target := filepath.Join(outside, "secret.json")
+		if err := os.WriteFile(target, validGate, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		workspace := t.TempDir()
+		link := filepath.Join(workspace, "gate.json")
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		if gate, _, err := newWorkspaceGateReader(workspace, "gate.json")(); err == nil || gate != nil {
+			t.Fatalf("escaping symlink accepted: gate=%+v err=%v", gate, err)
+		}
+	})
+
+	t.Run("FIFO at gate path is rejected without blocking", func(t *testing.T) {
+		t.Parallel()
+		workspace := t.TempDir()
+		fifo := filepath.Join(workspace, "gate.json")
+		if err := mkfifoForTest(fifo); err != nil {
+			t.Skipf("mkfifo unsupported: %v", err)
+		}
+		read := newWorkspaceGateReader(workspace, "gate.json")
+		// A blocking open on a writer-less FIFO would hang forever; run with a
+		// deadline so the test fails loudly instead of timing out silently.
+		type res struct {
+			gate *domain.GateResult
+			err  error
+		}
+		ch := make(chan res, 1)
+		go func() {
+			gate, _, err := read()
+			ch <- res{gate, err}
+		}()
+		select {
+		case r := <-ch:
+			if r.err == nil || r.gate != nil {
+				t.Fatalf("FIFO gate path accepted: gate=%+v err=%v", r.gate, r.err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("reader blocked on FIFO instead of rejecting it")
+		}
+	})
+
+	t.Run("oversized file is rejected", func(t *testing.T) {
+		t.Parallel()
+		workspace := t.TempDir()
+		full := filepath.Join(workspace, "gate.json")
+		big := make([]byte, maxGateResultBytes+1)
+		for i := range big {
+			big[i] = 'a'
+		}
+		if err := os.WriteFile(full, big, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if gate, _, err := newWorkspaceGateReader(workspace, "gate.json")(); err == nil || gate != nil {
+			t.Fatalf("oversized gate accepted: gate=%+v err=%v", gate, err)
+		}
+	})
+}
+
 func TestAgentDoneDetectorStopPreventsFire(t *testing.T) {
 	t.Parallel()
 	start := time.Unix(1000, 0)

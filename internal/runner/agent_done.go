@@ -2,6 +2,7 @@ package runner
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -53,6 +54,13 @@ type systemDoneTicker struct{ t *time.Ticker }
 func (s *systemDoneTicker) C() <-chan time.Time { return s.t.C }
 func (s *systemDoneTicker) Stop()               { s.t.Stop() }
 
+// maxGateResultBytes caps how many bytes the workspace gate reader will read
+// before giving up. A valid gate result is small — ParseGateResult itself bounds
+// each string field to 4000 bytes and findings to 50 — so 1 MiB is already far
+// beyond any legitimate payload. The cap is a hard ceiling on memory the reader
+// will spend on an adversarial or corrupt file at the gate path.
+const maxGateResultBytes = domain.MaxInlineRunnerArtifactBytes
+
 // newWorkspaceGateReader builds the real gate reader used in production: it
 // reads exactly filepath.Join(workspace, relPath) and nothing else. relPath
 // must be the task's Invocation.GateResultPath and must pass
@@ -62,19 +70,63 @@ func (s *systemDoneTicker) Stop()               { s.t.Stop() }
 // payload is returned as (nil, zero, err); the detector treats that as "no gate
 // yet" and retries. On success the returned time is the file's mtime, which the
 // detector checks against taskStart to reject stale results.
+//
+// The reader is hardened against a hostile or corrupt gate path, since the file
+// lives in the agent's own workspace and SafeWorkspaceRelPath only validates the
+// relative path string, not what sits at that location:
+//   - os.OpenRoot confines every lookup to the workspace, so a symlink component
+//     (or an absolute/.. target) can never escape it — unlike os.Stat/os.ReadFile
+//     on a joined path, which silently follow symlinks out of the workspace.
+//   - Lstat + Mode().IsRegular() reject a symlink, FIFO/named pipe, device, or
+//     directory at the gate path itself, so the reader never follows a symlink
+//     and never blocks forever opening a FIFO.
+//   - The size is checked before reading and the read is bounded by a LimitReader,
+//     so a huge or growing file cannot exhaust memory before ParseGateResult's own
+//     limits would reject it.
 func newWorkspaceGateReader(workspace, relPath string) func() (*domain.GateResult, time.Time, error) {
 	return func() (*domain.GateResult, time.Time, error) {
 		if !domain.SafeWorkspaceRelPath(relPath) {
 			return nil, time.Time{}, fmt.Errorf("unsafe gate result path %q", relPath)
 		}
-		full := filepath.Join(workspace, filepath.FromSlash(relPath))
-		info, err := os.Stat(full)
+		root, err := os.OpenRoot(workspace)
 		if err != nil {
 			return nil, time.Time{}, err
 		}
-		raw, err := os.ReadFile(full)
+		defer root.Close()
+		rel := filepath.FromSlash(relPath)
+		// Lstat (not Stat) so a symlink at the gate path is seen as a symlink and
+		// rejected by the IsRegular check below, rather than being followed.
+		info, err := root.Lstat(rel)
 		if err != nil {
 			return nil, time.Time{}, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, time.Time{}, fmt.Errorf("gate result path %q is not a regular file", relPath)
+		}
+		if info.Size() > maxGateResultBytes {
+			return nil, time.Time{}, fmt.Errorf("gate result %q exceeds %d bytes", relPath, int64(maxGateResultBytes))
+		}
+		file, err := root.Open(rel)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		defer file.Close()
+		// Re-stat the opened handle: it is the authority for both the regular-file
+		// check (guarding against a swap between Lstat and Open) and the mtime the
+		// detector compares against taskStart.
+		info, err = file.Stat()
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, time.Time{}, fmt.Errorf("gate result path %q is not a regular file", relPath)
+		}
+		raw, err := io.ReadAll(io.LimitReader(file, maxGateResultBytes+1))
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		if int64(len(raw)) > maxGateResultBytes {
+			return nil, time.Time{}, fmt.Errorf("gate result %q exceeds %d bytes", relPath, int64(maxGateResultBytes))
 		}
 		gate, err := domain.ParseGateResult(raw)
 		if err != nil {

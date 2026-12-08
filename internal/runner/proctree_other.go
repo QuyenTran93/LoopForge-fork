@@ -2,16 +2,19 @@
 
 package runner
 
-// descendantProc holds the PID and start time of a process found during a
-// /proc tree walk. On non-Linux platforms this type exists for compilation
-// but the functions are no-ops.
-type descendantProc struct {
-	pid       int
-	startTime uint64
-}
+// descendantTracker is a no-op on non-Linux platforms; /proc is not available,
+// so there is no process tree to walk. macOS and Windows descendant cleanup
+// are explicitly out of scope (see plan §1).
+type descendantTracker struct{}
 
-// snapshotDescendants is a no-op on non-Linux platforms; /proc is not available.
-func snapshotDescendants(_ int) []descendantProc { return nil }
+// newDescendantTracker returns an inert tracker on non-Linux platforms.
+func newDescendantTracker(_ int) *descendantTracker { return &descendantTracker{} }
 
-// killDescendants is a no-op on non-Linux platforms.
-func killDescendants(_ []descendantProc) {}
+// start is a no-op on non-Linux platforms.
+func (t *descendantTracker) start(_ <-chan struct{}) {}
+
+// snapshotNow is a no-op on non-Linux platforms.
+func (t *descendantTracker) snapshotNow() {}
+
+// killAll is a no-op on non-Linux platforms.
+func (t *descendantTracker) killAll() {}

@@ -368,6 +368,31 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 	batcher.addLine("system", fmt.Sprintf("spawned pid=%d workspace=%s", cmd.Process.Pid, dir))
 	batcher.addObservation(domain.TelemetryEvent{Category: "process", Name: "process.started", Phase: "start", Message: fmt.Sprintf("spawned pid=%d workspace=%s", cmd.Process.Pid, dir)})
 
+	// Track descendants that escape the process group via setsid() so we can
+	// SIGKILL them during teardown. The tracker polls /proc WHILE the CLI is
+	// alive and accumulates every descendant it sees. This defeats the
+	// exit-time reparent race: the instant the CLI exits, the kernel reparents
+	// any setsid'd child to init (PPID 1), so a single snapshot taken after the
+	// CLI has started exiting (e.g. at pipe EOF) would miss it. Sampling while
+	// the CLI lives captures the child first. Not needed for bwrap (PID
+	// namespace) or docker (supervisor) sandboxes; this function is only called
+	// for host-mode execution. On non-Linux platforms the tracker is a no-op.
+	tracker := newDescendantTracker(cmd.Process.Pid)
+	trackerStop := make(chan struct{})
+	tracker.start(trackerStop)
+
+	// processDone is closed by the single Wait owner once both output streams
+	// are drained and the CLI has been reaped.
+	processDone := make(chan struct{})
+
+	// terminate snapshots the descendant tree one last time while the CLI is
+	// still provably alive, then signals the process group. Every termination
+	// path routes through here so the snapshot never races the CLI's exit.
+	terminate := func() {
+		tracker.snapshotNow()
+		terminateProcessGroup(cmd, processDone)
+	}
+
 	// Drain stdout/stderr before Wait. Calling Wait while Scan is still
 	// reading StdoutPipe closes the pipe and drops the last lines of a
 	// short command (os/exec: "incorrect to call Wait before all reads
@@ -377,18 +402,10 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 	go streamPipe(stderr, "stderr", batcher, readDone)
 	// One goroutine owns Wait, including cancellation and early control failures.
 	// Closing processDone publishes processErr after both streams are drained.
-	//
-	// descendantSnapshot is captured BEFORE cmd.Wait so that setsid'd children
-	// are still findable via their PPID in /proc. After Wait reaps the root
-	// process its /proc entry disappears and orphans are reparented to init,
-	// making them invisible to a tree walk.
-	processDone := make(chan struct{})
 	var processErr error
-	var descendantSnapshot []descendantProc
 	go func() {
 		<-readDone
 		<-readDone
-		descendantSnapshot = snapshotDescendants(cmd.Process.Pid)
 		processErr = cmd.Wait()
 		close(processDone)
 	}()
@@ -396,15 +413,14 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 		select {
 		case <-processDone:
 		default:
-			terminateProcessGroup(cmd, processDone)
+			terminate()
 			<-processDone
 		}
-		// Kill descendants that escaped the process group via setsid().
-		// The snapshot was captured before Wait, so it is safe to read here
-		// (happens-before via the processDone channel close).
-		// Not needed for bwrap (PID namespace) or docker (supervisor) sandboxes;
-		// this function is only called for host-mode execution.
-		killDescendants(descendantSnapshot)
+		// Stop the poller, then kill the accumulated descendants. killAll
+		// re-reads each PID's start time before signalling (PID-reuse
+		// protection) and is best-effort: already-exited PIDs are skipped.
+		close(trackerStop)
+		tracker.killAll()
 	}()
 
 	renewTicker := time.NewTicker(leaseRenewInterval)
@@ -434,13 +450,13 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 			ctxDone = nil
 			if !canceled {
 				canceled = true
-				terminateProcessGroup(cmd, processDone)
+				terminate()
 			}
 		case <-drainDeadline:
 			drainDeadline = nil
 			if !canceled {
 				stoppedAfterDrain = true
-				terminateProcessGroup(cmd, processDone)
+				terminate()
 			}
 		case <-processDone:
 			err := batcher.protocolProcessError(processErr, stoppedAfterDrain)
@@ -488,7 +504,7 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 			if resp != nil && strings.EqualFold(resp.DesiredState, domain.RunnerTaskDesiredCancel) && !canceled {
 				canceled = true
 				batcher.addLine("system", "cancel requested by platform")
-				terminateProcessGroup(cmd, processDone)
+				terminate()
 			}
 		case <-controlTicker.C:
 			controlCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -500,13 +516,13 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 			if controlErr == nil && resp != nil && strings.EqualFold(resp.DesiredState, domain.RunnerTaskDesiredCancel) && !canceled {
 				canceled = true
 				batcher.addLine("system", "cancel requested by platform")
-				terminateProcessGroup(cmd, processDone)
+				terminate()
 			}
 		case desiredState := <-controlCh:
 			if strings.EqualFold(desiredState, domain.RunnerTaskDesiredCancel) && !canceled {
 				canceled = true
 				batcher.addLine("system", "cancel requested by platform")
-				terminateProcessGroup(cmd, processDone)
+				terminate()
 			}
 		}
 	}

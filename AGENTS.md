@@ -89,6 +89,10 @@ Preserve the platform architecture; keep deployment-specific adapters isolated. 
 4. 引入上游素材或代码时保留 MIT 许可与来源说明，许可文件位置见
    `design.md`「设计参考」。
 
+## Plans & quyết định
+
+Plan đã duyệt nằm ở docs/plans/ (mục lục: docs/plans/README.md). Đọc plan liên quan trước khi phân tích hoặc implement; plan bị thay thế có status superseded và trỏ tới bản mới.
+
 ## 历史整改记录
 
 - 2026-09：`platform_admin.go` 全部并入 `UsersRepo`；`generic_store.go`

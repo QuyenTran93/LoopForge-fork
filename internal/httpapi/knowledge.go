@@ -1,46 +1,99 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"agentflow/internal/apperr"
 	"agentflow/internal/domain"
 	"agentflow/internal/knowledge"
 
 	"github.com/gin-gonic/gin"
 )
 
-// knowledgeHandlers exposes the knowledge base module over HTTP: upstream connection
-// settings, trial search, node usage, the agent-facing read-only proxy
-// (knowledge_proxy.go), and the review queue. Business rules live in
-// knowledge.Service; handlers only do auth, decoding and rendering.
+// knowledgeHandlers exposes user-owned personal knowledge connectors over HTTP
+// plus the agent-facing stateless read-only proxy (knowledge_proxy.go).
 type knowledgeHandlers struct {
 	*deps
 	svc      *knowledge.Service
+	exec     *knowledge.Executor
+	legacy   *knowledge.LegacyService // TODO(knowledge-legacy-compat): remove after legacy KB sunset
 	activity *knowledgeActivityLog
 }
 
-func (h *knowledgeHandlers) canManage(r *http.Request) bool {
-	return !authRequired() || h.isPlatformAdmin(r)
-}
-
-func (h *knowledgeHandlers) actor(r *http.Request) string {
-	if user, ok := h.requestUser(r, true); ok && user != nil && user.LoginName != "" {
-		return user.LoginName
+func (h *knowledgeHandlers) service() *knowledge.Service {
+	if h != nil && h.svc != nil {
+		return h.svc
 	}
-	return "local"
-}
-
-func (h *knowledgeHandlers) requireKnowledgeProject(c *gin.Context, projectID string) bool {
-	projectID = strings.TrimSpace(projectID)
-	if projectID == "" {
-		return true
+	if h != nil && h.deps != nil {
+		return h.deps.knowledgeService()
 	}
-	return h.requireProjectReadable(c, projectID)
+	return nil
 }
 
-// render writes value on success or the mapped error otherwise.
+func (h *knowledgeHandlers) executor() *knowledge.Executor {
+	if h != nil && h.exec != nil {
+		return h.exec
+	}
+	if h != nil && h.deps != nil {
+		return h.deps.executor()
+	}
+	return nil
+}
+
+func (h *knowledgeHandlers) ownerUserID(c *gin.Context) (int64, bool) {
+	if h != nil && h.deps != nil {
+		if user, ok := h.requestUser(c.Request, true); ok && user != nil && user.ID > 0 {
+			return user.ID, true
+		}
+	}
+	if !authRequired() {
+		return 0, true
+	}
+	c.JSON(http.StatusUnauthorized, gin.H{"error": "Please log in first"})
+	return 0, false
+}
+
+type connectorRequestPayload struct {
+	ID          string                           `json:"id,omitempty"`
+	ConnectorID string                           `json:"connectorId,omitempty"`
+	Name        string                           `json:"name"`
+	Type        string                           `json:"type"`
+	Endpoint    string                           `json:"endpoint"`
+	Config      *domain.KnowledgeConnectorConfig `json:"config,omitempty"`
+	Secret      domain.KnowledgeConnectorSecret  `json:"secret,omitempty"`
+	Token       string                           `json:"token,omitempty"`
+	Headers     map[string]string                `json:"headers,omitempty"`
+	AuthType    string                           `json:"authType,omitempty"`
+	ClearSecret bool                             `json:"clearSecret,omitempty"`
+	Enabled     *bool                            `json:"enabled,omitempty"`
+}
+
+func (p connectorRequestPayload) toInput() knowledge.ConnectorInput {
+	secret := p.Secret
+	if strings.TrimSpace(secret.AuthType) == "" && strings.TrimSpace(p.AuthType) != "" {
+		secret.AuthType = strings.TrimSpace(p.AuthType)
+	}
+	if strings.TrimSpace(secret.Token) == "" && strings.TrimSpace(p.Token) != "" {
+		secret.Token = strings.TrimSpace(p.Token)
+	}
+	if len(secret.Headers) == 0 && len(p.Headers) > 0 {
+		secret.Headers = p.Headers
+	}
+	return knowledge.ConnectorInput{
+		ID:          strings.TrimSpace(p.ID),
+		Name:        p.Name,
+		Type:        p.Type,
+		Endpoint:    p.Endpoint,
+		Config:      p.Config,
+		Secret:      secret,
+		ClearSecret: p.ClearSecret,
+		Enabled:     p.Enabled,
+	}
+}
+
 func render[T any](c *gin.Context, value T, err error) {
 	if err != nil {
 		respond(c, err)
@@ -49,206 +102,304 @@ func render[T any](c *gin.Context, value T, err error) {
 	c.JSON(http.StatusOK, value)
 }
 
-type knowledgeSettingsView struct {
-	domain.KnowledgeSettings
-	Ready     bool   `json:"ready"`
-	CanManage bool   `json:"canManage"`
-	ProxyPath string `json:"proxyPath"`
-	UsageRule string `json:"usageRule"`
+// Route: GET /api/knowledge/connector-types
+func (h *knowledgeHandlers) connectorTypes(c *gin.Context) {
+	c.JSON(http.StatusOK, h.service().ConnectorTypes())
 }
 
-// Route: g.GET("/api/knowledge/settings", h.settings)
+// Route: GET /api/knowledge/connectors
+func (h *knowledgeHandlers) listConnectors(c *gin.Context) {
+	uid, ok := h.ownerUserID(c)
+	if !ok {
+		return
+	}
+	items := h.service().ListConnectors(uid)
+	if items == nil {
+		items = []domain.KnowledgeConnector{}
+	}
+	c.JSON(http.StatusOK, items)
+}
+
+// Route: POST /api/knowledge/connectors
+func (h *knowledgeHandlers) createConnector(c *gin.Context) {
+	uid, ok := h.ownerUserID(c)
+	if !ok {
+		return
+	}
+	var payload connectorRequestPayload
+	if !decode(c, &payload) {
+		return
+	}
+	in := payload.toInput()
+	in.ID = ""
+	created, err := h.service().CreateConnector(c.Request.Context(), uid, in)
+	if err != nil {
+		respond(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, created)
+}
+
+// Route: GET /api/knowledge/connectors/:id
+func (h *knowledgeHandlers) getConnector(c *gin.Context) {
+	uid, ok := h.ownerUserID(c)
+	if !ok {
+		return
+	}
+	item, found := h.service().GetConnector(uid, c.Param("id"))
+	if !found {
+		respond(c, apperr.New(apperr.NotFound, knowledge.ErrConnectorNotFound.Error()))
+		return
+	}
+	c.JSON(http.StatusOK, item)
+}
+
+// Route: PUT /api/knowledge/connectors/:id
+func (h *knowledgeHandlers) updateConnector(c *gin.Context) {
+	uid, ok := h.ownerUserID(c)
+	if !ok {
+		return
+	}
+	var payload connectorRequestPayload
+	if !decode(c, &payload) {
+		return
+	}
+	updated, err := h.service().UpdateConnector(c.Request.Context(), uid, c.Param("id"), payload.toInput())
+	render(c, updated, err)
+}
+
+// Route: DELETE /api/knowledge/connectors/:id
+func (h *knowledgeHandlers) deleteConnector(c *gin.Context) {
+	uid, ok := h.ownerUserID(c)
+	if !ok {
+		return
+	}
+	if err := h.service().DeleteConnector(uid, c.Param("id")); err != nil {
+		respond(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// Route: POST /api/knowledge/connectors/check
+func (h *knowledgeHandlers) checkConnector(c *gin.Context) {
+	uid, ok := h.ownerUserID(c)
+	if !ok {
+		return
+	}
+	var payload connectorRequestPayload
+	if !decodeOptional(c, &payload) {
+		return
+	}
+	connID := strings.TrimSpace(payload.ConnectorID)
+	if connID == "" {
+		connID = strings.TrimSpace(payload.ID)
+	}
+	input := payload.toInput()
+	c.JSON(http.StatusOK, h.service().CheckConnector(c.Request.Context(), uid, connID, &input))
+}
+
+// Route: POST /api/knowledge/connectors/:id/check
+func (h *knowledgeHandlers) checkConnectorByID(c *gin.Context) {
+	uid, ok := h.ownerUserID(c)
+	if !ok {
+		return
+	}
+	var payload connectorRequestPayload
+	if !decodeOptional(c, &payload) {
+		return
+	}
+	input := payload.toInput()
+	c.JSON(http.StatusOK, h.service().CheckConnector(c.Request.Context(), uid, c.Param("id"), &input))
+}
+
+// Route: GET /api/knowledge/connectors/:id/sources
+func (h *knowledgeHandlers) connectorSources(c *gin.Context) {
+	uid, ok := h.ownerUserID(c)
+	if !ok {
+		return
+	}
+	sources, err := h.service().ListConnectorSources(c.Request.Context(), uid, c.Param("id"))
+	if err != nil {
+		respond(c, err)
+		return
+	}
+	if sources == nil {
+		sources = []knowledge.Source{}
+	}
+	c.JSON(http.StatusOK, sources)
+}
+
+// referenceOptions lists the current user's enabled connectors, optionally
+// expanding sub-sources for ?connectorId=<id> or ?sources=true.
 //
-//	g.PUT("/api/knowledge/settings", h.settings)
-func (h *knowledgeHandlers) settings(c *gin.Context) {
-	current := h.svc.Settings()
-	if c.Request.Method == http.MethodPut {
-		if !h.canManage(c.Request) {
-			c.JSON(http.StatusForbidden, gin.H{"error": "Only platform administrators can modify knowledge base access configurations"})
+// Route: GET /api/knowledge/reference-options
+func (h *knowledgeHandlers) referenceOptions(c *gin.Context) {
+	uid, ok := h.ownerUserID(c)
+	if !ok {
+		return
+	}
+	svc := h.service()
+	typeMeta := map[string]domain.ConnectorTypeMeta{}
+	for _, m := range svc.ConnectorTypes() {
+		typeMeta[m.Type] = m
+	}
+
+	if targetID := strings.TrimSpace(c.Query("connectorId")); targetID != "" && c.Query("sources") == "true" {
+		conn, found := svc.GetConnector(uid, targetID)
+		if !found || !conn.Enabled {
+			respond(c, apperr.New(apperr.NotFound, knowledge.ErrConnectorNotFound.Error()))
 			return
 		}
-		var input knowledge.SettingsInput
-		if !decode(c, &input) {
-			return
-		}
-		saved, err := h.svc.UpdateSettings(input, h.actor(c.Request))
+		sources, err := svc.ListConnectorSources(c.Request.Context(), uid, targetID)
 		if err != nil {
 			respond(c, err)
 			return
 		}
-		current = saved
+		out := make([]gin.H, 0, len(sources))
+		for _, s := range sources {
+			out = append(out, gin.H{"id": s.ID, "name": s.Name, "description": s.Description, "docCount": s.DocCount})
+		}
+		c.JSON(http.StatusOK, out)
+		return
 	}
-	c.JSON(http.StatusOK, knowledgeSettingsView{
-		KnowledgeSettings: current.Public(), Ready: current.Ready(),
-		CanManage: h.canManage(c.Request), ProxyPath: knowledge.ProxyPath,
-		UsageRule: knowledge.UsageRule().Content,
-	})
-}
 
-// Routing: g.POST("/api/knowledge/check", h.check)
-func (h *knowledgeHandlers) check(c *gin.Context) {
-	if !h.canManage(c.Request) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "Only platform administrators can check knowledge base connections"})
-		return
-	}
-	var input struct {
-		URL   string `json:"url"`
-		Token string `json:"token"`
-	}
-	if !decodeOptional(c, &input) {
-		return
-	}
-	c.JSON(http.StatusOK, h.svc.Check(c.Request.Context(), input.URL, input.Token))
-}
-
-// Route: g.GET("/api/knowledge/sources", h.sources)
-func (h *knowledgeHandlers) sources(c *gin.Context) {
-	if !h.requireKnowledgeProject(c, c.Query("projectId")) {
-		return
-	}
-	list, err := h.svc.Sources(c.Request.Context(), c.Query("projectId"))
-	render(c, list, err)
-}
-
-// Route: g.POST("/api/knowledge/search", h.search)
-func (h *knowledgeHandlers) search(c *gin.Context) {
-	var input struct {
-		Query     string   `json:"query"`
-		ProjectID string   `json:"projectId"`
-		Sources   []string `json:"sources"`
-	}
-	if !decode(c, &input) {
-		return
-	}
-	if !h.requireKnowledgeProject(c, input.ProjectID) {
-		return
-	}
-	out, err := h.svc.Search(c.Request.Context(), input.ProjectID, input.Query, input.Sources)
-	render(c, out, err)
-}
-
-// Route: g.GET("/api/knowledge/document", h.document)
-func (h *knowledgeHandlers) document(c *gin.Context) {
-	if !h.requireKnowledgeProject(c, c.Query("projectId")) {
-		return
-	}
-	start, _ := strconv.Atoi(c.Query("start"))
-	end, _ := strconv.Atoi(c.Query("end"))
-	doc, err := h.svc.Document(c.Request.Context(), c.Query("projectId"), c.Query("source"), c.Query("path"), start, end)
-	render(c, doc, err)
-}
-
-// Route: g.GET("/api/knowledge/usage", h.usage)
-func (h *knowledgeHandlers) usage(c *gin.Context) {
-	projectID := c.Query("projectId")
-	if !h.requireKnowledgeProject(c, projectID) {
-		return
-	}
-	agents, total := h.svc.Usage(projectID)
-	activity := make([]knowledgeActivity, 0)
-	set, limited := h.readableProjectIDSet(c)
-	for _, item := range h.activity.recent() {
-		if projectID != "" && item.ProjectID != projectID {
+	wantSources := c.Query("sources") == "true"
+	connectors := svc.ListConnectors(uid)
+	options := make([]gin.H, 0, len(connectors))
+	for _, conn := range connectors {
+		if !conn.Enabled {
 			continue
 		}
-		if limited && item.ProjectID != "" && !set[item.ProjectID] {
-			continue
+		meta := typeMeta[conn.Type]
+		item := gin.H{
+			"id":               conn.ID,
+			"name":             conn.Name,
+			"type":             conn.Type,
+			"typeName":         meta.Name,
+			"endpoint":         conn.Endpoint,
+			"scoped":           meta.SupportsSubSources,
+			"secretConfigured": conn.SecretConfigured,
 		}
-		activity = append(activity, item)
-	}
-	c.JSON(http.StatusOK, gin.H{"agents": agents, "totalAgents": total, "activity": activity})
-}
-
-// Route: g.GET("/api/knowledge/candidates", h.candidates)
-func (h *knowledgeHandlers) candidates(c *gin.Context) {
-	if !h.requireKnowledgeProject(c, c.Query("projectId")) {
-		return
-	}
-	c.JSON(http.StatusOK, h.svc.Candidates(c.Query("projectId")))
-}
-
-// Route: g.GET("/api/knowledge/submissions", h.submissions)
-//
-//	g.POST("/api/knowledge/submissions", h.submissions)
-func (h *knowledgeHandlers) submissions(c *gin.Context) {
-	if c.Request.Method == http.MethodGet {
-		projectID := c.Query("projectId")
-		if !h.requireKnowledgeProject(c, projectID) {
-			return
-		}
-		items := h.svc.Submissions(projectID, c.Query("status"))
-		if projectID == "" {
-			set, limited := h.readableProjectIDSet(c)
-			if limited {
-				filtered := items[:0]
-				for _, item := range items {
-					if item.ProjectID == "" || set[item.ProjectID] {
-						filtered = append(filtered, item)
-					}
+		if wantSources && meta.SupportsSubSources {
+			if sources, err := svc.ListConnectorSources(c.Request.Context(), uid, conn.ID); err == nil {
+				srcList := make([]gin.H, 0, len(sources))
+				for _, s := range sources {
+					srcList = append(srcList, gin.H{"id": s.ID, "name": s.Name, "description": s.Description, "docCount": s.DocCount})
 				}
-				items = filtered
+				item["sources"] = srcList
 			}
 		}
-		c.JSON(http.StatusOK, items)
+		options = append(options, item)
+	}
+	c.JSON(http.StatusOK, options)
+}
+
+// Route: POST /api/knowledge/reference-check
+func (h *knowledgeHandlers) checkReferences(c *gin.Context) {
+	uid, ok := h.ownerUserID(c)
+	if !ok {
 		return
 	}
-	var input knowledge.SubmissionInput
-	if !decode(c, &input) {
+	var body struct {
+		Refs []domain.KnowledgeRef `json:"knowledgeRefs"`
+	}
+	if !decode(c, &body) {
 		return
 	}
-	item, err := h.svc.Submit(input, h.actor(c.Request))
-	render(c, item, err)
-}
-
-// Route: g.GET("/api/knowledge/submissions/:id", h.submission)
-//
-//	g.PUT("/api/knowledge/submissions/:id", h.submission)
-//	g.DELETE("/api/knowledge/submissions/:id", h.submission)
-func (h *knowledgeHandlers) submission(c *gin.Context) {
-	id := c.Param("id")
-	switch c.Request.Method {
-	case http.MethodGet:
-		item, err := h.svc.Submission(id)
-		if err == nil && !h.requireKnowledgeProject(c, item.ProjectID) {
-			return
-		}
-		render(c, item, err)
-	case http.MethodDelete:
-		respond(c, h.svc.Delete(id))
-	case http.MethodPut:
-		if _, err := h.svc.Submission(id); err != nil {
-			respond(c, err)
-			return
-		}
-		var input knowledge.SubmissionEdit
-		if !decode(c, &input) {
-			return
-		}
-		item, err := h.svc.Edit(id, input)
-		render(c, item, err)
-	default:
-		c.JSON(http.StatusMethodNotAllowed, gin.H{"error": "method not allowed"})
+	if err := domain.ValidateKnowledgeRefs(body.Refs); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
 	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), knowledge.CallTimeout)
+	defer cancel()
+	exec := h.executor()
+	svc := h.service()
+	for _, ref := range body.Refs {
+		if ctx.Err() != nil {
+			c.JSON(http.StatusGatewayTimeout, gin.H{"error": "Knowledge service probe timed out"})
+			return
+		}
+		_, _, err := exec.ReferenceTools(ctx, uid, ref)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": ref.ConnectorID + ": " + err.Error()})
+			return
+		}
+		if ref.Mode == "allowlist" && len(ref.Sources) > 0 {
+			sources, err := svc.ListConnectorSources(ctx, uid, ref.ConnectorID)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": ref.ConnectorID + ": unable to verify the sub-knowledge-base scope"})
+				return
+			}
+			if len(sources) > 0 {
+				allowed := map[string]bool{}
+				for _, s := range sources {
+					allowed[s.ID] = true
+				}
+				for _, id := range ref.Sources {
+					if !allowed[id] {
+						c.JSON(http.StatusBadRequest, gin.H{"error": "Knowledge base source is invalid or not authorized: " + id})
+						return
+					}
+				}
+			}
+		}
+	}
+	c.Status(http.StatusNoContent)
 }
 
-// Route: g.POST("/api/knowledge/submissions/:id/publish", h.publish)
-func (h *knowledgeHandlers) publish(c *gin.Context) {
-	item, err := h.svc.Publish(c.Request.Context(), c.Param("id"), h.actor(c.Request))
-	render(c, item, err)
+// Route: GET /api/knowledge/usage
+func (h *knowledgeHandlers) getUsage(c *gin.Context) {
+	uid, ok := h.ownerUserID(c)
+	if !ok {
+		return
+	}
+	connectorID := strings.TrimSpace(c.Query("connectorId"))
+	limit := 50
+	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	c.JSON(http.StatusOK, h.service().UsageSummary(uid, connectorID, limit))
 }
 
-// Route: g.POST("/api/knowledge/submissions/:id/reject", h.reject)
-func (h *knowledgeHandlers) reject(c *gin.Context) {
-	if _, err := h.svc.Submission(c.Param("id")); err != nil {
+// Route: GET /api/knowledge/usage/events
+func (h *knowledgeHandlers) listUsageEvents(c *gin.Context) {
+	uid, ok := h.ownerUserID(c)
+	if !ok {
+		return
+	}
+	filter := domain.KnowledgeUsageEventFilter{
+		ConnectorID: strings.TrimSpace(c.Query("connectorId")),
+		DocumentID:  strings.TrimSpace(c.Query("documentId")),
+		CallerKind:  strings.TrimSpace(c.Query("callerKind")),
+		Query:       strings.TrimSpace(c.Query("query")),
+		Limit:       50,
+	}
+	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			filter.Limit = parsed
+		}
+	}
+	if raw := strings.TrimSpace(c.Query("offset")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 0 {
+			filter.Offset = parsed
+		}
+	}
+	c.JSON(http.StatusOK, h.service().UsageEvents(uid, filter))
+}
+
+// Route: DELETE /api/knowledge/usage
+func (h *knowledgeHandlers) resetUsage(c *gin.Context) {
+	uid, ok := h.ownerUserID(c)
+	if !ok {
+		return
+	}
+	connectorID := strings.TrimSpace(c.Query("connectorId"))
+	if err := h.service().ResetUsage(uid, connectorID); err != nil {
 		respond(c, err)
 		return
 	}
-	var input struct {
-		ReviewNote string `json:"reviewNote"`
-	}
-	if !decodeOptional(c, &input) {
-		return
-	}
-	item, err := h.svc.Reject(c.Param("id"), input.ReviewNote, h.actor(c.Request))
-	render(c, item, err)
+	c.JSON(http.StatusOK, gin.H{"ok": true})
 }

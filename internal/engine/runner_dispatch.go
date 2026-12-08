@@ -13,6 +13,7 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/gitwork"
+	"agentflow/internal/preview"
 	"agentflow/internal/runtime"
 )
 
@@ -151,11 +152,11 @@ func runnerRepositoryCapabilityError(runner domain.Runner, repositories []domain
 }
 
 func (e *Engine) requireRunnerSandboxVersion(runnerID string, profile domain.SandboxProfile) error {
-	if runnerID == "" || !profile.Privileged && !profile.HasResourceLimits() {
+	if runnerID == "" || !profile.Privileged && !profile.HasCPUMemoryLimits() {
 		return nil
 	}
 	runner, _ := e.repo.Runner(runnerID)
-	if profile.HasResourceLimits() && !runner.SupportsDockerSandboxLimits() {
+	if profile.HasCPUMemoryLimits() && !runner.SupportsDockerSandboxLimits() {
 		return errors.New(domain.RunnerDockerSandboxLimitsUpgradeMessage)
 	}
 	return runner.ValidatePrivilegedSandboxVersion(profile)
@@ -279,7 +280,7 @@ func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run do
 		HumanContext:                  run.HumanContext,
 		CredentialSource:              authMode,
 		GateResultPath:                options.GateResultPath,
-		DisableBrowser:                run.ExecutionContext.IsEvolutionReplay(),
+		DisableBrowser:                options.DisableBrowser || run.ExecutionContext.IsEvolutionReplay(),
 		RepositoryPreparationFallback: firstRepositoryAgent(run.WorkflowSnapshot, node),
 	}
 	if strings.TrimSpace(options.GateResultPath) != "" {
@@ -296,6 +297,7 @@ func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run do
 			}
 			invocation.CodexAPIKey = sb.credentialSnapshot().Codex.APIKey
 			invocation.CodexBaseURL = sb.credentialSnapshot().Codex.BaseURL
+			invocation.CodexContextWindow = options.CodexContextWindow
 		case "claude-code":
 			if strings.TrimSpace(sb.credentialSnapshot().ClaudeCode.APIKey) == "" {
 				if projectShare {
@@ -330,6 +332,9 @@ func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run do
 		}
 	}
 	bindRunnerRepositories(invocation, run, sb.credentialSnapshot().GitUserName, sb.credentialSnapshot().GitUserEmail)
+	if nr := run.Nodes[node.ID]; domain.IsPreviewBuildNode(node.ID) && nr != nil {
+		invocation.RepositoryPreview = run.RepositoryPreviewBuild(nr.Attempt)
+	}
 	reported := sb.reportedOutputs(node.ID)
 	e.setRunnerArtifactInputs(run, node.ID, invocation, reported)
 	if reported != nil {
@@ -339,7 +344,8 @@ func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run do
 		if path := strings.TrimSpace(options.GateResultPath); path != "" {
 			invocation.OutputFiles = append(invocation.OutputFiles, path)
 		}
-		invocation.RecoverOutputs = normalizeExecutionScope(node.ExecutionScope) != domain.ExecutionScopeRepositories
+		reported.requireFreshOutputs(invocation)
+		invocation.RecoverOutputs = invocation.RepositoryPreview == nil && normalizeExecutionScope(node.ExecutionScope) != domain.ExecutionScopeRepositories
 	}
 	invocation.MCPCallServers = e.resolveRunScriptMCPAssets(run).MCPServers
 	task := domain.RunnerTask{
@@ -384,6 +390,14 @@ func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run do
 	}
 	switch final.Status {
 	case domain.RunnerTaskSuccess:
+		if invocation.RepositoryPreview != nil {
+			switch {
+			case final.Outputs != nil && final.Outputs.RepositoryPreview == domain.PreviewSkipped:
+				return final.Result, preview.ErrNoFrontendRepositories
+			case final.Outputs == nil || final.Outputs.RepositoryPreview != domain.PreviewReady:
+				return final.Result, errors.New("the execution machine did not return a multi-repository preview result; update the Runner and retry")
+			}
+		}
 		if reported == nil {
 			if err := restoreRunnerArtifacts(sb.Workspace(), task.Invocation.Artifacts, final.Artifacts); err != nil {
 				return final.Result, fmt.Errorf("restore runner artifacts: %w", err)
@@ -399,8 +413,8 @@ func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run do
 		return final.Result, nil
 	case domain.RunnerTaskFailed:
 		msg := strings.TrimSpace(final.Error)
-		if strings.HasPrefix(msg, domain.RunnerResultReportError+"：") {
-			return final.Result, fmt.Errorf("%w：%s", errArtifactTransfer, msg)
+		if strings.HasPrefix(msg, domain.RunnerResultReportError+":") || strings.HasPrefix(msg, domain.RunnerResultReportError+"：") {
+			return final.Result, fmt.Errorf("%w: %s", errArtifactTransfer, msg)
 		}
 		if msg == "" {
 			msg = "runner task failed"
@@ -408,12 +422,23 @@ func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run do
 		if final.ExitCode != nil {
 			msg = fmt.Sprintf("%s (exit %d)", msg, *final.ExitCode)
 		}
-		return "", explainGitAuthFailure(errors.New(msg), strings.TrimSpace(sb.credentialSnapshot().GitHTTPCredentials["github.com"].Token) != "")
+		return "", explainGitAuthFailure(runnerNodeError(final.Outputs, msg), strings.TrimSpace(sb.credentialSnapshot().GitHTTPCredentials["github.com"].Token) != "")
 	case domain.RunnerTaskCanceled:
 		return "", errors.New("runner task canceled")
 	default:
 		return "", fmt.Errorf("runner task ended in unexpected state %q", final.Status)
 	}
+}
+
+func runnerNodeError(outputs *domain.RunnerTaskOutputs, message string) error {
+	err := errors.New(message)
+	if outputs != nil && outputs.RecoveryState != "" {
+		return domain.WithRunRecovery(err, outputs.RecoveryState)
+	}
+	// Old runners only reported an error string. Classify it before the
+	// workflow persists the node outcome.
+	legacy := domain.NodeRun{Status: "waiting_approval", Error: message}
+	return domain.WithRunRecovery(err, legacy.EffectiveRecoveryState())
 }
 
 // resolveRunnerResumeSessionID picks the CLI session a runner-side invocation
@@ -518,6 +543,7 @@ func (e *Engine) dispatchRunnerScript(ctx context.Context, runnerID string, run 
 				invocation.OutputFiles = append(invocation.OutputFiles, rel)
 			}
 		}
+		reported.requireFreshOutputs(invocation)
 		invocation.RecoverOutputs = strings.TrimSpace(artifactDirectory) == ""
 	}
 	task := domain.RunnerTask{
@@ -572,8 +598,8 @@ func (e *Engine) dispatchRunnerScript(ctx context.Context, runnerID string, run 
 		return final.Result, errors.New("runner script canceled")
 	default:
 		message := strings.TrimSpace(final.Error)
-		if strings.HasPrefix(message, domain.RunnerResultReportError+"：") {
-			return final.Result, fmt.Errorf("%w：%s", errArtifactTransfer, message)
+		if strings.HasPrefix(message, domain.RunnerResultReportError+":") || strings.HasPrefix(message, domain.RunnerResultReportError+"：") {
+			return final.Result, fmt.Errorf("%w: %s", errArtifactTransfer, message)
 		}
 		if message == "" {
 			message = strings.TrimSpace(final.Result)
@@ -581,7 +607,7 @@ func (e *Engine) dispatchRunnerScript(ctx context.Context, runnerID string, run 
 		if message == "" {
 			message = "script failed on runner"
 		}
-		return final.Result, errors.New(message)
+		return final.Result, runnerNodeError(final.Outputs, message)
 	}
 }
 
@@ -589,6 +615,7 @@ func (e *Engine) setRunnerArtifactInputs(run domain.Run, nodeID string, inv *dom
 	if reported != nil {
 		inv.ArtifactTransfer = reported.transfer
 		inv.Inputs = reported.inputs
+		inv.StaleInputs = reported.staleInputs
 	}
 	if inv.ArtifactTransfer {
 		inv.Inputs = append(e.runnerArchivedInputs(run, nodeID), inv.Inputs...)
@@ -718,6 +745,9 @@ func (e *Engine) queueRunnerPreviewArchive(run domain.Run, spec domain.RunnerPre
 	if _, ok := e.repo.Runner(runnerID); !ok {
 		return fmt.Errorf("preview archive runner %s is unavailable", runnerID)
 	}
+	if sharesWorkspace(run) && run.ExecutionContext.RunnerWorkspaceLayout == domain.RunnerWorkspaceLayoutShared {
+		spec.WorkspaceRunID = safeRunnerPath(workspaceRunID(run))
+	}
 	task := domain.RunnerTask{
 		ID:             taskID,
 		RunnerID:       runnerID,
@@ -788,7 +818,7 @@ func (e *Engine) dispatchRunnerCommand(ctx context.Context, runnerID, runID, nod
 		if msg == "" {
 			msg = "command failed on runner"
 		}
-		return final.Result, errors.New(msg)
+		return final.Result, runnerNodeError(final.Outputs, msg)
 	}
 }
 
@@ -800,7 +830,11 @@ func (e *Engine) gateCommandInvocation(run domain.Run, nodeID string) *domain.Ru
 	assets := e.resolveRunScriptMCPAssets(run)
 	invocation := &domain.RunnerInvocation{
 		RunID: run.ID, NodeID: nodeID, Assets: assets, MCPCallServers: assets.MCPServers}
-	identity := resolveGitIdentity(e.repo, run.ExecutionContext.ResponsibleUserID)
+	var creds map[string]domain.GitHTTPExecutionCredential
+	if e.repo != nil && run.ExecutionContext.ResponsibleUserID > 0 {
+		creds = e.repo.GitHTTPCredentialSecrets(context.Background(), run.ExecutionContext.ResponsibleUserID)
+	}
+	identity := e.resolveGitIdentityForRun(run, creds)
 	bindRunnerRepositories(invocation, run, identity.name, identity.email)
 	return invocation
 }

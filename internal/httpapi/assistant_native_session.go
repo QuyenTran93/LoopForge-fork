@@ -17,7 +17,7 @@ import (
 
 var (
 	errAssistantNativeBusy     = errors.New("The shared session is generating in another process; try again later")
-	errAssistantSessionMissing = errors.New("CodeBuddy session transcript is missing")
+	errAssistantSessionMissing = errors.New("No resumable native session transcript found")
 )
 
 // This is a local continuation cache, not the authoritative chat transcript.

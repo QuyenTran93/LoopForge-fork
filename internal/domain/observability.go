@@ -31,11 +31,23 @@ type TelemetryContext struct {
 	// TAPDID is the external requirement key; local IssueID may differ across imports.
 	TAPDID            string `json:"tapdId,omitempty"`
 	ResponsibleUserID int64  `json:"responsibleUserId,omitempty"`
+	// ClarificationInput records which conclusion was included when dispatch froze the run input.
+	ClarificationInput *ClarificationInput `json:"clarificationInput,omitempty"`
+	// KnowledgeRefs optionally pins the running user's connector bindings for
+	// this SOP Run (nil = follow node KnowledgeRefs / role toggle).
+	KnowledgeRefs *[]KnowledgeRef `json:"knowledgeRefs,omitempty"`
 	// ExecutionMode and ExecutionRunnerID freeze the execution target when a
 	// run starts. Retries reconnect to this target instead of following a
 	// user's later default-runner changes.
 	ExecutionMode     string `json:"executionMode,omitempty"` // cloud, runner
 	ExecutionRunnerID string `json:"executionRunnerId,omitempty"`
+	// ExecutionTargetReason records why the run did not use the machine the user
+	// would expect (auto-routed to a logged-in runner, or a saved preference was
+	// ignored). Shown in run views next to the execution target.
+	ExecutionTargetReason string `json:"executionTargetReason,omitempty"`
+	// ExecutionIgnoredPreference lists saved machine preferences that admission
+	// skipped; start writes one run event for each.
+	ExecutionIgnoredPreference []string `json:"executionIgnoredPreference,omitempty"`
 	// ExecutionPool records cloud-pool or automatic project assignment.
 	// A project-auto run without an ExecutionMode still awaits assignment.
 	ExecutionPool string `json:"executionPool,omitempty"`
@@ -84,6 +96,14 @@ type TelemetryContext struct {
 	EvolutionCanaryIDs []string `json:"evolutionCanaryIds,omitempty"`
 }
 
+type ClarificationInput struct {
+	Status   string `json:"status"` // included, not_ready, missing
+	Revision string `json:"revision,omitempty"`
+	// Source is "conversation" when the dispatch carried a clarification
+	// agreed in an AI workspace conversation.
+	Source string `json:"source,omitempty"`
+}
+
 type MetricPoint struct {
 	Name       string            `json:"name"`
 	Value      float64           `json:"value"`
@@ -94,6 +114,7 @@ type MetricPoint struct {
 
 type ToolObservation struct {
 	Name       string `json:"name"`
+	Command    string `json:"command,omitempty"` // Shell command detail, when available.
 	Operation  string `json:"operation,omitempty"`
 	CallID     string `json:"callId,omitempty"`
 	Success    *bool  `json:"success,omitempty"`

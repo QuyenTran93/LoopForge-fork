@@ -13,18 +13,18 @@
 # Optional flags:
 #   --name <name>          Machine display name (default: hostname)
 #   --concurrency <N>      Max concurrent tasks (default: 1)
+#   --workspace <dir>      Workspace root (absolute path, default ~/.agentflow-runner/workspace)
 #   --bin-dir <dir>        Binary install directory (default: ~/.local/bin)
 #   --from <file>          Use a locally built agentflow-runner binary
 #   --download-url <URL>   Download the binary from a URL (supports {os} {arch} placeholders)
 #   --source <dir>         Build from a local AgentFlow source tree when the platform does not ship a binary (requires Go)
-#   --strict-https         Do not fall back to HTTP when HTTPS is unreachable
 #   --service              Install a persistent service. macOS uses launchd; Linux uses a systemd user
 #                          service when available, starting a systemd user instance if needed. Without
 #                          systemd, run in the background instead.
 #   --no-start             Install config only; do not start immediately
 #   --no-auto-update       Disable automatic updates from the platform (custom binaries disable this by default)
 #   --upgrade              In-place upgrade of an already-bound runner; keep config, binding, and workspaces
-#   --uninstall            Uninstall: unregister with the platform, stop the service, delete files and config
+#   --uninstall            Uninstall: unregister with the platform, stop the service, delete the Runner install directory
 #
 # By default the matching OS/arch binary is downloaded from the platform
 # (served by /runners/agentflow-runner). The script installs agentflow-runner plus
@@ -37,6 +37,7 @@ SERVER=""
 TOKEN=""
 NAME=""
 CONCURRENCY="1"
+WORKSPACE_ROOT=""
 BIN_DIR="${HOME}/.local/bin"
 LOCAL_BINARY=""
 DOWNLOAD_URL=""
@@ -46,7 +47,6 @@ INSTALL_SERVICE=0
 NO_START=0
 UNINSTALL=0
 UPGRADE=0
-STRICT_HTTPS=0
 AUTO_UPDATE=1
 
 while [[ $# -gt 0 ]]; do
@@ -55,11 +55,17 @@ while [[ $# -gt 0 ]]; do
     --token) TOKEN="${2:-}"; shift 2 ;;
     --name) NAME="${2:-}"; shift 2 ;;
     --concurrency) CONCURRENCY="${2:-1}"; shift 2 ;;
+    --workspace)
+      if [[ "${2:-}" != /* || "${2:-}" == *[[:cntrl:]]* ]]; then
+        echo "[bind-cli] error: --workspace requires an absolute path on the execution machine" >&2
+        exit 1
+      fi
+      WORKSPACE_ROOT="$2"; shift 2 ;;
     --bin-dir) BIN_DIR="${2:-}"; shift 2 ;;
     --from) LOCAL_BINARY="${2:-}"; shift 2 ;;
     --download-url) DOWNLOAD_URL="${2:-}"; shift 2 ;;
     --source) SOURCE_DIR="${2:-}"; shift 2 ;;
-    --strict-https) STRICT_HTTPS=1; shift ;;
+    --strict-https) shift ;; # Kept for compatibility with old commands; HTTPS is always used when the scheme is omitted.
     --service) INSTALL_SERVICE=1; shift ;;
     --no-start) NO_START=1; shift ;;
     --no-auto-update) AUTO_UPDATE=0; shift ;;
@@ -180,6 +186,16 @@ linux_has_systemd() {
 }
 
 shell_quote() { printf '%q' "$1"; }
+xml_escape() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+
+systemd_exec_arg() {
+  local arg="$1"
+  arg="${arg//\\/\\\\}"
+  arg="${arg//\"/\\\"}"
+  arg="${arg//%/%%}"
+  arg="${arg//\$/\$\$}"
+  printf '"%s"' "$arg"
+}
 
 # Decide whether pid is actually running run-service.sh: argv[0] is this script, or
 # argv[0] is bash/sh and argv[1] is this script. The PID file may hold a stale value
@@ -402,6 +418,10 @@ UNIT="${HOME}/.config/systemd/user/agentflow-runner.service"
 BACKGROUND_SCRIPT="${RUNNER_HOME}/run-service.sh"
 BACKGROUND_PID="${RUNNER_HOME}/service.pid"
 
+if [[ -n "$WORKSPACE_ROOT" && ( "$UPGRADE" == "1" || "$UNINSTALL" == "1" ) ]]; then
+  fail "--workspace is only for binding an execution machine"
+fi
+
 # ---------- uninstall ----------
 if [[ "$UNINSTALL" == "1" ]]; then
   info "Stopping and removing agentflow-runner..."
@@ -486,7 +506,7 @@ if [[ "$UNINSTALL" == "1" ]]; then
     "${BIN_DIR}"/agentflow-gate-mcp-linux-arm64
   rm -rf "$RUNNER_HOME"
   info "Deleted binary ${BINARY}"
-  info "Deleted config directory and all workspaces ${RUNNER_HOME}"
+  info "Deleted config directory ${RUNNER_HOME}"
   info "Uninstall complete."
   exit 0
 fi
@@ -501,51 +521,23 @@ else
 fi
 [[ -n "$SERVER" ]] || fail "Provide --server <platform URL or hostname>"
 
-# Prefer HTTPS by default. Fall back only for connect/DNS/timeout/TLS failures.
-# If HTTPS is reachable but returns an HTTP error, do not fall back—avoid treating
-# a server failure as network isolation.
-probe_server() {
-  curl -fsS --connect-timeout 3 --max-time 8 "$1/runners/health" >/dev/null 2>&1
-}
+# Keep an explicitly specified protocol. With only a hostname, default to HTTPS.
+case "$SERVER" in
+  http://*|https://*) ;;
+  *://*) fail "--server only supports http://, https://, or a hostname without a scheme" ;;
+  *) SERVER="https://${SERVER}" ;;
+esac
+server_address="${SERVER#*://}"
+[[ -n "${server_address%%/*}" ]] || fail "--server hostname cannot be empty"
+SERVER="${SERVER%/}"
+if [[ "$SERVER" == http://* ]]; then
+  warn "using plaintext HTTP; binding codes and task traffic are only for trusted internal networks"
+fi
 
-resolve_server() {
-  local requested="${SERVER%/}" host https_url http_url status
-  case "$requested" in
-    http://*)
-      SERVER="$requested"
-      echo "[bind-cli] warning: using plaintext HTTP; binding codes and task traffic are only for trusted internal networks" >&2
-      return
-      ;;
-    https://*) host="${requested#https://}" ;;
-    *://*) fail "--server only supports http://, https://, or a hostname without a scheme" ;;
-    *) host="$requested" ;;
-  esac
-  [[ -n "$host" ]] || fail "--server hostname cannot be empty"
-  https_url="https://${host}"
-  http_url="http://${host}"
-  info "Probing platform connectivity; preferring ${https_url}"
-  if probe_server "$https_url"; then
-    SERVER="$https_url"
-    return
-  else
-    status=$?
-  fi
-  if [[ "$STRICT_HTTPS" == "1" ]]; then
-    fail "HTTPS connection failed (curl exit ${status}) and --strict-https is enabled"
-  fi
-  case "$status" in
-    5|6|7|28|35|60) ;;
-    *) fail "HTTPS responded but the health check failed (curl exit ${status}); stopping instead of falling back unsafely" ;;
-  esac
-  info "HTTPS is unreachable; trying fallback to ${http_url}"
-  if ! probe_server "$http_url"; then
-    fail "Neither HTTPS nor HTTP can reach the platform; check DNS, firewall, and service ports"
-  fi
-  SERVER="$http_url"
-  echo "[bind-cli] warning: automatically fell back to plaintext HTTP; use only on trusted isolated networks" >&2
-}
-
-resolve_server
+if [[ -n "$WORKSPACE_ROOT" ]]; then
+  (umask 077; mkdir -p -- "$WORKSPACE_ROOT") || fail "cannot create workspace root ${WORKSPACE_ROOT}"
+  [[ -w "$WORKSPACE_ROOT" && -x "$WORKSPACE_ROOT" ]] || fail "workspace root is not writable ${WORKSPACE_ROOT}"
+fi
 
 # ---------- 0. Preflight local CLIs ----------
 # Mirror runner extraSearchPaths: a systemd/launchd or non-login shell may omit
@@ -600,7 +592,7 @@ find_cursor_cli() {
 report_cli_found() {
   local label="$1" path="$2" version
   version="$("$path" --version 2>/dev/null | head -1 || echo version unknown)"
-  info "  Found ${label}: ${path}（${version}）"
+  info "  Found ${label}: ${path} (${version})"
 }
 
 info "Detecting local Agent CLIs..."
@@ -1010,7 +1002,7 @@ if [[ "$UPGRADE" == "1" ]]; then
 fi
 
 # ---------- 2. Write config ----------
-mkdir -p "$RUNNER_HOME" "$RUNNER_HOME/workspace"
+mkdir -p "$RUNNER_HOME" "${WORKSPACE_ROOT:-$RUNNER_HOME/workspace}"
 chmod 700 "$RUNNER_HOME"
 cat > "$ENV_FILE" <<EOF
 AGENTFLOW_SERVER_URL=${SERVER}
@@ -1020,12 +1012,18 @@ AGENTFLOW_RUNNER_CONCURRENCY=${CONCURRENCY}
 AGENTFLOW_GATE_MCP_BINARY=${GATE_BINARY_PATTERN}
 AGENTFLOW_RUNNER_BINARY=${AGENTFLOW_RUNNER_BINARY:-}
 EOF
+if [[ -n "$WORKSPACE_ROOT" ]]; then
+  printf 'AGENTFLOW_RUNNER_WORKSPACE=%s\n' "$WORKSPACE_ROOT" >> "$ENV_FILE"
+fi
 chmod 600 "$ENV_FILE"
 info "Config written to ${ENV_FILE} (mode 600)"
 export AGENTFLOW_GATE_MCP_BINARY="$GATE_BINARY_PATTERN"
 
 # ---------- 3. Register / start ----------
 RUN_ARGS=(-server "$SERVER" -token "$TOKEN" -name "${NAME:-$(hostname)}" -concurrency "$CONCURRENCY" -state "$STATE_FILE")
+if [[ -n "$WORKSPACE_ROOT" ]]; then
+  RUN_ARGS+=(--workspace "$WORKSPACE_ROOT")
+fi
 if [[ "$AUTO_UPDATE" == "0" ]]; then
   RUN_ARGS+=(-auto-update=false)
 fi
@@ -1066,24 +1064,20 @@ elif [[ "$INSTALL_SERVICE" == "1" ]]; then
 <plist version="1.0"><dict>
   <key>Label</key><string>com.agentflow.runner</string>
   <key>ProgramArguments</key><array>
-    <string>${BINARY}</string>
+    <string>$(xml_escape "$BINARY")</string>
 EOF
-    for arg in "${RUN_ARGS[@]}"; do printf '    <string>%s</string>\n' "$arg" >> "$PLIST"; done
-    # plist values need XML escaping (&, etc.)
-    ESCAPED_PATH=$(printf '%s' "$USER_PATH" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
-    ESCAPED_GATE_PATTERN=$(printf '%s' "$GATE_BINARY_PATTERN" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
-    ESCAPED_RUNNER_PATTERN=$(printf '%s' "$AGENTFLOW_RUNNER_BINARY" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+    for arg in "${RUN_ARGS[@]}"; do printf '    <string>%s</string>\n' "$(xml_escape "$arg")" >> "$PLIST"; done
     cat >> "$PLIST" <<EOF
   </array>
   <key>EnvironmentVariables</key><dict>
-    <key>PATH</key><string>${ESCAPED_PATH}</string>
-    <key>AGENTFLOW_GATE_MCP_BINARY</key><string>${ESCAPED_GATE_PATTERN}</string>
-    <key>AGENTFLOW_RUNNER_BINARY</key><string>${ESCAPED_RUNNER_PATTERN}</string>
+    <key>PATH</key><string>$(xml_escape "$USER_PATH")</string>
+    <key>AGENTFLOW_GATE_MCP_BINARY</key><string>$(xml_escape "$GATE_BINARY_PATTERN")</string>
+    <key>AGENTFLOW_RUNNER_BINARY</key><string>$(xml_escape "$AGENTFLOW_RUNNER_BINARY")</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>${RUNNER_HOME}/runner.log</string>
-  <key>StandardErrorPath</key><string>${RUNNER_HOME}/runner.log</string>
+  <key>StandardOutPath</key><string>$(xml_escape "$RUNNER_HOME")/runner.log</string>
+  <key>StandardErrorPath</key><string>$(xml_escape "$RUNNER_HOME")/runner.log</string>
 </dict></plist>
 EOF
     launchctl unload "$PLIST" >/dev/null 2>&1 || true
@@ -1099,8 +1093,8 @@ EOF
       echo "[Service]"
       echo "Environment=PATH=${USER_PATH}"
       echo "Environment=AGENTFLOW_GATE_MCP_BINARY=${GATE_BINARY_PATTERN}"
-      printf 'ExecStart=%s' "$BINARY"
-      for arg in "${RUN_ARGS[@]}"; do printf ' %s' "$arg"; done
+      printf 'ExecStart=%s' "$(systemd_exec_arg "$BINARY")"
+      for arg in "${RUN_ARGS[@]}"; do printf ' %s' "$(systemd_exec_arg "$arg")"; done
       echo ""
       echo "Restart=always"
       echo "RestartSec=5"
@@ -1116,7 +1110,7 @@ EOF
   else
     start_background_runner
   fi
-  info "Uninstall: curl -fsSL ${SERVER}/runners/install.sh | bash -s -- --uninstall"
+  info "Uninstall: curl -fsSL $(shell_quote "${SERVER}/runners/install.sh") | bash -s -- --uninstall"
 else
   info "Starting agentflow-runner in the foreground (Ctrl+C to stop; add --service for a persistent install)..."
   exec "${RUNNER_LAUNCH[@]}" "${RUN_ARGS[@]}"

@@ -8,6 +8,16 @@ import (
 	"agentflow/internal/domain"
 )
 
+type graphFinishReason uint8
+
+const (
+	finishOther graphFinishReason = iota
+	finishFailedNode
+	finishAllSinksSkipped
+)
+
+const allSinksSkippedMessage = "All end nodes were skipped; the pipeline cannot complete"
+
 func continuingInterruptedAttempt(nr *domain.NodeRun) bool {
 	if nr == nil || nr.Attempt <= 0 || strings.TrimSpace(nr.Error) != "" {
 		return false
@@ -56,20 +66,23 @@ func resetInFlightNodesForResume(r *domain.Run, activity string) {
 // snapshot node is already finished and nothing is in flight. An empty graph
 // is not settled: ResumeInterruptedRuns uses that case to recover orphans
 // whose workflow snapshot was never frozen.
-func settleStatusForCompletedGraph(wf domain.WorkflowDefinition, r domain.Run) (status, msg string, ok bool) {
+func settleStatusForCompletedGraph(wf domain.WorkflowDefinition, r domain.Run) (status, msg string, reason graphFinishReason, ok bool) {
 	if wf.CollaborationMode == "group" || len(wf.Nodes) == 0 || r.HasActiveNode() {
-		return "", "", false
+		return "", "", finishOther, false
 	}
 	if allSucceeded(wf, r) {
-		return "succeeded", "Pipeline finished successfully", true
+		return "succeeded", "Pipeline finished successfully", finishOther, true
+	}
+	if allRoutingFinished(wf, r) {
+		return "failed", allSinksSkippedMessage, finishAllSinksSkipped, true
 	}
 	if hasWaiting(wf, r) {
-		return "", "", false
+		return "", "", finishOther, false
 	}
 	if hasFailed(wf, r) {
-		return "failed", pipelineFailedMessage, true
+		return "failed", pipelineFailedMessage, finishFailedNode, true
 	}
-	return "", "", false
+	return "", "", finishOther, false
 }
 
 // pipelineFailedMessage is the settle reason used when a node is still failed
@@ -97,7 +110,7 @@ func canSettleUnowned(r domain.Run, status string) bool {
 	if status == "succeeded" && scheduledIntegratePending(r) {
 		return false
 	}
-	got, _, ok := settleStatusForCompletedGraph(workflowForRun(nil, r), r)
+	got, _, _, ok := settleStatusForCompletedGraph(workflowForRun(nil, r), r)
 	return ok && got == status
 }
 
@@ -136,6 +149,7 @@ func (e *Engine) forceTerminate(runID, status, msg string) {
 				} else {
 					nr.Status = "failed"
 					nr.Error = msg
+					nr.RecoveryState = domain.RunRecoveryNone
 				}
 				nr.FinishedAt = now
 			}
@@ -156,7 +170,8 @@ func (e *Engine) forceTerminate(runID, status, msg string) {
 }
 
 func orphanSettleStatus(reason string) string {
-	if strings.Contains(reason, "Force terminate") || strings.Contains(reason, "Cancel") {
+	lower := strings.ToLower(reason)
+	if strings.Contains(lower, "force-terminat") || strings.Contains(lower, "force terminat") || strings.Contains(lower, "manually terminat") || strings.Contains(lower, "cancel") {
 		return "cancelled"
 	}
 	return "failed"

@@ -341,7 +341,7 @@ func (b *assetBucket) finding(in DiagnoseInput, baseline float64) domain.EvoFind
 		parts = append(parts, fmt.Sprintf("%d send-back(s)", b.reworks))
 	}
 	if b.detections > 0 {
-		parts = append(parts, fmt.Sprintf("%d SOP auto-detection issue(s)", b.detections))
+		parts = append(parts, fmt.Sprintf("%d LOOP auto-detection issue(s)", b.detections))
 	}
 	other := len(b.signals) - b.failures - b.reworks - b.detections
 	if other > 0 {

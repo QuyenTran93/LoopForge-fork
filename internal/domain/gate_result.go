@@ -14,8 +14,9 @@ import (
 //
 // The returned GateResult has its decision normalized to a lowercase, trimmed
 // token and its string fields trimmed. An error is returned when the payload is
-// not valid JSON, the decision is unknown, a required field is missing, or a
-// size limit is exceeded. Callers that poll a file still being written should
+// not valid JSON, the decision is unknown, a required field is missing, a
+// route is supplied with a decision other than pass/human, or a size limit is
+// exceeded. Callers that poll a file still being written should
 // treat any error as "no gate yet" and retry on the next check.
 func ParseGateResult(raw []byte) (*GateResult, error) {
 	var result GateResult
@@ -36,6 +37,9 @@ func ParseGateResult(raw []byte) (*GateResult, error) {
 	}
 	if result.Decision == "human" && result.ActionRequired == "" {
 		return nil, fmt.Errorf("submit_gate_result actionRequired is required for human decisions")
+	}
+	if len(result.Route) > 0 && result.Decision != "pass" && result.Decision != "human" {
+		return nil, fmt.Errorf("submit_gate_result route is only valid with pass or human decisions")
 	}
 	if len(result.Reason) > 4000 || len(result.ActionRequired) > 4000 || len(result.Summary) > 4000 || len(result.Findings) > 50 {
 		return nil, fmt.Errorf("submit_gate_result exceeds size limits")

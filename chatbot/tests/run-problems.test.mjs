@@ -57,7 +57,7 @@ test("failed and waiting nodes surface with the reason in workflow order", () =>
   );
   assert.equal(
     problems[2].reason,
-    'LOOP "通用后端交付 LOOP" set a human gate at this step: "提交 MR" finished; a permitted member must review the results and confirm; after confirmation the run ends.',
+    'LOOP "通用后端交付 LOOP" set a human gate at this step; a permitted member must confirm; after confirmation the run ends.',
   );
   assert.deepEqual(problems[0].expected, {
     status: "failed",
@@ -102,7 +102,7 @@ test("engine credential messages map to the owner's setting", () => {
   }
 });
 
-test("approval reason names upstream, downstream, rework and instructions", async () => {
+test("approval reason names completed upstream, downstream, rework and instructions", async () => {
   const { approvalWaitReason } = await import("../src/runs.js");
   const run = {
     workflowSnapshot: {
@@ -125,10 +125,15 @@ test("approval reason names upstream, downstream, rework and instructions", asyn
         { source: "gate", target: "release" },
       ],
     },
+    nodes: { impl: { status: "succeeded" }, test: { status: "succeeded" } },
   };
   // Same expectation as TestApprovalWaitReason in internal/domain.
+  const reason =
+    'LOOP "通用后端交付 LOOP" set a human gate at this step: "代码实现", "测试" finished; a permitted member must review the results and confirm; after confirmation continue with "发布"; rejection can send the run back to "代码实现" to redo. Confirmation requirements: 检查测试报告和 MR 改动范围';
+  assert.equal(approvalWaitReason(run, "gate"), reason);
+  run.nodes.impl.status = "skipped";
   assert.equal(
     approvalWaitReason(run, "gate"),
-    'LOOP "通用后端交付 LOOP" set a human gate at this step: "代码实现", "测试" finished; a permitted member must review the results and confirm; after confirmation continue with "发布"; rejection can send the run back to "代码实现" to redo. Confirmation requirements: 检查测试报告和 MR 改动范围',
+    reason.replace('"代码实现", ', ""),
   );
 });

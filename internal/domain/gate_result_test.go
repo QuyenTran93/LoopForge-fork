@@ -36,6 +36,38 @@ func TestParseGateResultHumanRequiresActionRequired(t *testing.T) {
 	}
 }
 
+func TestParseGateResultRouteDecisionRule(t *testing.T) {
+	t.Parallel()
+	// route is only valid alongside a pass or human decision. rework/fail with
+	// a route must be rejected with the upstream message.
+	if _, err := ParseGateResult([]byte(`{"decision":"rework","reason":"x","route":"next"}`)); err == nil {
+		t.Fatal("rework with route accepted")
+	} else if !strings.Contains(err.Error(), "route is only valid with pass or human decisions") {
+		t.Fatalf("unexpected error message: %v", err)
+	}
+	if _, err := ParseGateResult([]byte(`{"decision":"fail","reason":"x","route":"next"}`)); err == nil {
+		t.Fatal("fail with route accepted")
+	}
+
+	// pass + route is accepted (single label normalized to a one-element list).
+	passResult, err := ParseGateResult([]byte(`{"decision":"pass","reason":"ok","route":"deploy"}`))
+	if err != nil {
+		t.Fatalf("pass with route rejected: %v", err)
+	}
+	if len(passResult.Route) != 1 || passResult.Route[0] != "deploy" {
+		t.Fatalf("pass route not parsed: %+v", passResult.Route)
+	}
+
+	// human + route (with required actionRequired) is accepted, list form.
+	humanResult, err := ParseGateResult([]byte(`{"decision":"human","reason":"check","actionRequired":"approve","route":["a","b"]}`))
+	if err != nil {
+		t.Fatalf("human with route rejected: %v", err)
+	}
+	if len(humanResult.Route) != 2 {
+		t.Fatalf("human route not parsed: %+v", humanResult.Route)
+	}
+}
+
 func TestParseGateResultInvalid(t *testing.T) {
 	t.Parallel()
 	cases := map[string]string{

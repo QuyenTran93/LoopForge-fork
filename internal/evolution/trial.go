@@ -22,6 +22,11 @@ const (
 	CanaryEarlyStopProb = 0.95
 	// At MinRuns per arm the candidate fails when it is probably worse.
 	CanaryFailProb = 0.8
+	// Efficiency P1 thresholds for canary promotion once clean-rate holds.
+	CanaryGoalTokenMinDropPct    = 5.0
+	CanaryGoalToolMinDropPct     = 5.0
+	CanaryGoalToolMinAbsDrop     = 0.8
+	CanaryGoalDurationMinDropPct = 5.0
 
 	DefaultWatchMinRuns = 5
 	// A release is degraded when it is very probably worse than before.
@@ -103,6 +108,45 @@ func AddScore(s *domain.EvoArmStats, score int) {
 	s.Rate = float64(s.Clean) / float64(s.Runs)
 }
 
+// ArmMetricAcc accumulates per-arm efficiency metrics alongside clean-rate scores.
+type ArmMetricAcc struct {
+	tokenRuns   int
+	totalTokens int64
+	toolRuns    int
+	totalTools  int
+	durRuns     int
+	totalDurMs  int64
+}
+
+// Add folds one terminal run's token, tool, and execution-time measurements.
+func (a *ArmMetricAcc) Add(tokens int64, tools int, durMs int64) {
+	if tokens > 0 {
+		a.tokenRuns++
+		a.totalTokens += tokens
+	}
+	if tools > 0 || (tools == 0 && (tokens > 0 || durMs > 0)) {
+		a.toolRuns++
+		a.totalTools += tools
+	}
+	if durMs > 0 {
+		a.durRuns++
+		a.totalDurMs += durMs
+	}
+}
+
+// Apply writes averaged efficiency metrics onto an EvoArmStats snapshot.
+func (a *ArmMetricAcc) Apply(s *domain.EvoArmStats) {
+	if a.tokenRuns > 0 {
+		s.AvgTokens = int64(math.Round(float64(a.totalTokens) / float64(a.tokenRuns)))
+	}
+	if a.toolRuns > 0 {
+		s.AvgTools = round1(float64(a.totalTools) / float64(a.toolRuns))
+	}
+	if a.durRuns > 0 {
+		s.AvgDuration = round1(float64(a.totalDurMs) / float64(a.durRuns) / 1000.0)
+	}
+}
+
 func lbeta(a, b float64) float64 {
 	la, _ := math.Lgamma(a)
 	lb, _ := math.Lgamma(b)
@@ -131,46 +175,122 @@ func armLine(name string, s domain.EvoArmStats) string {
 	return fmt.Sprintf("%s %d run(s) (first-pass success %s)", name, s.Runs, pct(s.Rate))
 }
 
-// JudgeCanary decides a running trial: failed when the candidate is
-// clearly or probably worse, passed when both arms reached MinRuns and the
-// candidate is not probably worse, otherwise still running.
+// JudgeCanary decides a running trial without an efficiency P1 gate.
 func JudgeCanary(c domain.EvoCanary) (string, string) {
+	return JudgeCanaryWithPreferences(c, nil)
+}
+
+// JudgeCanaryWithPreferences enforces both the Beta-Binomial clean-rate guardrail
+// and (when P1 is tokens/tools/duration and both arms have measurements) an actual
+// P1 efficiency gain before marking the canary passed.
+func JudgeCanaryWithPreferences(c domain.EvoCanary, preferences []string) (string, string) {
 	c.ProbWorse = ProbWorse(c.Canary, c.Control)
 	stats := armLine("trial", c.Canary) + ", " + armLine("current", c.Control) + fmt.Sprintf(", probability trial is worse %s", pct(c.ProbWorse))
+	goalMetric := primaryEfficiencyPreference(preferences)
+	hasGoal, goalBefore, goalAfter, goalDeltaPct, goalMet := evaluateCanaryGoal(c.Control, c.Canary, goalMetric)
+	goalLabel, goalCmp := formatGoalComparison(goalMetric, goalBefore, goalAfter, goalDeltaPct)
+
 	switch {
 	case c.Canary.Runs >= CanaryEarlyStopRuns && c.Control.Runs >= CanaryEarlyStopRuns && c.ProbWorse >= CanaryEarlyStopProb:
 		return domain.EvoCanaryFailed, "trial clearly worse; stopped early: " + stats
 	case c.Canary.Runs < c.MinRuns || c.Control.Runs < c.MinRuns:
-		return domain.EvoCanaryRunning, fmt.Sprintf("trial running; need %d run(s) per arm: ", c.MinRuns) + stats
+		msg := fmt.Sprintf("trial running; need %d run(s) per arm: ", c.MinRuns) + stats
+		if hasGoal {
+			msg += fmt.Sprintf("; current P1 %s: %s", goalLabel, goalCmp)
+		}
+		return domain.EvoCanaryRunning, msg
 	case c.ProbWorse >= CanaryFailProb:
 		return domain.EvoCanaryFailed, "trial worse; stopped: " + stats
+	case hasGoal && !goalMet:
+		return domain.EvoCanaryFailed, fmt.Sprintf("trial did not reach the P1 goal (%s); stopped: %s; %s", goalLabel, goalCmp, stats)
+	case hasGoal && goalMet:
+		return domain.EvoCanaryPassed, fmt.Sprintf("trial reached the P1 goal (%s) without regression: %s; %s", goalLabel, goalCmp, stats)
 	}
 	return domain.EvoCanaryPassed, "trial not worse than current: " + stats
+}
+
+func canaryArmMetricValue(s domain.EvoArmStats, metric string) (float64, bool) {
+	switch metric {
+	case domain.EvoPrefTokens:
+		if s.AvgTokens > 0 {
+			return float64(s.AvgTokens), true
+		}
+	case domain.EvoPrefTools:
+		if s.AvgTools > 0 {
+			return s.AvgTools, true
+		}
+	case domain.EvoPrefDuration:
+		if s.AvgDuration > 0 {
+			return s.AvgDuration, true
+		}
+	}
+	return 0, false
+}
+
+func evaluateCanaryGoal(control, candidate domain.EvoArmStats, metric string) (ok bool, before, after, deltaPct float64, met bool) {
+	if metric == "" {
+		return false, 0, 0, 0, false
+	}
+	cb, okB := canaryArmMetricValue(control, metric)
+	ca, okA := canaryArmMetricValue(candidate, metric)
+	if !okB || !okA || cb <= 0 {
+		return false, 0, 0, 0, false
+	}
+	before = round1(cb)
+	after = round1(ca)
+	deltaPct = round1(((ca - cb) / cb) * 100.0)
+	switch metric {
+	case domain.EvoPrefTokens:
+		met = deltaPct <= -CanaryGoalTokenMinDropPct
+	case domain.EvoPrefTools:
+		met = deltaPct <= -CanaryGoalToolMinDropPct || (before-after) >= CanaryGoalToolMinAbsDrop
+	case domain.EvoPrefDuration:
+		met = deltaPct <= -CanaryGoalDurationMinDropPct
+	}
+	return true, before, after, deltaPct, met
 }
 
 // JudgeWatch decides a post-release watch after the released version ran
 // on real runs: degraded when it is very probably worse than the version
 // it replaced, healthy once enough runs show no degradation.
 func JudgeWatch(w domain.EvoWatch, age time.Duration) (string, string) {
+	return JudgeWatchWithHealthyRuns(w, age, 0)
+}
+
+// JudgeWatchWithHealthyRuns decides a post-release watch with an optional
+// explicit healthyRuns target (e.g. aligned to an SOP's batchSize so completing
+// one full SOP batch without degradation settles the watch instead of requiring
+// 2x runs). When healthyRuns <= 0, it defaults to w.MinRuns * watchHealthyFactor.
+func JudgeWatchWithHealthyRuns(w domain.EvoWatch, age time.Duration, healthyRuns int) (string, string) {
 	w.ProbWorse = ProbWorse(w.Current, w.Baseline)
 	stats := armLine(fmt.Sprintf("v%d", w.Version), w.Current) + ", " + armLine(fmt.Sprintf("pre-release v%d", w.PrevVersion), w.Baseline)
 	if w.Baseline.Runs >= WatchMinBaseline {
 		stats += fmt.Sprintf(", probability new version is worse %s", pct(w.ProbWorse))
 	}
+	minCheck := w.MinRuns
+	if minCheck <= 0 {
+		minCheck = DefaultWatchMinRuns
+	}
+	targetHealthy := healthyRuns
+	if targetHealthy <= 0 {
+		targetHealthy = minCheck * watchHealthyFactor
+	} else if targetHealthy < minCheck {
+		minCheck = targetHealthy
+	}
 	switch {
-	case w.Current.Runs < w.MinRuns:
+	case w.Current.Runs < minCheck:
 		if age >= WatchStaleAge {
 			return domain.EvoWatchEnded, "too few runs in watch window; stopped watching: " + stats
 		}
-		return domain.EvoWatchWatching, fmt.Sprintf("watching; need %d run(s): ", w.MinRuns) + stats
+		return domain.EvoWatchWatching, fmt.Sprintf("watching; need %d run(s): ", minCheck) + stats
 	case w.Baseline.Runs < WatchMinBaseline:
-		if w.Current.Runs >= w.MinRuns*watchHealthyFactor || age >= WatchMaxAge {
+		if w.Current.Runs >= targetHealthy || age >= WatchMaxAge {
 			return domain.EvoWatchEnded, "pre-release samples insufficient; record only, no judgment: " + stats
 		}
 		return domain.EvoWatchWatching, "pre-release samples insufficient; record only, no judgment: " + stats
 	case w.ProbWorse >= WatchDegradeProb:
 		return domain.EvoWatchDegraded, "worse after release: " + stats
-	case w.Current.Runs >= w.MinRuns*watchHealthyFactor || age >= WatchMaxAge:
+	case w.Current.Runs >= targetHealthy || age >= WatchMaxAge:
 		return domain.EvoWatchHealthy, "no worse after release; ended watch: " + stats
 	}
 	return domain.EvoWatchWatching, "watching; no degradation detected yet: " + stats

@@ -348,6 +348,7 @@ export function HarnessSelect({
       >
         <span
           className={`qa-select-value ${isPlaceholder ? "is-placeholder" : ""}`}
+          data-i18n-skip={isPlaceholder ? undefined : ""}
         >
           {selectedLabel}
         </span>
@@ -419,7 +420,10 @@ export function HarnessSelect({
                         onMouseEnter={() => setActiveIndex(index)}
                         onClick={() => choose(row.value)}
                       >
-                        <span className="qa-select-option-label">
+                        <span
+                          className="qa-select-option-label"
+                          data-i18n-skip={row.custom ? undefined : ""}
+                        >
                           {row.label}
                         </span>
                         {row.hint ? (
@@ -603,7 +607,7 @@ async function provisionFallbackProjectSOP(projectId, workflowId, owner) {
       id: sandboxId,
       name: "Local development sandbox",
       projectId,
-      driver: "local",
+      driver: "native",
       shared: false,
     },
     "PUT",
@@ -620,7 +624,6 @@ async function provisionFallbackProjectSOP(projectId, workflowId, owner) {
         name: role.name,
         projectId,
         version: 1,
-        executorId: "codebuddy",
         description: role.description,
         prompt: role.prompt,
         artifactOutputs: [
@@ -802,7 +805,7 @@ export default function QuickAccessWizard({
   );
 
   const defaultRepo = useMemo(() => {
-    if (!currentProject) return null;
+    if (projectMode !== "existing" || !currentProject) return null;
     return (
       projectRepos.find(
         (repo) => repo.id === currentProject.defaultRepositoryId,
@@ -810,7 +813,7 @@ export default function QuickAccessWizard({
       projectRepos[0] ||
       null
     );
-  }, [currentProject, projectRepos]);
+  }, [projectMode, currentProject, projectRepos]);
 
   const availableWorkflows = useMemo(() => {
     const projectIdTarget =
@@ -1519,10 +1522,10 @@ export default function QuickAccessWizard({
                       <ul className="qa-role-list">
                         {(completedSummary?.roles || []).map((role) => (
                           <li key={role.id}>
-                            <span className="qa-avatar">
+                            <span className="qa-avatar" data-i18n-skip="">
                               {(role.name || "角").slice(0, 1)}
                             </span>
-                            <span>{role.name}</span>
+                            <span data-i18n-skip="">{role.name}</span>
                             <small>默认角色</small>
                           </li>
                         ))}
@@ -1574,10 +1577,15 @@ export default function QuickAccessWizard({
                           <HarnessIcon name="check" size={14} />
                           <span>
                             项目：
-                            {completedSummary?.project?.name || "当前项目"}
-                            {completedSummary?.repository?.name
-                              ? ` · 仓库 ${completedSummary.repository.name}`
-                              : " · 仓库可在运行时指定"}
+                            {completedSummary?.project?.name ? (
+                              <span data-i18n-skip="">{completedSummary.project.name}</span>
+                            ) : "当前项目"}
+                            {completedSummary?.repository?.name ? (
+                              <>
+                                {" · 仓库 "}
+                                <span data-i18n-skip="">{completedSummary.repository.name}</span>
+                              </>
+                            ) : " · 仓库可在运行时指定"}
                           </span>
                         </li>
                       </ul>
@@ -1794,7 +1802,7 @@ export default function QuickAccessWizard({
                                     >
                                       {isDef ? "默认仓库" : "已关联仓库"}
                                     </span>
-                                    <strong>{repo.name}</strong>
+                                    <strong data-i18n-skip="">{repo.name}</strong>
                                     <code>
                                       {repo.provider === "github" && repo.webUrl
                                         ? repo.webUrl.replace(
@@ -1909,7 +1917,7 @@ export default function QuickAccessWizard({
                                   role="note"
                                 >
                                   <p>
-                                    「{currentProject?.name}」是已有项目，只有它的
+                                    「<span data-i18n-skip="">{currentProject?.name}</span>」是已有项目，只有它的
                                     Owner 或平台管理员可以绑定仓库。你可以：
                                   </p>
                                   <div className="qa-repo-permission-actions">
@@ -2075,7 +2083,7 @@ export default function QuickAccessWizard({
                                   className="qa-flow-node"
                                   style={{ "--i": index * 2 + 2 }}
                                 >
-                                  <strong>{node.name}</strong>
+                                  <strong data-i18n-skip="">{node.name}</strong>
                                   <span>阶段 {index + 1}</span>
                                 </div>
                               </React.Fragment>
@@ -2103,8 +2111,8 @@ export default function QuickAccessWizard({
                                 className="qa-role-chip"
                                 style={{ "--i": index }}
                               >
-                                <i>{(role.name || "角").slice(0, 1)}</i>
-                                <b>{role.name}</b>
+                                <i data-i18n-skip="">{(role.name || "角").slice(0, 1)}</i>
+                                <b data-i18n-skip="">{role.name}</b>
                                 {role.description ? (
                                   <small>{role.description}</small>
                                 ) : null}
@@ -2141,7 +2149,9 @@ export default function QuickAccessWizard({
                                 {" · "}
                                 {bindRepoNow && parsedRepo && !repoBindBlocked
                                   ? `绑定 ${parsedRepo.name}`
-                                  : defaultRepo?.name || "运行时指定仓库"}
+                                  : defaultRepo?.name
+                                    ? <span data-i18n-skip="">{defaultRepo.name}</span>
+                                    : "运行时指定仓库"}
                               </span>
                             </dd>
                           </div>

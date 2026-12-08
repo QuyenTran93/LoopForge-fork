@@ -36,15 +36,19 @@ func ActionsForDelivery(store *repo.Store, item domain.NotificationDelivery) []m
 	}
 	switch node.Status {
 	case "waiting_approval":
-		if domain.TerminalRunStatus(run.Status) {
+		if run.CancelRequested || (run.Status != "waiting" && run.Status != "running") {
 			return nil
 		}
-		if nodeQuestion(node) != "" {
+		if run.PauseRequested || strings.Contains(node.Activity, "Paused by the user") || strings.Contains(node.Activity, "用户暂停") {
+			button("Continue", "resume")
+		} else if node.RecoveryKind() == domain.RunRecoveryRepositoryMismatch {
+			button("Repair workspace and retry", "retry")
+		} else if node.RecoveryKind() == domain.RunRecoveryMissingResult {
+			button("Retry node", "retry")
+		} else if nodeQuestion(node) != "" {
 			// A question wants an answer, not approve or a bare retry.
 			button("Submit answer", "answer")
-		} else if strings.Contains(node.Activity, "Paused by the user") {
-			button("Continue", "resume")
-		} else if strings.Contains(node.Activity, "turns exhausted") || strings.Contains(node.Activity, "whether to retry") || strings.Contains(strings.ToLower(node.Error), "max turns") {
+		} else if node.AwaitingRetryDecision() {
 			button("Retry", "retry")
 			button("Do not retry", "decline")
 		} else {
@@ -58,9 +62,10 @@ func ActionsForDelivery(store *repo.Store, item domain.NotificationDelivery) []m
 			button("Cancel run", "cancel")
 		}
 	case "failed":
-		button("Retry", "retry")
-		if n, ok := snapshotNode(run, item.NodeID); ok && n.Type == "script" {
-			button("Pass manually", "pass")
+		if node.RecoveryKind() == domain.RunRecoveryRepositoryMismatch {
+			button("Repair workspace and retry", "retry")
+		} else {
+			button("Retry", "retry")
 		}
 	default:
 		return nil
@@ -256,6 +261,9 @@ func cardReason(run domain.Run, item domain.NotificationDelivery, content string
 	reason, required := "", ""
 	node := run.Nodes[item.NodeID]
 	if node != nil {
+		if summary, action := node.RecoverySummary(); summary != "" {
+			return summary, action
+		}
 		if node.GateResult != nil {
 			reason = node.GateResult.Summary
 			if strings.TrimSpace(reason) == "" {

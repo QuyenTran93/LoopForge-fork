@@ -339,7 +339,7 @@ func (s *Service) PullAll(store IssueStoreAdapter) error {
 		if lastErr == nil {
 			lastErr = err
 		} else {
-			lastErr = fmt.Errorf("%v；%v", lastErr, err)
+			lastErr = fmt.Errorf("%v; %v", lastErr, err)
 		}
 	}
 	syncCount += n

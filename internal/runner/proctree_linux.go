@@ -3,188 +3,154 @@
 package runner
 
 import (
+	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 )
 
-// procStatEntry holds the parent PID and start time parsed from
-// /proc/<pid>/stat. The start time (field 22, clock ticks since boot)
-// identifies a process even after the kernel reuses its PID.
-type procStatEntry struct {
-	ppid      int
-	startTime string
-}
-
-// processIdentity records a PID and its boot-relative start time so we can
-// detect PID reuse after the original process has exited.
-type processIdentity struct {
+// descendantProc holds the PID and start time of a process discovered during
+// a /proc tree walk. The start time (field 22 from /proc/<pid>/stat, in
+// clock ticks since boot) is compared before signalling to guard against
+// PID reuse.
+type descendantProc struct {
 	pid       int
-	startTime string
+	startTime uint64
 }
 
-// parseProcStat parses a /proc/<pid>/stat line and returns the parent PID
-// and start time. The comm field (field 2) is enclosed in parentheses and may
-// contain spaces or additional parentheses, so parsing splits on the last ')'.
-// Returns nil on any parse error.
-func parseProcStat(line string) *procStatEntry {
-	idx := strings.LastIndex(line, ")")
-	if idx < 0 || idx+1 >= len(line) {
-		return nil
-	}
-	// Fields after the closing paren (0-indexed):
-	//   0: state   1: ppid   ...   19: starttime
-	fields := strings.Fields(line[idx+1:])
-	if len(fields) < 20 {
-		return nil
-	}
-	ppid, err := strconv.Atoi(fields[1])
-	if err != nil {
-		return nil
-	}
-	return &procStatEntry{ppid: ppid, startTime: fields[19]}
+const defaultProcRoot = "/proc"
+
+// snapshotDescendants walks /proc to build the transitive descendant tree
+// rooted at rootPID. It returns every descendant's PID and start time so
+// that the caller can kill them later with PID-reuse protection. The root
+// PID itself is excluded from the result. Errors reading individual /proc
+// entries are silently skipped (the process may have already exited).
+//
+// This MUST be called while rootPID's /proc entry still exists (i.e. before
+// cmd.Wait reaps it). After Wait, setsid'd children are reparented to
+// init (PPID 1) and become unfindable by tree walk.
+func snapshotDescendants(rootPID int) []descendantProc {
+	return snapshotDescendantsFrom(defaultProcRoot, rootPID)
 }
 
-// readProcStat reads and parses /proc/<pid>/stat relative to root.
-// Returns nil if the file cannot be read (the process may have already exited).
-func readProcStat(root string, pid int) *procStatEntry {
-	data, err := os.ReadFile(filepath.Join(root, strconv.Itoa(pid), "stat"))
-	if err != nil {
-		return nil
-	}
-	return parseProcStat(string(data))
-}
-
-// captureProcessIdentity reads /proc/<pid>/stat to record the PID's start
-// time. This should be called right after cmd.Start() so we can later verify
-// the PID has not been recycled by the kernel. Returns nil if the stat file
-// cannot be read (best-effort).
-func captureProcessIdentity(pid int) *processIdentity {
-	stat := readProcStat("/proc", pid)
-	if stat == nil {
-		return nil
-	}
-	return &processIdentity{pid: pid, startTime: stat.startTime}
-}
-
-// findDescendantPIDs walks the proc filesystem at root to build the full
-// parent-child tree and returns the transitive closure of descendants from
-// pid. The returned map is PID -> start-time for each descendant (the root
-// pid itself is excluded).
-func findDescendantPIDs(root string, pid int) map[int]string {
-	entries, err := os.ReadDir(root)
+// snapshotDescendantsFrom is the testable core: it accepts a custom proc
+// root so that unit tests can supply a mock /proc filesystem.
+func snapshotDescendantsFrom(procRoot string, rootPID int) []descendantProc {
+	entries, err := os.ReadDir(procRoot)
 	if err != nil {
 		return nil
 	}
 
 	type procInfo struct {
 		ppid      int
-		startTime string
+		startTime uint64
 	}
+
 	procs := make(map[int]procInfo)
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
-		p, err := strconv.Atoi(entry.Name())
-		if err != nil || p <= 0 {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
 			continue
 		}
-		stat := readProcStat(root, p)
-		if stat == nil {
-			continue
+		ppid, st, err := readProcStatFrom(procRoot, pid)
+		if err != nil {
+			continue // process may have already exited
 		}
-		procs[p] = procInfo{ppid: stat.ppid, startTime: stat.startTime}
+		procs[pid] = procInfo{ppid: ppid, startTime: st}
 	}
 
-	// Transitive closure: start from pid, iteratively add any process whose
-	// parent is already in the owned set, until no new processes are found.
-	owned := map[int]bool{pid: true}
+	// Build transitive closure from rootPID. This follows the same
+	// algorithm as the Docker conversation supervisor's Python
+	// descendants() function (internal/runtime/conversation_docker_process.go).
+	owned := map[int]bool{rootPID: true}
 	for {
-		grown := false
-		for p, info := range procs {
-			if !owned[p] && owned[info.ppid] {
-				owned[p] = true
-				grown = true
+		changed := false
+		for pid, info := range procs {
+			if !owned[pid] && owned[info.ppid] {
+				owned[pid] = true
+				changed = true
 			}
 		}
-		if !grown {
+		if !changed {
 			break
 		}
 	}
 
-	descendants := make(map[int]string, len(owned)-1)
-	for p := range owned {
-		if p != pid {
-			descendants[p] = procs[p].startTime
-		}
-	}
-	return descendants
-}
-
-// snapshotDescendantPIDs walks /proc to find all transitive descendants of
-// pid. This should be called while the root process is still alive (after the
-// PGID signal but before Wait) so that the ppid chain is intact for processes
-// that called setsid(). After Wait reaps the root, orphans are reparented to
-// init and the parent chain is broken.
-func snapshotDescendantPIDs(pid int) map[int]string {
-	return findDescendantPIDs("/proc", pid)
-}
-
-// killDescendantSnapshot sends SIGKILL to each PID in the snapshot after
-// re-reading /proc/<pid>/stat to verify the start time still matches. This
-// guards against killing a recycled PID. When rootIdentity is non-nil, the
-// function first checks whether the root PID itself has been recycled (which
-// would mean the entire snapshot is stale); if so, it skips the kill pass.
-func killDescendantSnapshot(rootIdentity *processIdentity, snapshot map[int]string) {
-	if len(snapshot) == 0 {
-		return
-	}
-
-	// If we have a root identity, verify the root PID has not been recycled
-	// since we captured it. A recycled root means the kernel already reaped
-	// the entire subtree and the snapshot PIDs may now belong to unrelated
-	// processes.
-	if rootIdentity != nil {
-		current := readProcStat("/proc", rootIdentity.pid)
-		// If the root PID is still alive but with a different start time,
-		// it has been recycled — skip everything.
-		if current != nil && current.startTime != rootIdentity.startTime {
-			return
-		}
-	}
-
-	for pid, startTime := range snapshot {
-		// Re-read to verify the PID has not been recycled.
-		current := readProcStat("/proc", pid)
-		if current == nil || current.startTime != startTime {
+	// Collect descendants (root itself is excluded).
+	var result []descendantProc
+	for pid := range owned {
+		if pid == rootPID {
 			continue
 		}
-		_ = syscall.Kill(pid, syscall.SIGKILL)
+		if info, ok := procs[pid]; ok {
+			result = append(result, descendantProc{pid: pid, startTime: info.startTime})
+		}
+	}
+	return result
+}
+
+// killDescendants sends SIGKILL to each process in a previously captured
+// snapshot. Before signalling, it re-reads the process start time from /proc
+// to guard against PID reuse. Errors are silently ignored (best-effort).
+func killDescendants(descendants []descendantProc) {
+	killDescendantsFrom(defaultProcRoot, descendants)
+}
+
+// killDescendantsFrom is the testable core of killDescendants.
+func killDescendantsFrom(procRoot string, descendants []descendantProc) {
+	for _, d := range descendants {
+		_, currentStart, err := readProcStatFrom(procRoot, d.pid)
+		if err != nil {
+			continue // process already exited
+		}
+		if currentStart != d.startTime {
+			continue // PID has been reused by a different process
+		}
+		_ = syscall.Kill(d.pid, syscall.SIGKILL)
 	}
 }
 
-// killDescendants walks /proc to find all transitive descendants of the
-// process started by cmd and sends SIGKILL to each. This catches processes
-// that escaped the PGID-based kill by calling setsid(). The function is
-// best-effort: errors reading /proc entries are silently skipped because the
-// target process may have already exited.
-//
-// Note: for the most reliable cleanup, prefer the two-step approach used in
-// executeHostCommand: call snapshotDescendantPIDs while the parent is alive
-// (before Wait), then killDescendantSnapshot after Wait. This one-shot
-// function is kept for simpler call sites where the parent may still be alive.
-//
-// PID-reuse protection: the start time (field 22 of /proc/<pid>/stat) is
-// re-read and compared before sending the signal to avoid killing a recycled
-// PID.
-func killDescendants(cmd *exec.Cmd) {
-	if cmd.Process == nil {
-		return
+// readProcStatFrom reads /proc/<pid>/stat from a given proc root and returns
+// the parent PID (field 4) and start time (field 22, clock ticks since boot).
+func readProcStatFrom(procRoot string, pid int) (ppid int, startTime uint64, err error) {
+	data, err := os.ReadFile(fmt.Sprintf("%s/%d/stat", procRoot, pid))
+	if err != nil {
+		return 0, 0, err
 	}
-	descendants := findDescendantPIDs("/proc", cmd.Process.Pid)
-	killDescendantSnapshot(nil, descendants)
+	return parseProcStat(string(data))
+}
+
+// parseProcStat extracts PPID (field 4) and start time (field 22) from a
+// /proc/<pid>/stat line. The comm field (field 2) is enclosed in parentheses
+// and may contain spaces or other special characters, so we locate the last
+// ')' to skip it reliably.
+//
+// Field layout after the comm (0-indexed from the character after ") "):
+//
+//	[0]=state  [1]=ppid  [2]=pgrp  ...  [19]=starttime  ...
+func parseProcStat(stat string) (ppid int, startTime uint64, err error) {
+	idx := strings.LastIndex(stat, ")")
+	if idx < 0 || idx+2 >= len(stat) {
+		return 0, 0, fmt.Errorf("malformed stat: no closing paren")
+	}
+	// Fields after ") " start at field 3; ppid is field 4 (index 1),
+	// starttime is field 22 (index 19).
+	rest := stat[idx+2:]
+	fields := strings.Fields(rest)
+	if len(fields) < 20 {
+		return 0, 0, fmt.Errorf("malformed stat: need ≥20 fields after comm, got %d", len(fields))
+	}
+	ppid, err = strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse ppid: %w", err)
+	}
+	startTime, err = strconv.ParseUint(fields[19], 10, 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse starttime: %w", err)
+	}
+	return ppid, startTime, nil
 }

@@ -93,6 +93,11 @@ func (d *Daemon) executeSandboxProcess(ctx context.Context, task domain.RunnerTa
 	controlCh := d.taskControl(task.ID)
 	flushTicker := time.NewTicker(eventFlushInterval)
 	defer flushTicker.Stop()
+	// TODO(Item-3): Wire agentDoneDetector here using d.cfg.AgentDoneGracePeriod.
+	// Same integration as executeHostCommand: after the agent's final submission
+	// the detector should cancel the sandbox process once the grace period elapses.
+	_ = d.cfg.AgentDoneGracePeriod // resolved grace period available for Item 3
+
 	canceled := false
 	stoppedAfterDrain := false
 	ctxDone := ctx.Done()
@@ -360,9 +365,6 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 	if err := cmd.Start(); err != nil {
 		return execResult{status: domain.RunnerTaskFailed, errMsg: fmt.Sprintf("spawn %s: %v", argv[0], err)}
 	}
-	// Capture the root process identity (PID + start time) immediately after
-	// spawn so we can later detect if the PID has been recycled by the kernel.
-	rootIdentity := captureProcessIdentity(cmd.Process.Pid)
 	batcher.addLine("system", fmt.Sprintf("spawned pid=%d workspace=%s", cmd.Process.Pid, dir))
 	batcher.addObservation(domain.TelemetryEvent{Category: "process", Name: "process.started", Phase: "start", Message: fmt.Sprintf("spawned pid=%d workspace=%s", cmd.Process.Pid, dir)})
 
@@ -375,36 +377,34 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 	go streamPipe(stderr, "stderr", batcher, readDone)
 	// One goroutine owns Wait, including cancellation and early control failures.
 	// Closing processDone publishes processErr after both streams are drained.
+	//
+	// descendantSnapshot is captured BEFORE cmd.Wait so that setsid'd children
+	// are still findable via their PPID in /proc. After Wait reaps the root
+	// process its /proc entry disappears and orphans are reparented to init,
+	// making them invisible to a tree walk.
 	processDone := make(chan struct{})
 	var processErr error
+	var descendantSnapshot []descendantProc
 	go func() {
 		<-readDone
 		<-readDone
+		descendantSnapshot = snapshotDescendants(cmd.Process.Pid)
 		processErr = cmd.Wait()
 		close(processDone)
 	}()
 	defer func() {
-		var descendantSnapshot map[int]string
 		select {
 		case <-processDone:
-			// Process already exited. Descendants may have been reparented
-			// to init, but we still try best-effort.
-			descendantSnapshot = snapshotDescendantPIDs(cmd.Process.Pid)
 		default:
 			terminateProcessGroup(cmd, processDone)
-			// Snapshot descendant PIDs after the PGID signal but before
-			// Wait reaps the root process. At this point the ppid chain
-			// is still intact for setsid() escapees, so the tree walk
-			// finds them. After Wait, orphans are reparented to init
-			// and would no longer appear as descendants.
-			descendantSnapshot = snapshotDescendantPIDs(cmd.Process.Pid)
 			<-processDone
 		}
-		// Kill the snapshotted descendants with PID-reuse protection:
-		// rootIdentity (captured at spawn) lets us detect if the root PID
-		// was recycled, and each descendant's start time is re-verified
-		// before sending SIGKILL. No-op on non-Linux platforms.
-		killDescendantSnapshot(rootIdentity, descendantSnapshot)
+		// Kill descendants that escaped the process group via setsid().
+		// The snapshot was captured before Wait, so it is safe to read here
+		// (happens-before via the processDone channel close).
+		// Not needed for bwrap (PID namespace) or docker (supervisor) sandboxes;
+		// this function is only called for host-mode execution.
+		killDescendants(descendantSnapshot)
 	}()
 
 	renewTicker := time.NewTicker(leaseRenewInterval)
@@ -418,6 +418,13 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 	drainCtx, stopDrain := context.WithCancel(ctx)
 	defer stopDrain()
 	drainDeadline := batcher.observer.CodeBuddySOPDrainDeadline(drainCtx)
+
+	// TODO(Item-3): Wire agentDoneDetector here using d.cfg.AgentDoneGracePeriod.
+	// The detector should monitor process output for the agent's final gate
+	// submission and, after the grace period elapses with no further meaningful
+	// activity, cancel the process to prevent dev servers from blocking the step.
+	_ = d.cfg.AgentDoneGracePeriod // resolved grace period available for Item 3
+
 	canceled := false
 	stoppedAfterDrain := false
 	ctxDone := ctx.Done()

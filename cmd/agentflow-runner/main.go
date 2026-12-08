@@ -38,6 +38,7 @@ func main() {
 	autoUpdate := flag.Bool("auto-update", true, "check for platform updates before claiming queued work")
 	labels := flag.String("labels", "", "comma-separated runner labels")
 	reuseSandbox := flag.Bool("reuse-run-sandbox", true, "run all nodes of a run in one sandbox per definition instead of one per task")
+	agentDoneGrace := flag.Duration("agent-done-grace", 0, "idle grace period after agent submits final result (default 60s, minimum 10s; 0 means use default)")
 	flag.Parse()
 	loadDotEnv()
 
@@ -53,6 +54,7 @@ func main() {
 		DisableAutoUpdate:      !*autoUpdate,
 		ManagedCLIRoot:         strings.TrimSpace(os.Getenv("AGENTFLOW_MANAGED_CLI_ROOT")),
 		DisableRunSandboxReuse: !*reuseSandbox,
+		AgentDoneGracePeriod:   agentDoneGraceFromEnv(*agentDoneGrace),
 	}
 	cfg.MaxConcurrency = concurrencyFromEnv(cfg.MaxConcurrency)
 	cfg.Labels = parseLabels(*labels)
@@ -101,6 +103,21 @@ func parseLabels(raw string) []string {
 		}
 	}
 	return labels
+}
+
+// agentDoneGraceFromEnv returns the flag value when non-zero, otherwise checks
+// AGENTFLOW_RUNNER_AGENT_DONE_GRACE. Zero means "use default" (applied by
+// runner.New).
+func agentDoneGraceFromEnv(flagValue time.Duration) time.Duration {
+	if flagValue != 0 {
+		return flagValue
+	}
+	if raw := strings.TrimSpace(os.Getenv("AGENTFLOW_RUNNER_AGENT_DONE_GRACE")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+	return 0
 }
 
 func firstNonEmpty(values ...string) string {

@@ -360,6 +360,9 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 	if err := cmd.Start(); err != nil {
 		return execResult{status: domain.RunnerTaskFailed, errMsg: fmt.Sprintf("spawn %s: %v", argv[0], err)}
 	}
+	// Capture the root process identity (PID + start time) immediately after
+	// spawn so we can later detect if the PID has been recycled by the kernel.
+	rootIdentity := captureProcessIdentity(cmd.Process.Pid)
 	batcher.addLine("system", fmt.Sprintf("spawned pid=%d workspace=%s", cmd.Process.Pid, dir))
 	batcher.addObservation(domain.TelemetryEvent{Category: "process", Name: "process.started", Phase: "start", Message: fmt.Sprintf("spawned pid=%d workspace=%s", cmd.Process.Pid, dir)})
 
@@ -381,17 +384,27 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 		close(processDone)
 	}()
 	defer func() {
+		var descendantSnapshot map[int]string
 		select {
 		case <-processDone:
+			// Process already exited. Descendants may have been reparented
+			// to init, but we still try best-effort.
+			descendantSnapshot = snapshotDescendantPIDs(cmd.Process.Pid)
 		default:
 			terminateProcessGroup(cmd, processDone)
+			// Snapshot descendant PIDs after the PGID signal but before
+			// Wait reaps the root process. At this point the ppid chain
+			// is still intact for setsid() escapees, so the tree walk
+			// finds them. After Wait, orphans are reparented to init
+			// and would no longer appear as descendants.
+			descendantSnapshot = snapshotDescendantPIDs(cmd.Process.Pid)
 			<-processDone
 		}
-		// After the PGID-based kill, walk /proc to find and kill processes
-		// that escaped into a separate session via setsid(). This is a
-		// no-op on non-Linux platforms and best-effort: some descendants
-		// may have already been reparented to init.
-		killDescendants(cmd)
+		// Kill the snapshotted descendants with PID-reuse protection:
+		// rootIdentity (captured at spawn) lets us detect if the root PID
+		// was recycled, and each descendant's start time is re-verified
+		// before sending SIGKILL. No-op on non-Linux platforms.
+		killDescendantSnapshot(rootIdentity, descendantSnapshot)
 	}()
 
 	renewTicker := time.NewTicker(leaseRenewInterval)

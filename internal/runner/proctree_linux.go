@@ -19,6 +19,13 @@ type procStatEntry struct {
 	startTime string
 }
 
+// processIdentity records a PID and its boot-relative start time so we can
+// detect PID reuse after the original process has exited.
+type processIdentity struct {
+	pid       int
+	startTime string
+}
+
 // parseProcStat parses a /proc/<pid>/stat line and returns the parent PID
 // and start time. The comm field (field 2) is enclosed in parentheses and may
 // contain spaces or additional parentheses, so parsing splits on the last ')'.
@@ -49,6 +56,18 @@ func readProcStat(root string, pid int) *procStatEntry {
 		return nil
 	}
 	return parseProcStat(string(data))
+}
+
+// captureProcessIdentity reads /proc/<pid>/stat to record the PID's start
+// time. This should be called right after cmd.Start() so we can later verify
+// the PID has not been recycled by the kernel. Returns nil if the stat file
+// cannot be read (best-effort).
+func captureProcessIdentity(pid int) *processIdentity {
+	stat := readProcStat("/proc", pid)
+	if stat == nil {
+		return nil
+	}
+	return &processIdentity{pid: pid, startTime: stat.startTime}
 }
 
 // findDescendantPIDs walks the proc filesystem at root to build the full
@@ -106,11 +125,58 @@ func findDescendantPIDs(root string, pid int) map[int]string {
 	return descendants
 }
 
+// snapshotDescendantPIDs walks /proc to find all transitive descendants of
+// pid. This should be called while the root process is still alive (after the
+// PGID signal but before Wait) so that the ppid chain is intact for processes
+// that called setsid(). After Wait reaps the root, orphans are reparented to
+// init and the parent chain is broken.
+func snapshotDescendantPIDs(pid int) map[int]string {
+	return findDescendantPIDs("/proc", pid)
+}
+
+// killDescendantSnapshot sends SIGKILL to each PID in the snapshot after
+// re-reading /proc/<pid>/stat to verify the start time still matches. This
+// guards against killing a recycled PID. When rootIdentity is non-nil, the
+// function first checks whether the root PID itself has been recycled (which
+// would mean the entire snapshot is stale); if so, it skips the kill pass.
+func killDescendantSnapshot(rootIdentity *processIdentity, snapshot map[int]string) {
+	if len(snapshot) == 0 {
+		return
+	}
+
+	// If we have a root identity, verify the root PID has not been recycled
+	// since we captured it. A recycled root means the kernel already reaped
+	// the entire subtree and the snapshot PIDs may now belong to unrelated
+	// processes.
+	if rootIdentity != nil {
+		current := readProcStat("/proc", rootIdentity.pid)
+		// If the root PID is still alive but with a different start time,
+		// it has been recycled — skip everything.
+		if current != nil && current.startTime != rootIdentity.startTime {
+			return
+		}
+	}
+
+	for pid, startTime := range snapshot {
+		// Re-read to verify the PID has not been recycled.
+		current := readProcStat("/proc", pid)
+		if current == nil || current.startTime != startTime {
+			continue
+		}
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
+}
+
 // killDescendants walks /proc to find all transitive descendants of the
 // process started by cmd and sends SIGKILL to each. This catches processes
 // that escaped the PGID-based kill by calling setsid(). The function is
 // best-effort: errors reading /proc entries are silently skipped because the
 // target process may have already exited.
+//
+// Note: for the most reliable cleanup, prefer the two-step approach used in
+// executeHostCommand: call snapshotDescendantPIDs while the parent is alive
+// (before Wait), then killDescendantSnapshot after Wait. This one-shot
+// function is kept for simpler call sites where the parent may still be alive.
 //
 // PID-reuse protection: the start time (field 22 of /proc/<pid>/stat) is
 // re-read and compared before sending the signal to avoid killing a recycled
@@ -120,12 +186,5 @@ func killDescendants(cmd *exec.Cmd) {
 		return
 	}
 	descendants := findDescendantPIDs("/proc", cmd.Process.Pid)
-	for pid, startTime := range descendants {
-		// Re-read to verify the PID has not been recycled.
-		current := readProcStat("/proc", pid)
-		if current == nil || current.startTime != startTime {
-			continue
-		}
-		_ = syscall.Kill(pid, syscall.SIGKILL)
-	}
+	killDescendantSnapshot(nil, descendants)
 }

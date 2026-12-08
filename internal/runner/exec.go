@@ -377,11 +377,18 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 	go streamPipe(stderr, "stderr", batcher, readDone)
 	// One goroutine owns Wait, including cancellation and early control failures.
 	// Closing processDone publishes processErr after both streams are drained.
+	//
+	// descendantSnapshot is captured BEFORE cmd.Wait so that setsid'd children
+	// are still findable via their PPID in /proc. After Wait reaps the root
+	// process its /proc entry disappears and orphans are reparented to init,
+	// making them invisible to a tree walk.
 	processDone := make(chan struct{})
 	var processErr error
+	var descendantSnapshot []descendantProc
 	go func() {
 		<-readDone
 		<-readDone
+		descendantSnapshot = snapshotDescendants(cmd.Process.Pid)
 		processErr = cmd.Wait()
 		close(processDone)
 	}()
@@ -392,6 +399,12 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 			terminateProcessGroup(cmd, processDone)
 			<-processDone
 		}
+		// Kill descendants that escaped the process group via setsid().
+		// The snapshot was captured before Wait, so it is safe to read here
+		// (happens-before via the processDone channel close).
+		// Not needed for bwrap (PID namespace) or docker (supervisor) sandboxes;
+		// this function is only called for host-mode execution.
+		killDescendants(descendantSnapshot)
 	}()
 
 	renewTicker := time.NewTicker(leaseRenewInterval)

@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -42,6 +43,12 @@ type eventBatcher struct {
 	buf      []domain.RunnerTaskEvent
 	tail     []string
 	observer *flowruntime.ProtocolObserver
+
+	// lastActivity stores the wall-clock time (Unix nanos) of the most
+	// recent stdout or stderr line from the CLI. Accessed atomically so the
+	// agentDoneDetector can read it without contending with the hot addLine
+	// path. Zero means no CLI output has been observed yet.
+	lastActivity int64
 }
 
 // executeSandboxProcess runs a prepared command through a sandbox created on
@@ -185,6 +192,12 @@ func (b *eventBatcher) addLine(typ, line string) {
 	if line == "" {
 		return
 	}
+	// Track the last time the CLI produced real output. System and
+	// observation events originate from the daemon itself (lease renewals,
+	// flush events) and must not count as activity.
+	if typ == "stdout" || typ == "stderr" {
+		atomic.StoreInt64(&b.lastActivity, time.Now().UnixNano())
+	}
 	b.add(typ, line)
 	if b.observer != nil && (typ == "stdout" || typ == "stderr") {
 		level := "info"
@@ -212,6 +225,18 @@ func (b *eventBatcher) addObservation(event domain.TelemetryEvent) {
 		return
 	}
 	b.add("observation", string(raw))
+}
+
+// LastActivityTime returns the wall-clock time of the most recent stdout or
+// stderr line from the CLI. It returns the zero time.Time when no activity
+// has been recorded yet. The read is atomic and safe to call from any
+// goroutine (e.g. the agentDoneDetector) while addLine is running.
+func (b *eventBatcher) LastActivityTime() time.Time {
+	ns := atomic.LoadInt64(&b.lastActivity)
+	if ns == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
 }
 
 func (b *eventBatcher) finalizeProtocol(success bool) {

@@ -3,7 +3,9 @@ package locale
 import (
 	"context"
 	"net/http"
+	"os"
 	"strings"
+	"sync/atomic"
 	"unicode"
 
 	"golang.org/x/text/language"
@@ -19,6 +21,31 @@ const (
 )
 
 type languageKey struct{}
+
+// DefaultEnv names the deployment setting for the language used when a
+// request, run or chat message does not say which one it wants. Upstream keeps
+// Chinese; a deployment whose users do not read Chinese sets it to "en".
+const DefaultEnv = "LOOPFORGE_DEFAULT_LANGUAGE"
+
+var defaultLanguage atomic.Value
+
+func init() { SetDefault(Language(strings.ToLower(strings.TrimSpace(os.Getenv(DefaultEnv))))) }
+
+// SetDefault sets the fallback language; anything but English means Chinese.
+func SetDefault(lang Language) {
+	if lang != English {
+		lang = Chinese
+	}
+	defaultLanguage.Store(lang)
+}
+
+// Default is the language used when nothing more specific is known.
+func Default() Language {
+	if lang, ok := defaultLanguage.Load().(Language); ok {
+		return lang
+	}
+	return Chinese
+}
 
 // Request uses a browser's explicit preference before its negotiated language.
 // Calls without a language retain the legacy default used by integrations.
@@ -54,13 +81,17 @@ func WithContext(ctx context.Context, lang Language) context.Context {
 }
 
 func FromContext(ctx context.Context) Language {
-	if lang, _ := ctx.Value(languageKey{}).(Language); lang == English {
-		return English
+	if lang, _ := ctx.Value(languageKey{}).(Language); lang == English || lang == Chinese {
+		return lang
 	}
-	return Chinese
+	return Default()
 }
 
+// Text picks the copy for l; an unset language follows Default.
 func (l Language) Text(zh, en string) string {
+	if l == "" {
+		l = Default()
+	}
 	if l == English {
 		return en
 	}
@@ -69,7 +100,10 @@ func (l Language) Text(zh, en string) string {
 
 // ForMessage is used for integrations such as chat bots which have no browser.
 func ForMessage(text string) Language {
-	if strings.TrimSpace(text) == "" || ContainsHan(text) {
+	if strings.TrimSpace(text) == "" {
+		return Default()
+	}
+	if ContainsHan(text) {
 		return Chinese
 	}
 	return English

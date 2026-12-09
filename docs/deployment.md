@@ -33,6 +33,8 @@ Stop the foreground service with Ctrl-C. Start it again with the same command. M
 
 Use `AGENTFLOW_MYSQL_DSN` for your own MySQL deployment. A fresh account command or server connection creates missing schema objects, then applies numbered SQL under `migrations/*.sql` automatically (`schema_migrations` + MySQL `GET_LOCK`). Set `AGENTFLOW_AUTO_MIGRATE=false` to disable that boot step. Starter catalog rows still come from `migrations/seed/` via the installer.
 
+`LOOPFORGE_DEFAULT_LANGUAGE` (`en` or `zh`) picks the language of server copy when a request, run or chat message carries none: bot replies and notifications, runs started through the API or MCP, scheduled tasks. Upstream falls back to Chinese; this fork's `compose.yaml` sets `en`, because its UI is Vietnamese or English and talks to the server in English.
+
 ## Choosing an executor
 
 - The model pickers for requirement clarification, Bot replies, LOOP notification reports, run evaluation, and scheduled AI tasks accept models from the supported CLIs. API clients can send `codex:<model>`, `claude-code:<model>` or another CLI-prefixed model ID. Legacy bare model IDs remain CodeBuddy IDs. An omitted model or bare `default` uses the execution account's personal default when available. The existing CodeBuddy default takes precedence in the fallback order. A concrete model is passed unchanged to its CLI.

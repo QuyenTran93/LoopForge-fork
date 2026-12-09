@@ -7,7 +7,9 @@ test('bot model picker preserves an unavailable saved executor as a disabled opt
   t.after(app.close);
   app.router.get('/api/assistant/models', {
     engines: [
-      { id: 'codebuddy', name: 'CodeBuddy', configured: true, personal: false },
+      // Fork: configured=true without a personal key (runner-login CLIs) stays
+      // available, so the unavailable executor here is not configured at all.
+      { id: 'codebuddy', name: 'CodeBuddy', configured: false, personal: false },
       { id: 'codex', name: 'Codex', configured: true, personal: true },
     ],
     models: [{ id: 'cb-flash' }, { id: 'codex:codex-model', engine: 'codex' }],

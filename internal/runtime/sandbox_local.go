@@ -31,10 +31,11 @@ func (s *localSandbox) Exec(ctx context.Context, command CommandSpec, sink Event
 	if command.NetworkIsolated {
 		return "", fmt.Errorf("%w: network-isolated command execution requires an unprivileged Docker sandbox", errProcessNotStarted)
 	}
-	command, err := projectCommandEnvironment(ctx, command, s.environment)
+	command, err := sandboxCommandEnvironment(ctx, command, s.environment)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", errProcessNotStarted, err)
 	}
+	command = prepareNativeOpenCodeCommand(ctx, nil, s.workspace, command, s.environment)
 	cmd, err := s.command(ctx, command, controlledBaseEnvironment(os.Environ()))
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", errProcessNotStarted, err)

@@ -2,6 +2,7 @@ package repo
 
 import (
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,7 +47,7 @@ var (
 	ErrBotConfigChanged = errors.New("config_changed")
 	// ErrBotImmutableField: channel, project or (for new channels) the app
 	// identity cannot change; create a new configuration instead.
-	ErrBotImmutableField = errors.New("Bot channel, project, and app identity cannot change after creation; create a new config")
+	ErrBotImmutableField = errors.New("机器人渠道、项目和应用标识创建后不可修改，请新建配置")
 )
 
 func (row notificationBotRow) bot() (domain.NotificationBot, error) {
@@ -224,7 +225,7 @@ func (r *NotificationsRepo) saveNotificationBot(out *domain.NotificationBot, sec
 				}
 			}
 			if !(b.Enabled && b.InteractionEnabled) || b.EffectiveWriteApproval() != domain.BotWriteConfirm {
-				if err := cancelBotDraftsWhere(tx, "Bot conversation disabled or no longer using web confirmation", "config_id = ?", b.ID); err != nil {
+				if err := cancelBotDraftsWhere(tx, "机器人已停用对话或不再使用网页确认", "config_id = ?", b.ID); err != nil {
 					return err
 				}
 			}
@@ -491,9 +492,9 @@ func (r *NotificationsRepo) deleteNotificationBot(id string) error {
 // every other unsent delivery is cancelled. Disable leaves pending work for
 // the worker, which cancels it when it sees the disabled Bot.
 func (r *NotificationsRepo) stopNotificationDeliveries(tx *gorm.DB, botID string, deleted bool) error {
-	reason := "Bot was disabled during send; delivery result needs review"
+	reason := "机器人在发送过程中被停用，送达结果待核对"
 	if deleted {
-		reason = "Bot was deleted during send; delivery result needs review"
+		reason = "机器人在发送过程中被删除，送达结果待核对"
 	}
 	if err := tx.Model(&domain.NotificationDelivery{}).Where("bot_id = ? AND status = ?", botID, "sending").Updates(map[string]any{"status": "send_unknown", "last_error": reason, "lease_token": "", "lease_until": nil}).Error; err != nil {
 		return err
@@ -501,7 +502,7 @@ func (r *NotificationsRepo) stopNotificationDeliveries(tx *gorm.DB, botID string
 	if !deleted {
 		return nil
 	}
-	return tx.Model(&domain.NotificationDelivery{}).Where("bot_id = ? AND status IN ?", botID, []string{"pending", "failed", "awaiting_authorization", "target_unavailable"}).Updates(map[string]any{"status": "cancelled", "last_error": "Bot was deleted", "lease_token": "", "lease_until": nil}).Error
+	return tx.Model(&domain.NotificationDelivery{}).Where("bot_id = ? AND status IN ?", botID, []string{"pending", "failed", "awaiting_authorization", "target_unavailable"}).Updates(map[string]any{"status": "cancelled", "last_error": "机器人已删除", "lease_token": "", "lease_until": nil}).Error
 }
 
 func (r *NotificationsRepo) NotificationDeliveries(projectID string) ([]domain.NotificationDelivery, error) {
@@ -572,13 +573,15 @@ func (r *NotificationsRepo) enqueueRunNotifications(tx *gorm.DB, run domain.Run,
 		return nil
 	}
 	reminderAt := approvalReminderTime(run, event, nodeTrigger)
+	lang := locale.Language(run.ExecutionContext.Language)
+	run.WorkflowSnapshot = run.WorkflowSnapshot.LocalizedTemplate(lang)
 	nodes := append([]domain.WorkflowNode(nil), run.WorkflowSnapshot.Nodes...)
 	nodes = append(nodes, domain.WorkflowNode{Type: "agent", Notifications: domain.WorkflowNotifications(run.WorkflowSnapshot)})
 	for _, node := range nodes {
 		for _, binding := range runNotificationBindings(run, node, runTrigger) {
 			trigger := nodeTrigger
 			nodeID := node.ID
-			labelPrefix := "Node"
+			labelPrefix := lang.Text("节点", "Node")
 			if binding.Scope == "run" {
 				trigger = runTrigger
 				nodeID = ""
@@ -589,7 +592,7 @@ func (r *NotificationsRepo) enqueueRunNotifications(tx *gorm.DB, run domain.Run,
 			if trigger == "" || !notificationEventSelected(binding, trigger) {
 				continue
 			}
-			values := map[string]string{"project": r.notificationProjectName(tx, projectID), "workflow": run.WorkflowSnapshot.Name, "node": node.Name, "input": run.Input, "status": notificationStatus(trigger, labelPrefix), "issue.title": "No linked requirement"}
+			values := map[string]string{"project": r.notificationProjectName(tx, projectID), "workflow": run.WorkflowSnapshot.Name, "node": node.Name, "input": run.Input, "status": notificationStatus(trigger, labelPrefix, lang), "issue.title": lang.Text("未关联需求", "No linked requirement")}
 			if run.ExecutionContext.IssueID != "" {
 				if issue, ok := r.issues.issueInTx(tx, run.ExecutionContext.IssueID); ok && issue.ProjectID == projectID {
 					values["issue.title"] = issue.Title
@@ -611,11 +614,11 @@ func (r *NotificationsRepo) enqueueRunNotifications(tx *gorm.DB, run domain.Run,
 			if binding.Scope == "run" {
 				sourceName = run.WorkflowSnapshot.Name
 				result = domain.BuildWorkflowNotificationResult(run)
-				values["node"] = "All nodes"
+				values["node"] = lang.Text("全部节点", "All nodes")
 			}
 			item := domain.NotificationDelivery{ProjectID: projectID, BotID: binding.BotID, RunID: run.ID, NodeID: nodeID, EventType: trigger, Attempt: attempt, ReworkCount: rework, SourceType: "run", SourceID: run.ID, SourceName: sourceName}
 			key := fmt.Sprintf("run:%s:%d:%s", run.ID, seq, binding.BotID)
-			context := domain.NotificationContext{Values: values, Result: result, Fallback: sourceName + ": " + values["status"] + ". View details on the platform.", SourceType: "run"}
+			context := domain.NotificationContext{Language: lang, Values: values, Result: result, Fallback: sourceName + lang.Text("：", ": ") + values["status"] + lang.Text("。请在平台查看详情。", ". View the run in LoopForge."), SourceType: "run"}
 			if err := r.enqueueNotification(tx, key, binding, context, item, reminderAt); err != nil {
 				return err
 			}
@@ -649,20 +652,20 @@ func saveNotificationDelivery(tx *gorm.DB, item domain.NotificationDelivery, rem
 	key := fmt.Sprintf("waiting-reminder:%q:%q:%d:%d:%q:%q:%q", item.RunID, item.NodeID, item.Attempt, item.ReworkCount, item.BotID, item.TargetType, item.TargetID)
 	item.ID = hexSHA256(key)
 	item.EventType = domain.NotificationEventWaitingReminder
-	item.Content = "This node has been waiting for human handling for at least 1 hour.\n\n" + item.Content
+	item.Content = "该节点已等待人工处理至少 1 小时。\n\n" + item.Content
 	item.NextAttemptAt = reminderAt
 	return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&item).Error
 }
 
 // Templates of the messages sent back to the chat a run was started from.
 var originTemplates = map[string]string{
-	"waiting":       "### Needs human action\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nNode: {{node}}\nView details: {{url}}",
-	"question":      "### Node needs more information\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nNode: {{node}}\nView details: {{url}}",
-	"failed":        "### Node failed\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nNode: {{node}}\nReason: {{error}}\nView details: {{url}}",
-	"run.succeeded": "### LOOP completed\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\n{{result}}\nView details: {{url}}",
-	"run.failed":    "### LOOP failed\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nReason: {{error}}\nView details: {{url}}",
-	"run.cancelled": "### LOOP cancelled\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nView details: {{url}}",
-	"pr_opened":     "### PR/MR opened\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\n{{result}}\nView details: {{url}}",
+	"waiting":       "### 需要人工处理\n需求：{{issue.title}}\nLOOP：{{workflow}}\n节点：{{node}}\n查看详情：{{url}}",
+	"question":      "### 节点需要补充信息\n需求：{{issue.title}}\nLOOP：{{workflow}}\n节点：{{node}}\n查看详情：{{url}}",
+	"failed":        "### 节点失败\n需求：{{issue.title}}\nLOOP：{{workflow}}\n节点：{{node}}\n原因：{{error}}\n查看详情：{{url}}",
+	"run.succeeded": "### LOOP 已完成\n需求：{{issue.title}}\nLOOP：{{workflow}}\n{{result}}\n查看详情：{{url}}",
+	"run.failed":    "### LOOP 失败\n需求：{{issue.title}}\nLOOP：{{workflow}}\n原因：{{error}}\n查看详情：{{url}}",
+	"run.cancelled": "### LOOP 已取消\n需求：{{issue.title}}\nLOOP：{{workflow}}\n查看详情：{{url}}",
+	"pr_opened":     "### PR/MR 已创建\n需求：{{issue.title}}\nLOOP：{{workflow}}\n{{result}}\n查看详情：{{url}}",
 }
 
 // shortRunDeliveryLinks collects PR/MR URLs from node outputs for Discord/IM
@@ -694,6 +697,16 @@ func shortRunDeliveryLinks(run domain.Run) string {
 		return ""
 	}
 	return "PR/MR：\n" + strings.Join(urls, "\n")
+}
+
+var englishOriginTemplates = map[string]string{
+	"waiting":       "### Human approval needed\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nNode: {{node}}\nView details: {{url}}",
+	"question":      "### This node needs more information\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nNode: {{node}}\nView details: {{url}}",
+	"failed":        "### Node failed\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nNode: {{node}}\nError: {{error}}\nView details: {{url}}",
+	"run.succeeded": "### LOOP completed\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\n{{result}}\nView details: {{url}}",
+	"run.failed":    "### LOOP failed\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nError: {{error}}\nView details: {{url}}",
+	"run.cancelled": "### LOOP cancelled\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\nView details: {{url}}",
+	"pr_opened":     "### PR/MR opened\nRequirement: {{issue.title}}\nLOOP: {{workflow}}\n{{result}}\nView details: {{url}}",
 }
 
 // enqueueOriginNotification sends the key events of a run started from a
@@ -736,7 +749,7 @@ func (r *NotificationsRepo) enqueueOriginNotification(tx *gorm.DB, run domain.Ru
 	if !bot.Enabled || !notificationBotUsableInProject(bot, projectID) {
 		return nil
 	}
-	target, targetType, targetName := origin.SenderID, "single", "Initiator (DM)"
+	target, targetType, targetName := origin.SenderID, "single", "发起人（单聊）"
 	switch bot.ChannelKind() {
 	case domain.BotChannelWeCom:
 		// WeCom conversations are addressed by their chat ID (the
@@ -749,32 +762,34 @@ func (r *NotificationsRepo) enqueueOriginNotification(tx *gorm.DB, run domain.Ru
 		}
 	}
 	if origin.ChatType == "group" {
-		target, targetType, targetName = origin.ChatID, "group", "Initiated group chat"
+		target, targetType, targetName = origin.ChatID, "group", "发起的群聊"
 	}
 	if target == "" {
 		return nil
 	}
-	node := domain.WorkflowNode{Name: "All nodes"}
+	node := domain.WorkflowNode{Name: "全部节点"}
 	for _, n := range run.WorkflowSnapshot.Nodes {
 		if n.ID == event.NodeID {
 			node = n
 		}
 	}
+	lang := locale.Language(run.ExecutionContext.Language)
+	workflowName := run.WorkflowSnapshot.LocalizedTemplate(lang).Name
 	trigger := kind
 	if kind == "run.succeeded" || kind == "run.failed" {
 		trigger = runTrigger
 	}
-	values := map[string]string{"project": r.notificationProjectName(tx, projectID), "workflow": run.WorkflowSnapshot.Name, "node": node.Name, "input": run.Input, "status": notificationStatus(trigger, "Node"), "issue.title": "No linked requirement", "error": event.Message}
+	values := map[string]string{"project": r.notificationProjectName(tx, projectID), "workflow": workflowName, "node": node.Name, "input": run.Input, "status": notificationStatus(trigger, lang.Text("节点", "Node"), lang), "issue.title": lang.Text("未关联需求", "No linked requirement"), "error": event.Message}
 	if run.ExecutionContext.IssueID != "" {
 		if issue, ok := r.issues.issueInTx(tx, run.ExecutionContext.IssueID); ok && issue.ProjectID == projectID {
 			values["issue.title"], values["issue.id"] = issue.Title, issue.ID
 		}
 	}
-	item := domain.NotificationDelivery{ProjectID: projectID, BotID: bot.ID, RunID: run.ID, EventType: trigger, SourceType: "run", SourceID: run.ID, SourceName: run.WorkflowSnapshot.Name, Origin: domain.NotificationOriginChat, TargetID: target, TargetType: targetType, TargetName: targetName, WaitingPolicy: "actionable"}
+	item := domain.NotificationDelivery{ProjectID: projectID, BotID: bot.ID, RunID: run.ID, EventType: trigger, SourceType: "run", SourceID: run.ID, SourceName: workflowName, Origin: domain.NotificationOriginChat, TargetID: target, TargetType: targetType, TargetName: targetName, WaitingPolicy: "actionable"}
 	if targetType == "single" {
 		item.OriginUserID = origin.UserID
 	}
-	template, question := originTemplates[kind], ""
+	template, question := lang.Text(originTemplates[kind], englishOriginTemplates[kind]), ""
 	if event.NodeID != "" {
 		item.NodeID, item.SourceName = event.NodeID, node.Name
 		if nr := run.Nodes[event.NodeID]; nr != nil {
@@ -788,10 +803,10 @@ func (r *NotificationsRepo) enqueueOriginNotification(tx *gorm.DB, run domain.Ru
 		}
 	}
 	if question != "" {
-		template = originTemplates["question"]
+		template = lang.Text(originTemplates["question"], englishOriginTemplates["question"])
 	}
 	if strings.TrimSpace(values["error"]) == "" {
-		values["error"] = "View run details on the platform"
+		values["error"] = lang.Text("请在平台查看运行详情", "View the run in LoopForge.")
 	}
 	key := fmt.Sprintf("origin:%s:%d:%s", run.ID, seq, bot.ID)
 	if bot.Target != nil && bot.Target.ID == target && kind != "run.succeeded" && kind != "run.failed" && kind != "run.cancelled" {
@@ -802,14 +817,16 @@ func (r *NotificationsRepo) enqueueOriginNotification(tx *gorm.DB, run domain.Ru
 	if kind == "run.succeeded" {
 		result = shortRunDeliveryLinks(run)
 	}
-	content, source, renderErr := domain.RenderNotification(domain.NotificationBinding{BotID: bot.ID, Events: []string{trigger}, Template: template}, domain.NotificationContext{Values: values, Result: result, SourceType: "run"})
+	content, source, renderErr := domain.RenderNotification(domain.NotificationBinding{BotID: bot.ID, Events: []string{trigger}, Template: template}, domain.NotificationContext{Language: lang, Values: values, Result: result, SourceType: "run"})
 	if renderErr != nil {
 		return nil
 	}
 	if question != "" {
 		// The question is free text: it is added after rendering, outside
 		// the template variables.
-		content = strings.Replace(content, "\nView details: ", "\nQuestion: "+domain.NotificationText(question, 1200)+"\n"+domain.NodeAnswerHint(bot.ChannelKind(), origin.ChatType)+"\nView details: ", 1)
+		details := lang.Text("\n查看详情：", "\nView details: ")
+		answer := domain.NodeAnswerHint(bot.ChannelKind(), origin.ChatType, lang)
+		content = strings.Replace(content, details, lang.Text("\n问题：", "\nQuestion: ")+domain.NotificationText(question, 1200)+"\n"+answer+details, 1)
 	}
 	item.ID = hexSHA256(key)
 	item.Content, item.ContentSource, item.Status = content, source, "pending"
@@ -824,13 +841,13 @@ func (r *NotificationsRepo) enqueueOriginNotification(tx *gorm.DB, run domain.Ru
 // reminders when the run failed without any node failure event.
 func runNotificationBindings(run domain.Run, node domain.WorkflowNode, runTrigger string) []domain.NotificationBinding {
 	if node.ID != "" {
-		return domain.NodeReminderBindings(domain.WorkflowNotifications(run.WorkflowSnapshot))
+		return domain.NodeReminderBindings(domain.WorkflowNotifications(run.WorkflowSnapshot), locale.Language(run.ExecutionContext.Language))
 	}
 	// Setup/runtime failures may end a LOOP without a node failure event.
 	if runTrigger != "failed" || runHasNodeFailureEvent(run.Events) {
 		return node.Notifications
 	}
-	bindings := domain.NodeReminderBindings(node.Notifications)
+	bindings := domain.NodeReminderBindings(node.Notifications, locale.Language(run.ExecutionContext.Language))
 	for i := range bindings {
 		bindings[i].Scope = "run"
 		bindings[i].Events = []string{"failed"}
@@ -847,15 +864,15 @@ func runHasNodeFailureEvent(events []domain.RunEvent) bool {
 	}
 	return false
 }
-func (r *NotificationsRepo) enqueueTaskNotifications(tx *gorm.DB, sourceType, id, projectID, name, trigger string, at time.Time, bindings []domain.NotificationBinding, result, errorText string) error {
+func (r *NotificationsRepo) enqueueTaskNotifications(tx *gorm.DB, sourceType, id, projectID, name, trigger string, at time.Time, bindings []domain.NotificationBinding, result, errorText string, lang locale.Language) error {
 	for _, binding := range bindings {
 		if !notificationEventSelected(binding, trigger) {
 			continue
 		}
-		values := map[string]string{"project": r.notificationProjectName(tx, projectID), "task.name": name, "status": notificationStatus(trigger, "Task"), "error": errorText, "issue.title": "No linked requirement"}
+		values := map[string]string{"project": r.notificationProjectName(tx, projectID), "task.name": name, "status": notificationStatus(trigger, lang.Text("任务", "Task"), lang), "error": errorText, "issue.title": lang.Text("未关联需求", "No linked requirement")}
 		item := domain.NotificationDelivery{ProjectID: projectID, BotID: binding.BotID, EventType: trigger, SourceType: sourceType, SourceID: id, SourceName: name}
 		key := fmt.Sprintf("%s:%s:%d:%s:%s", sourceType, id, at.UTC().UnixMilli(), trigger, binding.BotID)
-		context := domain.NotificationContext{Values: values, Result: result, Fallback: name + ": " + values["status"] + ". View details on the platform.", SourceType: sourceType}
+		context := domain.NotificationContext{Language: lang, Values: values, Result: result, Fallback: name + lang.Text("：", ": ") + values["status"] + lang.Text("。请在平台查看详情。", ". View the execution in LoopForge."), SourceType: sourceType}
 		if err := r.enqueueNotification(tx, key, binding, context, item, time.Time{}); err != nil {
 			return err
 		}
@@ -871,18 +888,22 @@ func (r *NotificationsRepo) notificationProjectName(tx *gorm.DB, id string) stri
 func notificationEventSelected(binding domain.NotificationBinding, event string) bool {
 	return slices.Contains(binding.Events, event)
 }
-func notificationStatus(trigger, scope string) string {
+func notificationStatus(trigger, scope string, languages ...locale.Language) string {
+	lang := locale.Chinese
+	if len(languages) > 0 {
+		lang = languages[0]
+	}
 	switch trigger {
 	case "succeeded":
-		return scope + " completed"
+		return scope + lang.Text("已完成", " completed")
 	case "failed":
-		return scope + " failed"
+		return scope + lang.Text("失败", " failed")
 	case "cancelled":
-		return scope + " cancelled"
+		return scope + lang.Text("已取消", " cancelled")
 	case "pr_opened":
-		return "PR/MR opened"
+		return lang.Text("PR/MR 已创建", "PR/MR opened")
 	default:
-		return "Needs human action"
+		return lang.Text("需要人工处理", "Human action needed")
 	}
 }
 func (r *NotificationsRepo) enqueueNotification(tx *gorm.DB, key string, binding domain.NotificationBinding, context domain.NotificationContext, item domain.NotificationDelivery, reminderAt time.Time) error {
@@ -939,19 +960,19 @@ func (r *NotificationsRepo) ValidateNotificationBindings(projectID string, bindi
 }
 func (r *NotificationsRepo) validateNotificationBindings(db *gorm.DB, projectID string, bindings []domain.NotificationBinding, task bool) error {
 	if len(bindings) > 3 {
-		return fmt.Errorf("Configure at most 3 notification Bots")
+		return fmt.Errorf("最多配置 3 个通知 Bot")
 	}
 	seen := map[string]bool{}
 	for _, binding := range bindings {
 		if binding.BotID == "" || seen[binding.BotID] {
-			return fmt.Errorf("Notification Bots cannot be empty or duplicated")
+			return fmt.Errorf("通知 Bot 不能为空或重复")
 		}
 		seen[binding.BotID] = true
 		if err := domain.ValidateNotificationBinding(binding); err != nil {
 			return err
 		}
 		if task && (binding.Scope == "run" || notificationEventSelected(binding, "waiting")) {
-			return fmt.Errorf("Scheduled-job notifications only support success or failure")
+			return fmt.Errorf("定时任务通知仅支持成功或失败")
 		}
 		var row notificationBotRow
 		err := db.Where("id = ?", binding.BotID).First(&row).Error
@@ -960,12 +981,12 @@ func (r *NotificationsRepo) validateNotificationBindings(db *gorm.DB, projectID 
 			err = json.Unmarshal(row.Payload, &bot)
 		}
 		if err != nil || !notificationBotUsableInProject(bot, projectID) {
-			return fmt.Errorf("Notification Bot does not belong to the current project")
+			return fmt.Errorf("通知 Bot 不属于当前项目")
 		}
 		// Discord approvals/origin threads do not require a trial-verified
 		// private-chat target; Feishu/DingTalk/WeCom still do.
 		if bot.Target == nil && bot.ChannelKind() != domain.BotChannelDiscord {
-			return fmt.Errorf("Bind a receive chat for the notification Bot first")
+			return fmt.Errorf("请先为通知 Bot 绑定接收会话")
 		}
 	}
 	return nil
@@ -995,6 +1016,7 @@ func (r *NotificationsRepo) EnqueuePROpenedNotifications(run domain.Run, mrs []d
 	}
 	result := "PR/MR：\n" + strings.Join(links, "\n")
 	projectID := notificationRunProject(run)
+	lang := locale.Language(run.ExecutionContext.Language)
 	return r.DB.Transaction(func(tx *gorm.DB) error {
 		for _, binding := range domain.WorkflowNotifications(run.WorkflowSnapshot) {
 			if !notificationEventSelected(binding, "pr_opened") {
@@ -1002,8 +1024,8 @@ func (r *NotificationsRepo) EnqueuePROpenedNotifications(run domain.Run, mrs []d
 			}
 			values := map[string]string{
 				"project": r.notificationProjectName(tx, projectID), "workflow": run.WorkflowSnapshot.Name,
-				"node": "All nodes", "input": run.Input, "status": notificationStatus("pr_opened", "LOOP"),
-				"issue.title": "No linked requirement", "error": "",
+				"node": lang.Text("全部节点", "All nodes"), "input": run.Input, "status": notificationStatus("pr_opened", "LOOP", lang),
+				"issue.title": lang.Text("未关联需求", "No linked requirement"), "error": "",
 			}
 			if run.ExecutionContext.IssueID != "" {
 				if issue, ok := r.issues.issueInTx(tx, run.ExecutionContext.IssueID); ok && issue.ProjectID == projectID {
@@ -1015,11 +1037,11 @@ func (r *NotificationsRepo) EnqueuePROpenedNotifications(run domain.Run, mrs []d
 				SourceType: "run", SourceID: run.ID, SourceName: run.WorkflowSnapshot.Name,
 			}
 			key := fmt.Sprintf("run:%s:pr_opened:%s", run.ID, binding.BotID)
-			tpl := originTemplates["pr_opened"]
+			tpl := lang.Text(originTemplates["pr_opened"], englishOriginTemplates["pr_opened"])
 			if strings.TrimSpace(binding.Template) != "" {
 				tpl = binding.Template
 			}
-			context := domain.NotificationContext{Values: values, Result: result, Fallback: values["status"], SourceType: "run"}
+			context := domain.NotificationContext{Language: lang, Values: values, Result: result, Fallback: values["status"], SourceType: "run"}
 			bind := binding
 			bind.Events = []string{"pr_opened"}
 			bind.Template = tpl
@@ -1116,7 +1138,7 @@ func (r *NotificationsRepo) NotificationDeliveryByPlatformMessage(botID, platfor
 	return item, true
 }
 
-var ErrInteractiveBotAlreadyExists = fmt.Errorf("Each WeCom Bot can have only one enabled conversation config")
+var ErrInteractiveBotAlreadyExists = fmt.Errorf("同一企业微信 Bot 只能有一个启用的对话配置")
 
 var notificationTerminal = []string{"sent", "failed", "cancelled", "expired", "target_unavailable"}
 

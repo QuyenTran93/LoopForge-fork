@@ -42,6 +42,8 @@ type executorModelCatalog struct {
 	CustomModel bool                   `json:"customModel,omitempty"`
 	Models      []executorModelInfo    `json:"models"`
 	Efforts     []executorEffortOption `json:"efforts"`
+	// RunnerDisabled marks a CLI the requested machine does not enable.
+	RunnerDisabled bool `json:"runnerDisabled,omitempty"`
 }
 
 type builtinExecutorModel struct {
@@ -245,6 +247,15 @@ func (h *catalogHandlers) executorModels(c *gin.Context) {
 	if h.engine != nil {
 		statuses = h.engine.ExecutorCLIStatuses(user.ID, projectID)
 	}
+	// A role or step bound to a machine runs only the CLIs that machine enables.
+	var boundRunner *domain.Runner
+	var runnerAccess func(kind string) bool
+	if runnerID := strings.TrimSpace(c.Query("runnerId")); runnerID != "" && projectID != "" {
+		if runner, found := h.repo.Runner(runnerID); found && h.repo.CanUseRunner(runner, projectID, user.ID) {
+			boundRunner = &runner
+			runnerAccess = engine.RunnerExecutorAccess(h.repo, user.ID, projectID, runner.ID)
+		}
+	}
 	for _, engineID := range append([]string{assistantEngineCodeBuddy}, assistantCLIEngines()...) {
 		id := engineID
 		if engineID == assistantEngineClaude {
@@ -254,6 +265,10 @@ func (h *catalogHandlers) executorModels(c *gin.Context) {
 		key, baseURL := assistantEngineCredential(user, engineID)
 		status := statuses[engineID]
 		catalog.Configured = status.Configured
+		if runnerAccess != nil {
+			catalog.Configured = runnerAccess(engineID)
+		}
+		catalog.RunnerDisabled = boundRunner != nil && !boundRunner.SupportsProvider(engineID)
 		catalog.Personal = key != ""
 		catalog.Runners = status.Runners
 		catalog.RunnerNames = status.RunnerNames
@@ -261,7 +276,7 @@ func (h *catalogHandlers) executorModels(c *gin.Context) {
 			catalog.Source = status.Source
 		}
 		catalogs[id] = catalog
-		models, _ := assistantDiscoveredModelsFor(c.Request.Context(), user, engineID)
+		models := assistantDiscoveredModelsFor(c.Request.Context(), user, engineID).models
 		if len(models) == 0 {
 			if engineID != assistantEngineCodeBuddy && !assistantUsesBuiltinModels(user, engineID) {
 				catalog.Models = []executorModelInfo{}

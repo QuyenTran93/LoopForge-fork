@@ -189,7 +189,7 @@ assert.match(empty,/粘贴 Git HTTP\(S\) 链接或 Git SSH 地址[^]*确认分�
 assert.match(empty,/添加第一个仓库/);
 
 // Detail panels.
-same(vm.runInContext("PROJECT_ADMIN_TABS.map(t=>t.id)",ctx),["basic","repos","members","tapd"]);
+same(vm.runInContext("PROJECT_ADMIN_TABS.map(t=>t.id)",ctx),["basic","repos","members","webhooks","tapd"]);
 const draft=ctx.projectDraftFrom(projects[0]);
 same(draft.members.map(m=>m.userId),[2,3,4,5]);
 same([...ctx.projectPeopleIds(draft)],[1,2,3,4,5]);
@@ -235,11 +235,12 @@ same(draft.members.map(m=>m.role),["member","member","member","member"],"missing
   ctx.platformAdmin=undefined;ctx.state.authRequired=false;
 }
 const edit=ctx.projectAdminFormHTML(draft,{creating:false,custom:false,repos:repositories.slice(0,2),saved:projects[0]});
-assert.equal((edit.match(/data-pa-panel="/g)||[]).length,4);
+// basic, repos, members, webhooks (fork), tapd
+assert.equal((edit.match(/data-pa-panel="/g)||[]).length,5);
 assert.match(edit,/name="id" value="agentflow" required readonly/);
 assert.match(edit,/修改 Key/);
 assert.match(edit,/标识用于接口与链接，创建后不可修改/);
-assert.match(edit,/<option value="r1" selected>agent-flow/);
+assert.match(edit,/<option value="r1" selected[^>]*>agent-flow/);
 assert.match(edit,/select name="workflowId"/);
 assert.match(edit,/name="tapdClear"/);
 assert.match(edit,/name="tapdWorkspaceId"/,"projects already using TAPD keep its settings");
@@ -359,7 +360,7 @@ assert.equal(ctx.projectDraftDirty({...draft,tapdClear:true},base),true);
   assert.equal(requests[0].body.integrateBranch,"agentflow/int2");
   assert.match(detailForm.innerHTML,/data-repo-card="r3"[^]*agentflow\/int2/,"edited card re-rendered while focus was inside the form");
   assert.match(detailForm.innerHTML,/data-repo-card="r9"/);
-  assert.match(detailForm.innerHTML,/<option value="r3" selected>/,"default repository select follows the drawer");
+  assert.match(detailForm.innerHTML,/<option value="r3" selected[^>]*>/,"default repository select follows the drawer");
   assert.equal(ctx.state.projectDraft.description,"抽屉打开前输入","unsaved form edits are kept");
   assert.equal(ctx.state.projectDraft.defaultRepositoryId,"r3");
   same(focused,["r3"],"focus moves to the rebuilt edit button");
@@ -519,14 +520,15 @@ assert.equal(ctx.projectDraftDirty({...draft,tapdClear:true},base),true);
     const pending={id:91,projectId:team.id,userId:1,role:"member",status:"pending"};
     ctx.state.projectJoinRequests=[pending];
     let members=[{userId:1,role:"viewer"}];const calls=[];
-    ctx.api=async url=>{calls.push(url);return url==="/api/project-join-requests"?[{...pending,status:"approved",role:"viewer"}]:{...team,members,membersVersion:"fresh"}};
+    ctx.api=async url=>{calls.push(url);return url==="/api/project-join-requests"?[{...pending,status:"approved",role:"viewer",viewerIsProjectMember:members.some(m=>m.userId===1)}]:{...team,members,membersVersion:"fresh"}};
     await ctx.loadProjectJoinRequests(true);
     const approved=ctx.state.data.projects.find(p=>p.id===team.id);
     assert.equal(ctx.projectHasUser(approved,1),true,"approval refreshes the applicant's member cache");
     assert.doesNotMatch(ctx.projectCardHTML(approved,{}),/data-project-join="|申请中/);
     assert.ok(calls.includes("/api/projects/join-team"));
-    members=[];ctx.storeSavedProject({...team,members:[]});
+    members=[];ctx.storeSavedProject({...team,members:[]});calls.length=0;
     await ctx.loadProjectJoinRequests(true);
+    assert.ok(!calls.includes("/api/projects/join-team"),"historical approvals do not fetch a revoked roster");
     const removed=ctx.state.data.projects.find(p=>p.id===team.id);
     assert.equal(ctx.projectHasUser(removed,1),false);
     assert.match(ctx.projectCardHTML(removed,{}),/data-project-join="join-team"/,"removed users can apply again");

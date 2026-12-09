@@ -3,6 +3,7 @@ package notification
 import (
 	"agentflow/internal/botinteraction"
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"context"
 	"crypto/rand"
@@ -297,7 +298,7 @@ func (s *Service) ProcessOne(ctx context.Context) (bool, error) {
 	if item.EventType == "waiting" && item.WaitingPolicy == "event" {
 		run, _ := s.Store.RunState(item.RunID)
 		if waitingNodeStale(run, *item) {
-			item.Content += "\n\nThis message records entering a waiting state; that wait has already ended, so do not act on the old reminder."
+			item.Content += locale.ForMessage(item.Content).Text("\n\n此消息记录进入等待的状态；当前该次等待已结束，无需按旧提醒操作。", "\n\nThis message records entering a waiting state; that wait has already ended, so do not act on the old reminder.")
 		}
 	}
 	if item.ReportState == "pending" {

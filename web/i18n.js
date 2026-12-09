@@ -12,6 +12,7 @@
     const value = next === 'en' ? 'en' : 'vi';
     const current = root.dataset.lang === 'en' ? 'en' : 'vi';
     if (value === current || root.classList.contains('lang-leaving')) return;
+    window.lfLanguageCookie?.(value);
     try { localStorage.setItem('loopforge.lang', value); } catch { /* A blocked store keeps the previous language after reload. */ }
     // Pages that hold unsaved input (the login form) stash it before the reload.
     try { window.dispatchEvent(new Event('loopforge:lang-leave')); } catch { /* Listeners must not block the switch. */ }
@@ -29,7 +30,7 @@
     root.classList.add('lang-leaving');
     let done = false;
     const finish = () => { if (!done) { done = true; location.reload(); } };
-    const indicator = groups[0]?.querySelector(':scope > [data-sliding-indicator]');
+    const indicator = groups.find(group => group.getClientRects().length)?.querySelector(':scope > [data-sliding-indicator]');
     if (indicator) {
       indicator.addEventListener('transitionend', event => {
         if (event.target === indicator && (event.propertyName === 'transform' || event.propertyName === 'width')) finish();
@@ -38,7 +39,10 @@
     setTimeout(finish, 560);
   };
 
-  const dict = (lang === 'vi' ? window.LF_I18N_VI : window.LF_I18N_EN) || {};
+  // Fragment rules only use the main dictionary; EXACT entries (upstream
+  // LF_I18N_EXACT_EN, generated LF_I18N_EXACT_VI) match whole strings only.
+  const mainDict = (lang === 'vi' ? window.LF_I18N_VI : window.LF_I18N_EN) || {};
+  const dict = {...((lang === 'vi' ? window.LF_I18N_EXACT_VI : window.LF_I18N_EXACT_EN) || {}), ...mainDict};
   window.lfT = (zh, en, vi) => {
     if (lang === 'vi') return vi || dict[zh] || en || zh;
     return en || dict[zh] || zh;
@@ -49,6 +53,11 @@
     doc.querySelectorAll('.lang-switch').forEach(group => {
       group.querySelectorAll('[data-lang-value]').forEach(btn => {
         const on = btn.dataset.langValue === current;
+        if (current === 'en') {
+          const chinese = btn.dataset.langValue === 'zh';
+          if (chinese && btn.textContent.trim() === '中') btn.textContent = 'ZH';
+          btn.setAttribute('aria-label', chinese ? 'Chinese' : 'English');
+        }
         btn.classList.toggle('active', on);
         btn.setAttribute('aria-checked', String(on));
         btn.tabIndex = on ? 0 : -1;
@@ -116,7 +125,7 @@
   // Short labels (外观, 保存) are applied only as whole-string matches.
   // Fragment replace of 1–2 character keys produced mixed Chinese/Vietnamese.
   // ≥3 Han, or any Han mixed with Latin (省 Token / 减少 Token / Worker日志).
-  const fragments = Object.keys(dict).filter(k => {
+  const fragments = Object.keys(mainDict).filter(k => {
     const han = (k.match(/[\u3400-\u9fff]/g) || []).length;
     if (han < 1) return false;
     if (han < 3 && !/[A-Za-z]/.test(k)) return false;
@@ -243,6 +252,8 @@
     [counted('(?:共\\s*)?(\\d+)\\s*个任务'), (_, n) => (vi ? `${n} tác vụ` : `${n} task${pl(n, '', 's')}`)],
     [counted('每\\s*(\\d+)\\s*次'), (_, n) => (vi ? `Mỗi ${n} lần chạy` : `Every ${n} run${pl(n, '', 's')}`)],
     [/每\s*(\d+)\s*分钟/g, (_, n) => (vi ? `Mỗi ${n} phút` : `Every ${n} min`)],
+    // A single recent run reads "Last run", not "Last 1 runs" from the 最近 %s 次 template.
+    ...(vi ? [] : [[/^最近\s*1\s*次\s*·\s*/, 'Last run · ']]),
   ];
   const patterns = [
     // LOOP trace detection summary (internal/runeval/sop_detection.go): the fixed
@@ -260,6 +271,9 @@
     [/Last\s*1\s*times?\s*·\s*/g, 'Last run · '],
     [/共\s*(\d+)/g, lang === 'vi' ? 'Tổng $1' : '$1'],
     [/更新于/g, lang === 'vi' ? 'cập nhật lúc' : 'updated'],
+    // Schedule rows: "最近：<time>，<status>" (sync-schedule.js), worded like the 最近：%s template;
+    // the status slot holds Chinese, so that template does not apply.
+    [/^最近[：:]\s*/, lang === 'vi' ? 'Gần nhất: ' : 'Recent: '],
     [/近\s*(\d+)\s*天/g, lang === 'vi' ? 'Gần $1 ngày' : 'Last $1 days'],
     [/最近\s*(\d+)\s*天/g, lang === 'vi' ? '$1 ngày gần đây' : 'Last $1 days'],
     [/成功率/g, lang === 'vi' ? 'Tỷ lệ thành công' : 'Success rate'],
@@ -360,6 +374,8 @@
     ? `${n} người đã phát biểu${partial ? ', một số người phát biểu trước đó không được ghi lại' : ''}`
     : `${nword(n, 'person', 'people')} spoke${partial ? ', some earlier speakers were not recorded' : ''}`);
   const W = (en, viText) => (vi ? viText : en);
+  const CODEBUDDY_SITE_LABELS = { 国际站: 'International', 国内站: 'Mainland China', iOA: 'iOA' };
+  const CODEBUDDY_SITE_LABELS_VI = { 国际站: 'Quốc tế', 国内站: 'Trung Quốc đại lục', iOA: 'iOA' };
   const wrapped = [
     // First, so a cause ending in 不存在 etc. is not taken for a reference by the rules below.
     [new RegExp(`共享任务引用资产不可用：共享 ${REF} 失败：(.+?)(?=\\s*$)`), (_, ref, cause) => `${SHARED_REF}${W('failed to share', 'chia sẻ thất bại')} ${ref}: ${shareCause(cause)}`],
@@ -371,6 +387,21 @@
     [new RegExp(`共享任务引用资产不可用：${REF} 不存在(?=\\s*$)`), (_, ref) => `${SHARED_REF}${W(`${ref} doesn't exist`, `${ref} không tồn tại`)}`],
     [/共享任务引用资产不可用：最多引用 (\d+) 个资产(?=\s*$)/, (_, n) => `${SHARED_REF}${W(`a task can reference up to ${n} assets`, `một tác vụ chỉ có thể tham chiếu tối đa ${n} tài sản`)}`],
     [/共享任务引用资产不可用：直接引用列表与共享版本不一致(?=\s*$)/, () => `${SHARED_REF}${W("the referenced assets don't match the shared version", 'danh sách tài sản được tham chiếu không khớp với phiên bản đã chia sẻ')}`],
+    [/CodeBuddy 企业服务拒绝了 API Key（HTTP (\d{3})）。请核对企业版本、服务地址、密钥和模型权限，再测试连接。(?=\s*$)/, (_, status) => W(`The CodeBuddy enterprise service rejected the API key (HTTP ${status}). Check the edition, service URL, API key, and model permissions, then test the connection again.`, `Dịch vụ CodeBuddy doanh nghiệp đã từ chối API Key (HTTP ${status}). Hãy kiểm tra phiên bản, địa chỉ dịch vụ, API Key và quyền model rồi kiểm tra kết nối lại.`)],
+    [/自定义网关拒绝了 CodeBuddy API Key（HTTP (\d{3})）。请核对网关的 Base URL、密钥和模型权限，再测试连接。(?=\s*$)/, (_, status) => W(`The custom gateway rejected the CodeBuddy API key (HTTP ${status}). Check the gateway Base URL, API key, and model permissions, then test the connection again.`, `Gateway tùy chỉnh đã từ chối CodeBuddy API Key (HTTP ${status}). Hãy kiểm tra Base URL của gateway, API Key và quyền model rồi kiểm tra kết nối lại.`)],
+    [/(国际站|国内站|iOA)拒绝平台共享 CodeBuddy API Key（HTTP (\d{3})）。请联系管理员检查签发站点与模型权限。(?=\s*$)/, (_, site, status) => W(`The ${CODEBUDDY_SITE_LABELS[site]} site rejected the shared CodeBuddy API key (HTTP ${status}). Ask a platform administrator to check the issuing site and model permissions.`, `Trang ${CODEBUDDY_SITE_LABELS_VI[site]} đã từ chối CodeBuddy API Key dùng chung (HTTP ${status}). Hãy nhờ quản trị viên nền tảng kiểm tra trang cấp Key và quyền model.`)],
+    [/CodeBuddy API Key 在(国际站|国内站|iOA)(鉴权失败|拒绝访问，请同时确认 Key 的模型权限)（HTTP (\d{3})）。Key 只在签发站点有效。请在个人配置核对站点和密钥，再测试连接。(?=\s*$)/, (_, site, detail, status) => {
+      const denied = detail.startsWith('拒绝访问');
+      if (vi) {
+        const result = denied ? 'từ chối truy cập' : 'không xác thực được API Key';
+        const checks = denied ? 'trang cấp Key, API Key và quyền model' : 'trang cấp Key và API Key';
+        return `Trang ${CODEBUDDY_SITE_LABELS_VI[site]} của CodeBuddy ${result} (HTTP ${status}). Key CodeBuddy chỉ dùng được trên trang đã cấp nó. Trong Cài đặt cá nhân, hãy kiểm tra ${checks} rồi kiểm tra kết nối lại.`;
+      }
+      const result = denied ? 'denied access' : 'could not authenticate the API key';
+      const checks = denied ? 'issuing site, API key, and model permissions' : 'issuing site and API key';
+      return `The CodeBuddy ${CODEBUDDY_SITE_LABELS[site]} site ${result} (HTTP ${status}). CodeBuddy keys only work on the site that issued them. In Personal settings, check the ${checks}, then test the connection again.`;
+    }],
+    [/执行机器需升级至 (\S+) 才能使用 CodeBuddy 企业域(?=\s*$)/, (_, version) => W(`Update Runner to ${version} or later to use CodeBuddy enterprise domains`, `Cần nâng cấp Runner lên ${version} trở lên để dùng tên miền doanh nghiệp CodeBuddy`)],
     // Chat home: the count or the name is filled in, so no dictionary key can match.
     [/^执行机器：(.+)$/, (_, name) => `${W('Runner', 'Runner')}: ${placeholder(name)}`],
     [/^运行环境：(.+)$/, (_, name) => `${W('Environment', 'Môi trường')}: ${placeholder(name)}`],
@@ -397,6 +428,7 @@
     [/^查看会话参与人，(\d+) 人发过言(，部分历史发言人未记录)?$/, (_, n, partial) => W(`View participants, ${spoke(n, partial)}`, `Xem người tham gia, ${spoke(n, partial)}`)],
     [/^(\d+) 人发过言(，部分历史发言人未记录)?$/, (_, n, partial) => spoke(n, partial)],
     [/^你不是「(.+)」的成员，不能在这个项目里对话。请项目 Owner 把你加入项目，或先用「个人对话」。$/, (_, name) => W(`You aren't a member of “${name}”, so you can't chat in this project. Ask the owner to add you, or start from a personal chat.`, `Bạn không phải thành viên của “${name}” nên không thể trò chuyện trong dự án này. Hãy nhờ Owner thêm bạn vào dự án, hoặc dùng “Trò chuyện cá nhân” trước.`)],
+    [/^你不是「(.+)」的成员，只能查看这个会话。加入项目后可以继续聊。$/, (_, name) => W(`This conversation is read-only. Join “${name}” to reply.`, `Cuộc trò chuyện này chỉ xem được. Hãy tham gia “${name}” để trả lời.`)],
     [/^你不是「(.+)」的 Owner，不能为它绑定仓库。请新建自己的项目并绑定，或关闭「绑定仓库」继续体验。$/, (_, name) => W(`You aren't the owner of “${name}”, so you can't link a repository to it. Create your own project and link it, or turn off “Link repository” to continue.`, `Bạn không phải Owner của “${name}” nên không thể liên kết kho mã cho dự án này. Hãy tạo dự án của riêng bạn và liên kết, hoặc tắt “Liên kết kho mã” để tiếp tục.`)],
     [/^由 Runner 在所选机器上执行。会话已绑定到 (.+)。$/, (_, name) => W(`Runs on the selected machine via Runner. This conversation is bound to ${placeholder(name)}.`, `Chạy trên máy đã chọn thông qua Runner. Cuộc trò chuyện đã gắn với ${placeholder(name)}.`)],
     [/^由平台托管的执行环境运行。会话已绑定到 (.+)。$/, (_, name) => W(`Runs in the platform-hosted environment. This conversation is bound to ${placeholder(name)}.`, `Chạy trong môi trường do nền tảng lưu trữ. Cuộc trò chuyện đã gắn với ${placeholder(name)}.`)],
@@ -427,8 +459,12 @@
   // node fires the observer again, and that second pass must not run the fragment rules over it.
   const wrappedDone = new Set();
 
+  // Labels added for product chrome. A requirement or role titled the same way
+  // stays as typed; product surfaces still go through translate().
+  const productOnly = window.LF_I18N_PRODUCT_ONLY || {};
   function translateExact(text) {
     const trimmed = text && text.trim();
+    if (trimmed && Object.prototype.hasOwnProperty.call(productOnly, trimmed)) return text;
     return trimmed && Object.prototype.hasOwnProperty.call(dict, trimmed) && dict[trimmed] && !HAN_CHARS.test(dict[trimmed])
       ? text.replace(trimmed, dict[trimmed]) : text;
   }
@@ -478,6 +514,7 @@
     return out;
   }
   window.lfTranslate = translate;
+  window.lfTranslateExact = translateExact;
 
   function skippedHard(el) {
     return !el || (SKIP.has(el.tagName) && el.tagName !== 'PRE' && el.tagName !== 'CODE' && el.tagName !== 'TEXTAREA');
@@ -521,9 +558,9 @@
     }
     if (skippedHard(parent)) return;
     const text = node.nodeValue;
-    const inline = window.LF_I18N_INLINE_EN;
+    const inline = lang === 'vi' ? window.LF_I18N_INLINE_VI : window.LF_I18N_INLINE_EN;
     const next = closestAcrossShadow(parent, DATA_SEL) ? translateExact(text)
-      : lang === 'en' && inline && Object.hasOwn(inline, text) ? inline[text] : translate(text);
+      : inline && Object.hasOwn(inline, text) ? inline[text] : translate(text);
     if (next !== node.nodeValue) node.nodeValue = next;
   }
   function translateAttrs(el) {
@@ -532,7 +569,9 @@
       if (el.getAttribute && skipAttr(el, name)) continue;
       const value = el.getAttribute && el.getAttribute(name);
       if (value && HAN.test(value)) {
-        const next = dataAttr(el, name) ? translateExact(value) : translate(value);
+        const buildTitle = name === 'title' && el.classList.contains('loopforge-build');
+        const next = buildTitle ? value.replace(/^镜像版本 /, 'Build commit ')
+          : dataAttr(el, name) ? translateExact(value) : translate(value);
         if (next !== value) el.setAttribute(name, next);
       }
     }
@@ -612,6 +651,8 @@
     if (root.nodeType === 11) walkShadowRoot(root);
     else walk(root);
   };
+  // Upstream name for the same hook (chatbot prompt editor shadow roots).
+  window.lfTranslateRoot = window.lfI18nObserve;
   function translateTitle() {
     const next = translate(doc.title);
     if (next !== doc.title) doc.title = next;

@@ -34,7 +34,7 @@ const analytics = {
   ],
 };
 
-async function deliveryPage(t, { lang = '', scope = 'project' } = {}) {
+async function deliveryPage(t, { lang = 'zh', scope = 'project' } = {}) {
   const app = await loadApp({ lang });
   t.after(app.close);
   app.evaluate(`
@@ -93,9 +93,9 @@ for (const scope of ['project', 'user']) {
     const expected = scope === 'project' ? [TITLE, LOOP, PROJECT] : [TITLE, LOOP];
     for (const name of expected) assert.ok(skipped.includes(name), `${name} is shown as typed`);
     assert.ok(skipped.some(text => text.includes(OWNER)), 'owner name is shown as typed');
-    // The dictionary would otherwise rewrite these names fragment by fragment.
-    assert.notEqual(window.lfTranslate(TITLE), TITLE);
-    assert.notEqual(window.lfTranslate(`alice(${OWNER})`), `alice(${OWNER})`);
+    // Upstream's dictionary would rewrite these names fragment by fragment; the
+    // fork's fragment rules already leave them alone, and the marks above still
+    // keep them out of the translation pass.
     const row = document.querySelector('#obsBody tr[data-edit-issue="gh-shop-1"]');
     assert.equal(row.cells[3].textContent, 'LOOP succeeded');
     assert.equal(row.cells[7].textContent, '1 run');
@@ -112,7 +112,7 @@ test('English funnel and owner charts label the canvas in English', async t => {
   const funnel = plain(app.evaluate(`(()=>{const o=obsFunnelOption(obsDeliveryStages(),obsChartFormatters(OBS_THEME_PRESETS.light,true));
     return {axis:o.yAxis.data,label:o.series[0].label.formatter({dataIndex:3}),tip:o.tooltip.formatter({dataIndex:3})}})()`));
   assert.deepEqual(funnel.axis, stages);
-  assert.equal(funnel.label, '1');
+  assert.match(funnel.label, /\{v\|1\}.*biggest drop/);
   assert.match(funnel.tip, /Requirements/);
   assert.doesNotMatch(funnel.label + funnel.tip, HAN);
   const owners = plain(app.evaluate(`(()=>{const o=obsOwnersOption(obsOwnerRows(),obsChartFormatters(OBS_THEME_PRESETS.light,true));
@@ -125,6 +125,7 @@ test('Chinese 统计 → 交付 keeps its Chinese copy', async t => {
   const app = await deliveryPage(t);
   const view = app.document.querySelector('#observabilityView');
   assert.match(view.querySelector('.obs-insights').textContent, /1 \/ 3 单已交付 · 1 单进行中/);
+  assert.match(view.querySelector('.obs-insights').textContent, /阶段降幅最大的是「有 PR 的单 → 有 PR 合入的单」（1 单）/);
   assert.deepEqual(plain(app.evaluate('obsDeliveryStages()')).map(s => s.name), ['有执行的单', 'LOOP 成功 / 对话已提 PR', '有 PR 的单', '有 PR 合入的单', '已交付']);
   const row = app.document.querySelector('#obsBody tr[data-edit-issue="issue-3"]');
   assert.equal(row.cells[0].textContent, '工蜂 #3');

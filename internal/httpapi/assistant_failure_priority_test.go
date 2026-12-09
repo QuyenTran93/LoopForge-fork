@@ -170,7 +170,7 @@ func TestAssistantFailureUsesOnlyObservedProviderStatus(t *testing.T) {
 		t.Fatalf("previous attempt supplied a status for a later failure: %+v", f)
 	}
 	runner := assistantAuthFailure("codex", true, "status 403 Forbidden")
-	if f := classifyAssistantFailure(t.Context(), runner); f.Code != "PERMISSION_DENIED" || !strings.Contains(f.Message, "execution machine") || strings.Contains(f.Message, "API Key") {
+	if f := classifyAssistantFailure(t.Context(), runner); f.Code != "PERMISSION_DENIED" || !strings.Contains(f.Message, "执行机器") || strings.Contains(f.Message, "API Key") {
 		t.Fatalf("runner guidance = %+v", f)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"github.com/gin-gonic/gin"
 )
@@ -36,12 +37,12 @@ const (
 func (h *assistantHandlers) listTasks(c *gin.Context) {
 	current, ok := h.requestUser(c.Request, true)
 	if !ok {
-		c.JSON(401, gin.H{"error": "Sign in before using the AI assistant"})
+		c.JSON(401, gin.H{"error": "请先登录后使用 AI 助手"})
 		return
 	}
 	items, err := listAssistantTasks(h.repo, current.ID)
 	if err != nil {
-		c.JSON(500, gin.H{"error": "Failed to read scheduled task"})
+		c.JSON(500, gin.H{"error": "读取定时任务失败"})
 		return
 	}
 	if projectID := strings.TrimSpace(c.Query("projectId")); projectID != "" {
@@ -71,7 +72,7 @@ func (h *assistantHandlers) listTasks(c *gin.Context) {
 func (h *assistantHandlers) putTask(c *gin.Context) {
 	current, ok := h.requestUser(c.Request, true)
 	if !ok {
-		c.JSON(401, gin.H{"error": "Sign in before using the AI assistant"})
+		c.JSON(401, gin.H{"error": "请先登录后使用 AI 助手"})
 		return
 	}
 	var in assistantTask
@@ -85,15 +86,15 @@ func (h *assistantHandlers) putTask(c *gin.Context) {
 		return
 	}
 	if task.ProjectID == "" {
-		c.JSON(400, gin.H{"error": "Select a project in the top bar before saving a scheduled task"})
+		c.JSON(400, gin.H{"error": "请先在顶栏选择项目后再保存定时任务"})
 		return
 	}
 	if _, ok := h.repo.Project(task.ProjectID); !ok {
-		c.JSON(404, gin.H{"error": "Project not found"})
+		c.JSON(404, gin.H{"error": "项目不存在"})
 		return
 	}
 	if !h.workbenchProjectAllowed(c, task.ProjectID, current.ID) {
-		c.JSON(403, gin.H{"error": "No access to this project"})
+		c.JSON(403, gin.H{"error": "无权访问项目"})
 		return
 	}
 	if len(task.References) > 0 {
@@ -113,6 +114,7 @@ func (h *assistantHandlers) putTask(c *gin.Context) {
 			return
 		}
 	}
+	task.Language = string(locale.Request(c.Request))
 	task.NotificationSnapshot = existing.NotificationSnapshot
 	task.NotificationResult = existing.NotificationResult
 	if existing.ID != "" {
@@ -123,7 +125,7 @@ func (h *assistantHandlers) putTask(c *gin.Context) {
 		task.SessionID = existing.SessionID
 	}
 	if err := saveAssistantTask(h.repo, current.ID, task); err != nil {
-		c.JSON(500, gin.H{"error": "Failed to save scheduled task"})
+		c.JSON(500, gin.H{"error": "保存定时任务失败"})
 		return
 	}
 	c.JSON(200, task)
@@ -132,13 +134,13 @@ func (h *assistantHandlers) putTask(c *gin.Context) {
 func (h *assistantHandlers) deleteTask(c *gin.Context) {
 	current, ok := h.requestUser(c.Request, true)
 	if !ok {
-		c.JSON(401, gin.H{"error": "Sign in before using the AI assistant"})
+		c.JSON(401, gin.H{"error": "请先登录后使用 AI 助手"})
 		return
 	}
 	id := c.Param("id")
 	task, _ := h.repo.AssistantTask(current.ID, id)
 	if err := deleteAssistantTask(h.repo, current.ID, id); err != nil {
-		c.JSON(404, gin.H{"error": "Scheduled task not found"})
+		c.JSON(404, gin.H{"error": "定时任务不存在"})
 		return
 	}
 	if strings.TrimSpace(task.SessionID) != "" {
@@ -151,7 +153,7 @@ func (h *assistantHandlers) deleteTask(c *gin.Context) {
 func (h *assistantHandlers) runTaskNow(c *gin.Context) {
 	current, ok := h.requestUser(c.Request, true)
 	if !ok {
-		c.JSON(401, gin.H{"error": "Sign in before using the AI assistant"})
+		c.JSON(401, gin.H{"error": "请先登录后使用 AI 助手"})
 		return
 	}
 	user, ok := h.repo.User(current.ID)
@@ -167,11 +169,11 @@ func (h *assistantHandlers) runTaskNow(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		c.JSON(404, gin.H{"error": "Scheduled task not found"})
+		c.JSON(404, gin.H{"error": "定时任务不存在"})
 		return
 	}
 	if _, loaded := h.active.Load(assistantTaskActiveKey(task.ID, current.ID)); loaded {
-		c.JSON(429, gin.H{"error": "This scheduled task is running; try again later"})
+		c.JSON(429, gin.H{"error": "该定时任务正在运行，请稍后重试"})
 		return
 	}
 	go h.runStoredAssistantTask(user, task)
@@ -206,7 +208,7 @@ func (h *assistantHandlers) tickAssistantTasks() {
 
 func (h *assistantHandlers) runStoredAssistantTask(user domain.User, task assistantTask) {
 	defer inflightTasks.Add()()
-	ctx := withAssistantSessionOrigin(context.Background(), domain.AssistantSourceScheduled, task.ID)
+	ctx := withAssistantSessionOrigin(locale.WithContext(context.Background(), locale.Language(task.Language)), domain.AssistantSourceScheduled, task.ID)
 	if err := h.executeAssistantTask(ctx, user, &task); err != nil {
 		if errors.Is(err, errAssistantBusy) {
 			return
@@ -272,11 +274,11 @@ func (h *assistantHandlers) executeAssistantTask(ctx context.Context, user domai
 	machineOffline := machine.ID != "" && machine.Status != domain.RunnerStatusOnline
 	fail := func(msg string) error {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			task.LastStatus, task.LastError = "error", "Scheduled task execution timed out"
+			task.LastStatus, task.LastError = "error", "定时任务执行超时"
 			return context.DeadlineExceeded
 		}
 		if machineOffline {
-			msg = fmt.Sprintf("Default execution machine %s is offline. %s", firstNonEmpty(machine.Name, machine.ID), msg)
+			msg = fmt.Sprintf("默认执行机器 %s 已离线。%s", firstNonEmpty(machine.Name, machine.ID), msg)
 		}
 		task.LastStatus, task.LastError = "error", msg
 		return errors.New(msg)
@@ -289,7 +291,7 @@ func (h *assistantHandlers) executeAssistantTask(ctx context.Context, user domai
 	} else {
 		if key, _ := assistantEngineCredential(user, engine); key == "" {
 			if machineOffline {
-				return fail(fmt.Sprintf("No %s API Key configured. Start the Runner, or enter a Key in personal settings and retry", assistantEngineLabel(engine)))
+				return fail(fmt.Sprintf("未配置 %s API Key。请启动 Runner，或在个人配置中填写 Key 后重试", assistantEngineLabel(engine)))
 			}
 			if assistantModelUnspecified(model) {
 				return fail(errFeatureCredentials.Error())
@@ -305,8 +307,9 @@ func (h *assistantHandlers) executeAssistantTask(ctx context.Context, user domai
 	prevSession := strings.TrimSpace(task.SessionID)
 	sessionID := newAssistantSessionID()
 	now := time.Now().UTC()
-	prompt := assistantMessage{Role: "user", Content: scheduledAssistantPrompt(*task, mode), AuthorID: user.ID, AuthorName: user.LoginName, CreatedAt: now, References: messageReferences}
-	pending := assistantConversation{ID: sessionID, Title: "Schedule · " + task.Name, ProjectID: task.ProjectID, Model: model, Executor: cliEngine, ExecutionTarget: target, Source: origin.Source, TaskID: origin.TaskID, Messages: []assistantMessage{prompt}}
+	lang := locale.FromContext(ctx)
+	prompt := assistantMessage{Role: "user", Content: scheduledAssistantPrompt(*task, mode, lang), AuthorID: user.ID, AuthorName: user.LoginName, CreatedAt: now, References: messageReferences}
+	pending := assistantConversation{ID: sessionID, Title: lang.Text("定时 · ", "Scheduled · ") + task.Name, ProjectID: task.ProjectID, Model: model, Executor: cliEngine, ExecutionTarget: target, Source: origin.Source, TaskID: origin.TaskID, Messages: []assistantMessage{prompt}}
 	// A pinned conversation continues while it belongs to this job and its
 	// bound runner remains authorized. A fresh conversation may use the fallback.
 	if id := policy.Continue; id != "" {
@@ -320,6 +323,7 @@ func (h *assistantHandlers) executeAssistantTask(ctx context.Context, user domai
 		}
 	}
 	req := assistantRequest{
+		language:        lang,
 		ApprovalMode:    AssistantApprovalAuto,
 		ProjectID:       task.ProjectID,
 		SessionID:       sessionID,
@@ -331,9 +335,9 @@ func (h *assistantHandlers) executeAssistantTask(ctx context.Context, user domai
 	g := domain.AssistantGeneration{StartedAt: now, ActorID: user.ID, ActorName: user.LoginName, ID: newAssistantSessionID(), SessionID: sessionID, UserID: user.ID, ProjectID: task.ProjectID, Status: "running", Events: []domain.AssistantGenerationEvent{}, MessageCount: len(req.Messages)}
 	if err := h.repo.BeginAssistantGeneration(g, pending); err != nil {
 		if policy.Continue == sessionID {
-			_ = fail("Pinned session is in use or was updated: " + err.Error())
+			_ = fail("固定会话正在使用中或已更新：" + err.Error())
 		} else {
-			_ = fail("Cannot create scheduled-task session")
+			_ = fail("无法创建定时任务会话")
 		}
 		return err
 	}
@@ -356,7 +360,7 @@ func (h *assistantHandlers) executeAssistantTask(ctx context.Context, user domai
 		return fail(err.Error())
 	}
 	if err != nil && machineOffline {
-		return fail("Failed using the personal API Key." + err.Error())
+		return fail("使用个人 API Key 执行失败。" + err.Error())
 	}
 	return err
 }
@@ -382,7 +386,7 @@ func (h *assistantHandlers) readScheduledTurn(user domain.User, task *assistantT
 		if latest, found := h.readGeneration(user.ID, g.SessionID); found && latest.ID == g.ID {
 			msg = firstNonEmpty(msg, latest.Error)
 		}
-		return fail(firstNonEmpty(strings.TrimSpace(msg), "no result returned"))
+		return fail(firstNonEmpty(strings.TrimSpace(msg), "未返回结果"))
 	}
 	var content struct {
 		Message string           `json:"message"`
@@ -408,12 +412,12 @@ func (h *assistantHandlers) readScheduledTurn(user domain.User, task *assistantT
 	task.NotificationResult = domain.NotificationText(raw, 18000)
 	task.LastMessage = truncateRunes(message, 400)
 	if message == "" && len(content.Drafts) == 0 {
-		return fail("no result returned")
+		return fail("未返回结果")
 	}
 	// Nobody confirms an unattended run: a write left as a card failed.
 	for _, draft := range content.Drafts {
 		if !draft.Saved {
-			return fail("Some platform writes were not persisted")
+			return fail("部分平台写入未落库")
 		}
 	}
 	task.LastStatus, task.LastError = "ok", ""
@@ -426,20 +430,23 @@ func (h *assistantHandlers) readScheduledTurn(user domain.User, task *assistantT
 	return nil
 }
 
-func scheduledAssistantPrompt(task assistantTask, mode assistantExecMode) string {
-	prefix := "This is the current project \"" + task.ProjectID + "\" unattended scheduled task \"" + task.Name + "\". Call currently installed project and personal MCP servers and agentflow__* platform tools directly; reads and writes take effect immediately. For issues_save put the issue id in body.id (path.id may be set too)." +
-		"Nobody answers questions or confirms actions during the run: do not ask the user or wait for confirmation. On ambiguity, take the most reasonable lowest-impact interpretation and state your assumptions in the report; skip items whose conditions are unmet, explain why, and continue with the rest." +
-		"Unless the prompt explicitly requires it, do not create or modify sandboxes, roles, LOOPs, projects, or other platform config just to finish the task." +
-		"To view, review, or merge a GitHub PR or close an Issue, call workbench_workspace_open first, then use gh directly (the platform supplies tokens per host); for other APIs use git credential fill per host. Do not print tokens in output." +
-		"After everything finishes, report results in natural language."
-	if mode.DeferSOP {
-		prefix += " Do not call issues_dispatch, runs_start, schedule_jobs_run, or schedule_jobs_save; create a separate trigger task when a LOOP dispatch is needed."
-	} else {
-		prefix += " Uses the same tools and execution permissions as Full access mode in the home AI chat; follow the prompt and complete the task with LOOP, platform, workspace, and browser tools."
-		prefix += " When starting, dispatching, or retrying a LOOP, call platform tools directly and keep the returned run ID. To wait for LOOP results, use agentflow__runs_wait with path.id set to the runId from the dispatch result (runs_start returns id)." +
-			"Continue waiting on the same run only when timedOut=true. After a terminal state (succeeded, failed, cancelled) or waiting/paused, stop waiting and report honestly; use runs_get when you need the reason."
+func scheduledAssistantPrompt(task assistantTask, mode assistantExecMode, languages ...locale.Language) string {
+	if len(languages) > 0 && languages[0] == locale.English {
+		return englishScheduledPrompt(task, mode)
 	}
-	return prefix + " Execute the following prompt verbatim.\n" + task.Prompt + domain.NotificationAIInstructions(task.Notifications)
+	prefix := "这是当前项目「" + task.ProjectID + "」下的无人值守定时任务「" + task.Name + "」。直接调用当前项目和个人已安装的 MCP，以及 agentflow__* 平台工具，读写立即生效。issues_save 把需求 id 放在 body.id（也可同时放 path.id）。" +
+		"运行期间没有人回答问题或确认操作：不要向用户提问或等待确认，有歧义时按最合理、影响最小的理解执行并在汇报里写明假设；某项条件不满足时跳过该项并说明原因，继续处理其余项。" +
+		"除非提示词明确要求，不要为完成任务新建或修改沙箱、角色、LOOP、项目等平台配置。" +
+		"要查看、审查、合并 GitHub 的 PR 或关闭 Issue 时，先调用 workbench_workspace_open 进入工作区，直接用 gh（平台按主机提供令牌），其他 API 用 git credential fill 按主机取令牌；不要在输出里打印令牌。" +
+		"全部完成后用自然语言汇报结果。"
+	if mode.DeferSOP {
+		prefix += " 不要调用 issues_dispatch、runs_start、schedule_jobs_run、schedule_jobs_save；需要派发 LOOP 时请单独创建触发任务。"
+	} else {
+		prefix += " 与主页 AI 对话的完全权限模式使用相同的工具和执行权限；按提示词调用 LOOP、平台工具、工作区及浏览器工具完成任务。"
+		prefix += " 启动、派发或重试 LOOP 时直接调用平台工具并保留返回的运行 ID。需要等待 LOOP 结果时，用 agentflow__runs_wait，path.id 填派发结果的 runId（runs_start 返回 id）。" +
+			"只有 timedOut=true 才继续等待同一运行。收到终态（succeeded、failed、cancelled）或 waiting、paused 后结束等待并如实汇报，必要时用 runs_get 查看原因。"
+	}
+	return prefix + " 按下面的提示词原文执行。\n" + task.Prompt + domain.NotificationAIInstructions(task.Notifications)
 }
 
 func normalizeAssistantTask(in assistantTask, existing assistantTask) (assistantTask, error) {
@@ -450,25 +457,25 @@ func normalizeAssistantTask(in assistantTask, existing assistantTask) (assistant
 	in.ProjectID = strings.TrimSpace(in.ProjectID)
 	in.Cron = strings.TrimSpace(in.Cron)
 	if in.Name == "" || in.Prompt == "" {
-		return in, errors.New("Enter a task name and instructions")
+		return in, errors.New("请填写任务名称和指令")
 	}
 	if in.ProjectID == "" {
-		return in, errors.New("Select a project in the top bar before saving a scheduled task")
+		return in, errors.New("请先在顶栏选择项目后再保存定时任务")
 	}
 	if len([]rune(in.Name)) > 80 {
-		return in, errors.New("Task name too long")
+		return in, errors.New("任务名称过长")
 	}
 	if in.Cron != "" {
 		if _, err := parseAssistantCron(in.Cron); err != nil {
-			return in, errors.New("Invalid cron expression; need 5 fields (min hour day month weekday, UTC+8), e.g. 0 * * * *")
+			return in, errors.New("Cron 表达式无效，需为 5 段（分 时 日 月 周，东八区），例如 0 * * * *")
 		}
 		in.IntervalSec = 0
 	} else {
 		if in.IntervalSec < assistantTaskMinInterval {
-			return in, errors.New("Interval must be at least 60 seconds, or use a cron expression")
+			return in, errors.New("间隔至少 60 秒，或改用 Cron 表达式")
 		}
 		if in.IntervalSec > assistantTaskMaxInterval {
-			return in, errors.New("interval too long")
+			return in, errors.New("间隔过长")
 		}
 	}
 	now := time.Now().UTC()
@@ -549,7 +556,7 @@ func scheduledRunModel(ctx context.Context, requested string, user domain.User) 
 	} else if model := assistantAllowedUserModel(requested, assistantModelCatalog{}, user); model == requested {
 		return model, nil
 	}
-	return "", fmt.Errorf("Scheduled-task model %s is unavailable under the owner's account, so this run did not start; pick an available model in the scheduled task", requested)
+	return "", fmt.Errorf("定时任务指定的模型 %s 在负责人的账号下不可用，本次没有运行；请在定时任务里改选可用的模型", requested)
 }
 
 func truncateRunes(text string, max int) string {

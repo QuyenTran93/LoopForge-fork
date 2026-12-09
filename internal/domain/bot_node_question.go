@@ -1,16 +1,28 @@
 package domain
 
+import "agentflow/internal/locale"
+
 // NodeAnswerHint tells a chat how to answer a node question. DingTalk does
 // not report which message a reply quotes, so it only offers the prefix.
-// Producer prefix is always "How to reply:" (botinteraction consumers match it;
-// parsers may also accept legacy "回答方式：").
-func NodeAnswerHint(channel, chatType string) string {
-	hint := `send "Answer: your reply"`
+// The hint always starts with "回答方式：" or, in English, "How to reply:";
+// botinteraction consumers match those prefixes.
+func NodeAnswerHint(channel, chatType string, languages ...locale.Language) string {
+	if len(languages) > 0 && languages[0] == locale.English {
+		hint := "Send “Answer: your answer”"
+		if chatType == "group" {
+			hint = "Mention the bot and send “Answer: your answer”"
+		}
+		if channel != BotChannelDingTalk {
+			hint += " or reply to this message"
+		}
+		return "How to reply: " + hint + ". The node will continue with your answer."
+	}
+	hint := "发送「回答：你的答案」"
 	if chatType == "group" {
-		hint = `@me send "Answer: your reply"`
+		hint = "@我 发送「回答：你的答案」"
 	}
 	if channel != BotChannelDingTalk {
-		hint += ", or reply by quoting this message"
+		hint += "，或引用本条消息回复"
 	}
-	return "How to reply: " + hint + ". The answer is submitted to this node and the flow continues."
+	return "回答方式：" + hint + "。答案会提交给这个节点，节点按流程继续。"
 }

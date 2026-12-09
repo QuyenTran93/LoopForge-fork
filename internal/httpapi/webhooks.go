@@ -316,11 +316,11 @@ func (h *webhooksHandlers) rotateSecret(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(200, gin.H{
-		"secret":               secret,
-		"secretPrefix":         prefix,
-		"secretVersion":        ver,
-		"previousSecretGrace":  domain.WebhookSecretGrace.String(),
-		"previousSecretUntil":  time.Now().UTC().Add(domain.WebhookSecretGrace),
+		"secret":              secret,
+		"secretPrefix":        prefix,
+		"secretVersion":       ver,
+		"previousSecretGrace": domain.WebhookSecretGrace.String(),
+		"previousSecretUntil": time.Now().UTC().Add(domain.WebhookSecretGrace),
 	})
 }
 

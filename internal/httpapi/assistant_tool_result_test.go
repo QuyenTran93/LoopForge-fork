@@ -10,6 +10,7 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"agentflow/internal/tracker"
@@ -24,8 +25,11 @@ func TestAssistantStreamKeepsSubAgentProseOutOfReply(t *testing.T) {
 	if len(events) != 3 || events[0].Kind != "thinking" || events[1].Kind != "agentText" || events[2].Kind != "tool" || events[2].ID != "sub-read" || events[2].Parent != "agent-call" {
 		t.Fatalf("sub-agent events=%+v", events)
 	}
+	delta := assistantStreamEvents(`{"type":"stream_event","parent_tool_use_id":"agent-call","event":{"type":"content_block_delta","block_id":"child-reply","delta":{"type":"text_delta","text":"Child progress"}}}`)
+	if len(delta) != 1 || delta[0].Kind != "agentText" || delta[0].Parent != "agent-call" || delta[0].ID != "child-reply" || delta[0].Text != "Child progress" || delta[0].Full {
+		t.Fatalf("sub-agent text delta=%+v", delta)
+	}
 	for _, line := range []string{
-		`{"type":"stream_event","parent_tool_use_id":"agent-call","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"NO_EXEC_TOOL"}}}`,
 		`{"type":"stream_event","parent_tool_use_id":"agent-call","event":{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"message\":"}}}`,
 		`{"type":"stream_event","parent_tool_use_id":"agent-call","event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"sub-reply","name":"mcp__agentflow_session__submit_assistant_reply","input":{}}}}`,
 	} {
@@ -303,7 +307,7 @@ func TestAssistantPlatformFieldsAndModelCatalog(t *testing.T) {
 func TestAssistantPromptExplainsLargeResultsWithoutRestrictingSubAgents(t *testing.T) {
 	for _, mode := range []string{AssistantApprovalConfirm, AssistantApprovalAssisted, AssistantApprovalAuto} {
 		prompt := assistantSystemPromptForMode(mode)
-		for _, want := range []string{"CLI-native command tools", "fields=id,name,model", "ids (comma-separated)", "executor_models_list"} {
+		for _, want := range []string{"CLI 原生命令工具", "fields=id,name,model", "ids（逗号分隔的 id）", "executor_models_list"} {
 			if !strings.Contains(prompt, want) {
 				t.Fatalf("mode %s prompt lacks %q", mode, want)
 			}
@@ -320,12 +324,12 @@ func TestAssistantPromptExplainsLargeResultsWithoutRestrictingSubAgents(t *testi
 // would read like pending work.
 func TestConversationWorkspaceDescribedByEnvironment(t *testing.T) {
 	run := domain.Run{ID: "run-ws", Kind: domain.RunKindWorkspace, Input: "对话改代码：只读解析 JSON", WorkflowSnapshot: domain.WorkflowDefinition{SandboxProfileID: "generic-docker"}}
-	got := describeConversationWorkspace(run)
-	if got != "Conversation workspace run-ws (runtime generic-docker, online)" {
+	got := describeConversationWorkspace(run, locale.Chinese)
+	if got != "对话工作区 run-ws（运行环境 generic-docker，在线）" {
 		t.Fatalf("workspace description=%s", got)
 	}
 	run.Repositories = []domain.RepositoryContext{{Name: "web"}}
-	if got := describeConversationWorkspace(run); !strings.Contains(got, "pre-checked-out repos web") {
+	if got := describeConversationWorkspace(run, locale.Chinese); !strings.Contains(got, "预检出仓库 web") {
 		t.Fatalf("legacy workspace description=%s", got)
 	}
 }

@@ -92,6 +92,17 @@ func (o *ProtocolObserver) Finalize(success bool) {
 	o.adapter.emit(domain.TelemetryEvent{Category: "lifecycle", Name: "agent.completed", Phase: "finish", Level: level, Message: message})
 }
 
+// Completed returns a channel that closes when the protocol stream emits a
+// terminal result event (the same signal ExecutorRunner.Run already waits on).
+// A nil observer or nil adapter returns nil — a nil channel blocks forever in
+// select, acting as a safe no-op.
+func (o *ProtocolObserver) Completed() <-chan struct{} {
+	if o == nil || o.adapter == nil {
+		return nil
+	}
+	return o.adapter.Completed()
+}
+
 // CodeBuddySOPResultError preserves a protocol failure when the command exits
 // on EOF or when the Runner has to stop it after the output drain.
 func (o *ProtocolObserver) CodeBuddySOPResultError() error {

@@ -339,6 +339,7 @@ const ALLOWLIST_EXACT = [
   "Code",
   "Plan",
   "Feishu",
+  "Lexiang",
   "SQLite",
   "PHP",
   "Anthropic",
@@ -2134,11 +2135,31 @@ function loadDict(relPath, globalName) {
   if (!dict || typeof dict !== "object") {
     throw new Error(`Failed to load ${globalName} from ${relPath}`);
   }
-  return dict;
+  // Upstream splits whole-string-only copy into LF_I18N_EXACT_* and copy that
+  // crosses markup into LF_I18N_INLINE_*; check them together with the main dict.
+  const suffix = globalName.replace(/^LF_I18N_/, "");
+  return {
+    ...(ctx.window[`LF_I18N_EXACT_${suffix}`] || {}),
+    ...(ctx.window[`LF_I18N_INLINE_${suffix}`] || {}),
+    ...dict,
+  };
 }
 
 /** Intentional EN-only stubs (single-char affixes excluded from fragment dict). */
-export const EN_KEY_ALLOWLIST = new Set(["本", "该"]);
+// VI keys English deliberately leaves out of LF_I18N_EN:
+// - counted templates (%s 项, %s 个模型): i18n.js counts them in English (1 item / 3 models)
+//   without rewriting a count inside a typed name;
+// - 镜像版本: the build badge title is rewritten by i18n.js on its own, other titles keep it;
+// - saved activity statuses: chatbot activity.js translates them itself, so a conversation
+//   title with the same text is not rewritten.
+export const EN_KEY_ALLOWLIST = new Set([
+  "本", "该",
+  "%s 项", "%s 个模型", "镜像版本",
+  "已连接模型，开始思考…", "正在提交回答…", "继续执行尚未完成的步骤…",
+  "工作区启动失败，已回到平台模式，继续本轮对话。",
+  "对话上下文接近上限，已自动压缩早期历史并重建会话继续回答。",
+  "部分执行记录超过保存上限，已省略。",
+]);
 
 function countPlaceholders(s) {
   const m = String(s || "").match(/%s/g);
@@ -2149,7 +2170,16 @@ function countPlaceholders(s) {
  * EN dictionary quality: empty, Han, CJK punctuation, placeholder parity.
  * Does not apply VI English-blacklist / calque rules.
  */
+/** Upstream EN values that are intentionally empty (dropped fragments), keep ＋, or name Chinese. */
+export const EN_VALUE_ALLOWLIST = new Set([
+  "」选择至少一个子知识库", "会加载到本平台的个人与项目对话和定时任务。", "并保存，或点 ", "验证连接。",
+  "，保留已完成的上游结果。已有文件和平台变更不会回退，后续节点将重新检查当前工作区。", "次尝试",
+  "＋ 添加第一个仓库", "点右上角 ＋ 建一个群", "＋ 添加 Bot 通知",
+  "中文 / English", "中文 ⇄ English", "中 / EN",
+]);
+
 export function checkEnValue(key, value) {
+  if (EN_VALUE_ALLOWLIST.has(key)) return [];
   const issues = [];
   if (typeof value !== "string") {
     issues.push({ type: "non-string", detail: "en value is not a string" });

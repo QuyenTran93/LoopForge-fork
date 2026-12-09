@@ -3,6 +3,7 @@ package httpapi
 import (
 	"agentflow/internal/botinteraction"
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -74,7 +75,7 @@ func (h *assistantHandlers) handleDiscordTask(ctx context.Context, bot domain.No
 	}
 	issue.AppendOperation(domain.IssueOperation{
 		Actor: actor, ActorUserID: user.ID, Action: "create",
-		Detail: "Discord /task created requirement",
+		Detail:       "Discord /task created requirement",
 		ActorChannel: bot.ChannelKind(), ActorSender: item.SenderID, ActorSenderName: item.SenderName,
 	})
 	if err := h.repo.PutIssue(issue); err != nil {
@@ -100,7 +101,7 @@ func (h *assistantHandlers) handleDiscordTask(ctx context.Context, bot domain.No
 	task, err := dispatchIssue(h.deps, dispatchRequest{
 		IssueID: stored.ID, WorkflowID: workflowID, TriggerUserID: user.ID, ChatOrigin: &origin,
 	})
-	label := h.botIssueTitle(stored)
+	label := h.botIssueTitle(locale.English, stored)
 	if err != nil {
 		return "Created requirement " + label + ", but failed to start SOP: " + truncateRunes(err.Error(), 200) + ". You can start it manually on the platform.", true
 	}

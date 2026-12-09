@@ -4,9 +4,11 @@ import path from 'node:path';
 import { loadApp, WEB_ROOT } from '../lib/load-app.mjs';
 
 test('loads every index script in document order using absolute filenames', async (t) => {
-  const app = await loadApp({ dispatchReady: false });
+  const app = await loadApp({ dispatchReady: false, lang: 'en' });
   t.after(app.close);
-  assert.equal(app.files.length, app.document.querySelectorAll('script[src]').length);
+  // Fork: boot.js document.writes /i18n-<lang>.js before i18n.js instead of a
+  // static tag, so the loader adds that one dictionary to the page's scripts.
+  assert.equal(app.files.length, app.document.querySelectorAll('script[src]:not([src^="/i18n-"])').length + 1);
   assert.ok(app.files.every((file) => path.isAbsolute(file) && file.startsWith(WEB_ROOT + path.sep)));
   assert.deepEqual(app.files.slice(0, 5), ['boot-theme.js', 'boot.js', 'i18n-en.js', 'i18n.js', 'app.js'].map((file) => path.join(WEB_ROOT, file)));
   // The shared model catalog must load right after app.js and before every picker

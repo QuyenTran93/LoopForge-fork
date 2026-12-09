@@ -407,7 +407,6 @@ func TestDiscordTaskThreadPushNotEphemeral(t *testing.T) {
 	}
 }
 
-
 func TestDiscordPush(t *testing.T) {
 	var gotAuth, gotPath, gotContent string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

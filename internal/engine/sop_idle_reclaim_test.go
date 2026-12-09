@@ -707,10 +707,10 @@ func TestSOPIdleReclaimRestoresOnAReplacementCloudWorker(t *testing.T) {
 // resume its child once admitted again.
 func TestResumePausedChildActivityAcceptsLegacyMarker(t *testing.T) {
 	for activity, want := range map[string]bool{
-		resumePausedChildActivity: true,
-		"Waiting to continue child SOP":               true,
-		"等待继续":                    false,
-		"":                        false,
+		resumePausedChildActivity:       true,
+		"Waiting to continue child SOP": true,
+		"等待继续":                          false,
+		"":                              false,
 	} {
 		if got := isResumePausedChildActivity(activity); got != want {
 			t.Fatalf("isResumePausedChildActivity(%q) = %v, want %v", activity, got, want)

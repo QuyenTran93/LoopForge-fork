@@ -102,12 +102,12 @@ func TestRunSessionTitlesStayDistinct(t *testing.T) {
 
 func TestShortWorkflowNameDropsPlatformSuffix(t *testing.T) {
 	for name, want := range map[string]string{
-		"Generic backend delivery LOOP (LoopForge)":  "Generic backend delivery",
-		"通用前端交付 LOOP (LoopForge)": "通用前端交付",
-		"产品交付 LOOP":               "产品交付",
-		"产品交付 SOP (LoopForge)":    "产品交付",
-		"LOOP":                    "LOOP",
-		"":                        "",
+		"Generic backend delivery LOOP (LoopForge)": "Generic backend delivery",
+		"通用前端交付 LOOP (LoopForge)":                   "通用前端交付",
+		"产品交付 LOOP":                                 "产品交付",
+		"产品交付 SOP (LoopForge)":                      "产品交付",
+		"LOOP":                                      "LOOP",
+		"":                                          "",
 	} {
 		if got := shortWorkflowName(name); got != want {
 			t.Fatalf("shortWorkflowName(%q)=%q want %q", name, got, want)

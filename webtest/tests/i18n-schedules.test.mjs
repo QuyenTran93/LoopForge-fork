@@ -92,6 +92,14 @@ test('English AI schedule list keeps job names and AI replies as written and lea
   assert.equal(root.querySelector('[data-schedule-menu="job-ok"]').getAttribute('aria-label'), `More actions: ${NAME}`);
 });
 
+test('the English LOOP trigger explains the baseline pause and recovery', async (t) => {
+  const app = await scheduleApp(t);
+  await app.evaluate("openScheduleJobModal('dispatch')");
+  const root = await englishCopy(t, app, ['#scheduleModalHint']);
+  assert.match(root.textContent, /dispatch pauses while an alignment agent resolves and merges the conflict/);
+  assert.doesNotMatch(root.textContent, HAN);
+});
+
 test('English AI schedule editor shows the latest-run bar and run options in English', async (t) => {
   const app = await scheduleApp(t);
   await app.evaluate(`openScheduleJobModal('assistant',state.data.scheduleJobs.find(j=>j.id==='job-failed'))`);
@@ -192,7 +200,9 @@ test('the Harness select panel and trigger keep user-data options as written in 
   const options = () => [
     new en.Option('全部任务', ''),
     ...[[NAME, 'job-ok'], ['执行记录', 'job-copy']].map(([name, id]) => { const o = new en.Option(name, id); o.dataset.i18nSkip = ''; return o; }),
-    new en.Option('任务失败', 'job-data'),
+    // Fork: 任务失败 alone is a whole dictionary entry, so this label is one the
+    // dictionary leaves alone (as 任务失败 is upstream).
+    new en.Option('任务失败 #2', 'job-data'),
   ];
   const inline = doc.createElement('select');
   inline.append(...options());
@@ -205,7 +215,7 @@ test('the Harness select panel and trigger keep user-data options as written in 
   const panel = doc.querySelector('.hui-select-panel');
   assert.ok(panel, 'the inline panel opens on mousedown');
   // Product copy is translated; marked user data is not fragment-translated.
-  assert.deepEqual(labels(panel), ['All tasks', NAME, '执行记录', '任务失败']);
+  assert.deepEqual(labels(panel), ['All tasks', NAME, '执行记录', '任务失败 #2']);
   assert.deepEqual([...panel.querySelectorAll('.hui-select-option-label')].map((el) => [el.hasAttribute('data-i18n-skip'), el.hasAttribute('data-i18n-data')]), [[false, false], [true, false], [true, false], [false, true]]);
   en.HuiSelect.closeAll?.();
 
@@ -229,7 +239,7 @@ test('the Harness select panel and trigger keep user-data options as written in 
   assert.equal(value().hasAttribute('data-i18n-skip'), false);
   api.trigger.click();
   await tick();
-  assert.deepEqual(labels(api.panel), ['All tasks', NAME, '执行记录', '任务失败']);
+  assert.deepEqual(labels(api.panel), ['All tasks', NAME, '执行记录', '任务失败 #2']);
 });
 
 // "AI 定时任务" and "共享任务市场" are long enough for i18n.js to replace them inside

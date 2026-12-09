@@ -143,9 +143,9 @@ func TestAssistantApprovalCustomFallbackAndFinalDenial(t *testing.T) {
 			}
 			if mode != "allow" {
 				lastStatus := statuses[len(statuses)-1]
-				wantStatus := "Approve for me: denied"
+				wantStatus := "帮我批准：已拒绝"
 				if mode == "unavailable" {
-					wantStatus = "Approve for me: review unavailable"
+					wantStatus = "帮我批准：审查不可用"
 				}
 				if lastStatus != wantStatus {
 					t.Fatalf("denied status = %q, want %q", lastStatus, wantStatus)
@@ -435,11 +435,11 @@ func TestApprovalReviewFiveMinuteMaxTimeoutAndRefusalRationale(t *testing.T) {
 		return assistantApprovalReview{}, ctx.Err()
 	}
 	res = reviewer(cancelCtx, "native_Bash", "工作区命令", map[string]any{"command": "git push"})
-	if res.allows() || res.Outcome != "unavailable" || !strings.Contains(res.Rationale, "canceled") {
+	if res.allows() || res.Outcome != "unavailable" || !strings.Contains(res.Rationale, "已取消") {
 		t.Fatalf("canceled review should report cancellation, got %+v", res)
 	}
 	msg := nativeReviewRefusal(res)
-	if !strings.Contains(msg, "canceled") {
+	if !strings.Contains(msg, "已取消") {
 		t.Fatalf("nativeReviewRefusal must surface unavailable rationale, got %q", msg)
 	}
 

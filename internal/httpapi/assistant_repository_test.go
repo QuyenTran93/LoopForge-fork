@@ -196,9 +196,10 @@ func TestConversationRepositoryPromptAndOpenNotice(t *testing.T) {
 		}
 	}
 	blankSystem := h.assistantWorkspaceSystemPromptFor(&AgentToolSession{ProjectID: s.ProjectID})
+	// Sessions without a request locale default to the Chinese prompt.
 	for _, required := range []string{
-		"The current directory is the workspace root",
-		"prepare every configured repo from the project catalog",
+		"当前目录是工作区根目录",
+		"按项目仓库清单准备所有已配置的仓库",
 	} {
 		if !strings.Contains(blankSystem, required) {
 			t.Fatalf("blank system prompt lost %q", required)

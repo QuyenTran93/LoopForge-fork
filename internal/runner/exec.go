@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -43,6 +44,14 @@ type eventBatcher struct {
 	tail         []string
 	observer     *flowruntime.ProtocolObserver
 	lastActivity time.Time
+
+	// lastCLIActivity stores the wall-clock time (Unix nanos) of the most
+	// recent stdout or stderr line from the CLI. Unlike lastActivity (which
+	// also counts daemon-side events and is seeded at construction for stall
+	// detection), this only reflects real CLI output. Accessed atomically so
+	// the agentDoneDetector can read it without contending with the hot
+	// addLine path. Zero means no CLI output has been observed yet.
+	lastCLIActivity int64
 }
 
 // executeSandboxProcess runs a prepared command through a sandbox created on
@@ -87,6 +96,11 @@ func (d *Daemon) executeSandboxProcess(ctx context.Context, task domain.RunnerTa
 	controlCh := d.taskControl(task.ID)
 	flushTicker := time.NewTicker(eventFlushInterval)
 	defer flushTicker.Stop()
+	// TODO(Item-3): Wire agentDoneDetector here using d.cfg.AgentDoneGracePeriod.
+	// Same integration as executeHostCommand: after the agent's final submission
+	// the detector should cancel the sandbox process once the grace period elapses.
+	_ = d.cfg.AgentDoneGracePeriod // resolved grace period available for Item 3
+
 	canceled := false
 	stoppedAfterDrain := false
 	stalledOut := false
@@ -211,6 +225,12 @@ func (b *eventBatcher) addLine(typ, line string) {
 	if line == "" {
 		return
 	}
+	// Track the last time the CLI produced real output. System and
+	// observation events originate from the daemon itself (lease renewals,
+	// flush events) and must not count as activity.
+	if typ == "stdout" || typ == "stderr" {
+		atomic.StoreInt64(&b.lastCLIActivity, time.Now().UnixNano())
+	}
 	b.add(typ, line)
 	if b.observer != nil && (typ == "stdout" || typ == "stderr") {
 		level := "info"
@@ -238,6 +258,18 @@ func (b *eventBatcher) addObservation(event domain.TelemetryEvent) {
 		return
 	}
 	b.add("observation", string(raw))
+}
+
+// LastActivityTime returns the wall-clock time of the most recent stdout or
+// stderr line from the CLI. It returns the zero time.Time when no activity
+// has been recorded yet. The read is atomic and safe to call from any
+// goroutine (e.g. the agentDoneDetector) while addLine is running.
+func (b *eventBatcher) LastActivityTime() time.Time {
+	ns := atomic.LoadInt64(&b.lastCLIActivity)
+	if ns == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
 }
 
 func (b *eventBatcher) finalizeProtocol(success bool) {
@@ -350,6 +382,7 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 		return execResult{status: domain.RunnerTaskFailed, errMsg: fmt.Sprintf("workspace %s: %v", dir, err)}
 	}
 
+	command = flowruntime.PrepareHostOpenCodeCommand(ctx, dir, command)
 	argv := command.Argv
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
@@ -378,9 +411,31 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 	batcher.addLine("system", fmt.Sprintf("spawned pid=%d workspace=%s", cmd.Process.Pid, dir))
 	batcher.addObservation(domain.TelemetryEvent{Category: "process", Name: "process.started", Phase: "start", Message: fmt.Sprintf("spawned pid=%d workspace=%s", cmd.Process.Pid, dir)})
 
+	// Track descendants that escape the process group via setsid() so we can
+	// SIGKILL them during teardown. The tracker polls /proc WHILE the CLI is
+	// alive and accumulates every descendant it sees. This defeats the
+	// exit-time reparent race: the instant the CLI exits, the kernel reparents
+	// any setsid'd child to init (PPID 1), so a single snapshot taken after the
+	// CLI has started exiting (e.g. at pipe EOF) would miss it. Sampling while
+	// the CLI lives captures the child first. Not needed for bwrap (PID
+	// namespace) or docker (supervisor) sandboxes; this function is only called
+	// for host-mode execution. On non-Linux platforms the tracker is a no-op.
+	tracker := newDescendantTracker(cmd.Process.Pid)
+	trackerStop := make(chan struct{})
+	tracker.start(trackerStop)
+
 	// One goroutine owns Wait, including cancellation and early control failures.
 	// Closing processDone publishes processErr after output writers are flushed.
 	processDone := make(chan struct{})
+
+	// terminate snapshots the descendant tree one last time while the CLI is
+	// still provably alive, then signals the process group. Every termination
+	// path routes through here so the snapshot never races the CLI's exit.
+	terminate := func() {
+		tracker.snapshotNow()
+		terminateProcessGroup(cmd, processDone)
+	}
+
 	var processErr error
 	go func() {
 		processErr = cmd.Wait()
@@ -395,9 +450,14 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 		select {
 		case <-processDone:
 		default:
-			terminateProcessGroup(cmd, processDone)
+			terminate()
 			<-processDone
 		}
+		// Stop the poller, then kill the accumulated descendants. killAll
+		// re-reads each PID's start time before signalling (PID-reuse
+		// protection) and is best-effort: already-exited PIDs are skipped.
+		close(trackerStop)
+		tracker.killAll()
 	}()
 
 	renewTicker := time.NewTicker(leaseRenewInterval)
@@ -411,6 +471,13 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 	drainCtx, stopDrain := context.WithCancel(ctx)
 	defer stopDrain()
 	drainDeadline := batcher.observer.SOPDrainDeadline(drainCtx)
+
+	// TODO(Item-3): Wire agentDoneDetector here using d.cfg.AgentDoneGracePeriod.
+	// The detector should monitor process output for the agent's final gate
+	// submission and, after the grace period elapses with no further meaningful
+	// activity, cancel the process to prevent dev servers from blocking the step.
+	_ = d.cfg.AgentDoneGracePeriod // resolved grace period available for Item 3
+
 	canceled := false
 	stoppedAfterDrain := false
 	stalledOut := false
@@ -423,13 +490,13 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 			ctxDone = nil
 			if !canceled {
 				canceled = true
-				terminateProcessGroup(cmd, processDone)
+				terminate()
 			}
 		case <-drainDeadline:
 			drainDeadline = nil
 			if !canceled {
 				stoppedAfterDrain = true
-				terminateProcessGroup(cmd, processDone)
+				terminate()
 			}
 		case <-processDone:
 			err := batcher.protocolProcessError(processErr, stoppedAfterDrain)
@@ -470,7 +537,7 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 			if stallTimeout > 0 && !canceled && !stalledOut && batcher.idleFor() >= stallTimeout {
 				stalledOut = true
 				batcher.addLine("system", fmt.Sprintf("executor produced no output for %s; stopping stalled process", stallTimeout))
-				terminateProcessGroup(cmd, processDone)
+				terminate()
 			}
 		case <-renewTicker.C:
 			if taskLeaseManaged(ctx) {
@@ -488,7 +555,7 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 			if resp != nil && strings.EqualFold(resp.DesiredState, domain.RunnerTaskDesiredCancel) && !canceled {
 				canceled = true
 				batcher.addLine("system", "cancel requested by platform")
-				terminateProcessGroup(cmd, processDone)
+				terminate()
 			}
 		case <-controlTicker.C:
 			controlCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -500,13 +567,13 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 			if controlErr == nil && resp != nil && strings.EqualFold(resp.DesiredState, domain.RunnerTaskDesiredCancel) && !canceled {
 				canceled = true
 				batcher.addLine("system", "cancel requested by platform")
-				terminateProcessGroup(cmd, processDone)
+				terminate()
 			}
 		case desiredState := <-controlCh:
 			if strings.EqualFold(desiredState, domain.RunnerTaskDesiredCancel) && !canceled {
 				canceled = true
 				batcher.addLine("system", "cancel requested by platform")
-				terminateProcessGroup(cmd, processDone)
+				terminate()
 			}
 		}
 	}

@@ -371,8 +371,9 @@ func TestAssistantPreferencesShapeTheContext(t *testing.T) {
 		}
 		return req
 	}
-	const asBefore = "When the task clearly belongs to a role or needs its rules and skills, you may dispatch it; handle simple questions yourself."
-	const askSOP = "## Get agreement before handing work to a LOOP"
+	const asBefore = "任务明显属于某个角色的职责、或需要它的规则和技能时，可以自行派给它；简单问题自己处理。"
+	const explicitRoles = "用户明确要求某个角色时才派发对应的平台角色"
+	const askSOP = "## 交给 LOOP 前先征得同意"
 
 	for _, exec := range []assistantExecMode{{}, {AutoWrite: true, ReviewWrites: true}, {AutoWrite: true}} {
 		schema, _ := json.Marshal(submitAssistantReplySchema(exec))
@@ -391,14 +392,14 @@ func TestAssistantPreferencesShapeTheContext(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Both off: roles as before; confirm asks via proposal drafts, assisted
+	// Both off: roles require a request; confirm asks via proposal drafts, assisted
 	// reviews directly by AI without drafts, auto starts directly.
 	for _, mode := range []string{AssistantApprovalConfirm, AssistantApprovalAssisted, AssistantApprovalAuto} {
 		req := contextFor(mode)
-		if len(req.roles) != 1 || !strings.Contains(req.contextText, asBefore) {
+		if len(req.roles) != 1 || strings.Contains(req.contextText, asBefore) || !strings.Contains(req.contextText, explicitRoles) {
 			t.Fatalf("%s with both off: roles=%d context=%s", mode, len(req.roles), req.contextText)
 		}
-		for _, unwanted := range []string{"## 自己做", "- Dispatch a role:", "- Use a LOOP:", "用户给你的自定义规则"} {
+		for _, unwanted := range []string{"## 自己做", "- 派角色：", "- 走 LOOP：", "用户给你的自定义规则", "subagent_type=", "resume=<agent ID>", "用 Skill 工具"} {
 			if strings.Contains(req.contextText, unwanted) {
 				t.Fatalf("%s with both off adds %q: %s", mode, unwanted, req.contextText)
 			}
@@ -406,7 +407,7 @@ func TestAssistantPreferencesShapeTheContext(t *testing.T) {
 		if got := strings.Contains(req.contextText, askSOP); got != (mode == AssistantApprovalConfirm) {
 			t.Fatalf("%s with both off: asks before a LOOP=%v", mode, got)
 		}
-		if got := strings.Contains(req.contextText, "Current mode is Approve for me"); got != (mode == AssistantApprovalAssisted) {
+		if got := strings.Contains(req.contextText, "当前是帮我批准"); got != (mode == AssistantApprovalAssisted) {
 			t.Fatalf("%s: assisted note=%v", mode, got)
 		}
 	}
@@ -473,15 +474,15 @@ func TestAssistantPreferencesShapeTheContext(t *testing.T) {
 	}
 	for _, mode := range []string{AssistantApprovalConfirm, AssistantApprovalAuto} {
 		req := contextFor(mode)
-		if len(req.roles) != 1 || strings.Contains(req.contextText, asBefore) {
+		if len(req.roles) != 1 || strings.Contains(req.contextText, asBefore) || strings.Contains(req.contextText, explicitRoles) {
 			t.Fatalf("%s with roles on: roles=%d context=%s", mode, len(req.roles), req.contextText)
 		}
-		for _, want := range []string{"- Dispatch a role:", "without asking permission", "- Closing check:", "## Custom rules from the user", "回复先给结论"} {
+		for _, want := range []string{"- 派角色：", "不用征求同意", "- 收尾检查：", "## 用户给你的自定义规则", "回复先给结论"} {
 			if !strings.Contains(req.contextText, want) {
 				t.Fatalf("%s roles on: context lacks %q: %s", mode, want, req.contextText)
 			}
 		}
-		if strings.Contains(req.contextText, "- Use a LOOP:") {
+		if strings.Contains(req.contextText, "- 走 LOOP：") {
 			t.Fatalf("LOOPs off still describes when to take one: %s", req.contextText)
 		}
 	}
@@ -495,10 +496,10 @@ func TestAssistantPreferencesShapeTheContext(t *testing.T) {
 	if code != 200 || saved.ApprovalReviewMode != domain.ApprovalReviewModeFollow {
 		t.Fatalf("explicit follow switch failed: code=%d %+v", code, saved)
 	}
-	if req := contextFor(AssistantApprovalAuto); !strings.Contains(req.contextText, "- Use a LOOP:") || !strings.Contains(req.contextText, "Current mode is Full access: when using a LOOP, call write tools directly") || strings.Contains(req.contextText, askSOP) {
+	if req := contextFor(AssistantApprovalAuto); !strings.Contains(req.contextText, "- 走 LOOP：") || !strings.Contains(req.contextText, "当前是完全权限：走 LOOP 时直接调用写入工具") || strings.Contains(req.contextText, askSOP) {
 		t.Fatalf("full access with LOOPs on: %s", req.contextText)
 	}
-	if req := contextFor(AssistantApprovalConfirm); !strings.Contains(req.contextText, "- Use a LOOP:") || !strings.Contains(req.contextText, askSOP) || !strings.Contains(req.contextText, asBefore) {
+	if req := contextFor(AssistantApprovalConfirm); !strings.Contains(req.contextText, "- 走 LOOP：") || !strings.Contains(req.contextText, askSOP) || strings.Contains(req.contextText, asBefore) || !strings.Contains(req.contextText, explicitRoles) {
 		t.Fatalf("confirm with LOOPs on: %s", req.contextText)
 	}
 }
@@ -551,7 +552,7 @@ func TestDirectChatSeesTheSOPTheUserJustAskedFor(t *testing.T) {
 			t.Fatalf("chat never reached the model: %d %s", rec.Code, rec.Body.String())
 		}
 		if want == "" {
-			if toolErr || !strings.Contains(toolText, "Submitted successfully") {
+			if toolErr || !strings.Contains(toolText, "提交成功") {
 				t.Fatalf("a named LOOP was refused: err=%v %s http=%d %s", toolErr, toolText, rec.Code, rec.Body.String())
 			}
 			if rec.Code >= 400 {

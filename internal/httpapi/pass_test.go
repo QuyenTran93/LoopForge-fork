@@ -105,7 +105,7 @@ func TestPassOnlyOverridesTheConfirmedScriptAttemptHTTP(t *testing.T) {
 	expected.Attempt = 3
 	requestJSON[map[string]any](t, h, http.MethodPost, path+"/pass", domain.HumanDecision{NodeID: "hard", Expected: &expected}, http.StatusOK)
 	saved, _ := s.Run(run.ID)
-	if node := saved.Nodes["hard"]; node.Status != "succeeded" || !strings.Contains(node.Activity, "Passed by human without re-execution") {
+	if node := saved.Nodes["hard"]; node.Status != "succeeded" || !strings.Contains(node.Activity, "人工跳过脚本") {
 		t.Fatalf("override not recorded: %+v", node)
 	}
 }

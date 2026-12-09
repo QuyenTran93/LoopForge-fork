@@ -350,7 +350,7 @@ func TestRunCancelledAndPROpenedNotifications(t *testing.T) {
 			ID: "wf-cancel-pr", ProjectID: bot.ProjectID, Name: "Ship",
 			Notifications: []domain.NotificationBinding{{
 				BotID: bot.ID, Scope: "run",
-				Events: []string{"succeeded", "cancelled", "pr_opened"},
+				Events:   []string{"succeeded", "cancelled", "pr_opened"},
 				Template: "### {{status}}\n{{result}}\n{{url}}",
 			}},
 			Nodes: []domain.WorkflowNode{{ID: "a", Name: "A", Type: "script"}},

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -70,7 +71,7 @@ type assistantEngineOption struct {
 	UnavailableReason string                           `json:"unavailableReason,omitempty"`
 }
 
-// assistantEngineCredentialField is the personal-settings field that enables a CLI.
+// assistantEngineCredentialField is the 个人配置 field that enables a CLI.
 func assistantEngineCredentialField(engine string) string {
 	switch engine {
 	case assistantEngineCodeBuddy:
@@ -130,9 +131,12 @@ func assistantEngineCredential(user domain.User, engine string) (apiKey, baseURL
 	return strings.TrimSpace(cred.APIKey), baseURL
 }
 
-// assistantEngineProtocol is the API protocol an agent CLI speaks; "" for
-// the other CLIs.
+// assistantEngineProtocol selects the model discovery protocol. For enterprise
+// CodeBuddy, the edition selects enterprise discovery and scopes its cache.
 func assistantEngineProtocol(user domain.User, engine string) string {
+	if engine == assistantEngineCodeBuddy && domain.CodeBuddyUsesEnterpriseEndpoint(user.CodeBuddyInternetEnvironment) {
+		return strings.ToLower(strings.TrimSpace(user.CodeBuddyInternetEnvironment))
+	}
 	if !runtime.IsAgentCLI(engine) {
 		return ""
 	}
@@ -256,11 +260,11 @@ func assistantEngineSwitchRefusal(locked, model string) string {
 	if locked == "" || locked == engine {
 		return ""
 	}
-	return fmt.Sprintf("This conversation is answered by %s and cannot switch CLI mid-way; open a new conversation to use %s", assistantEngineLabel(locked), assistantEngineLabel(engine))
+	return fmt.Sprintf("这个对话由 %s 回复，不能中途切换 CLI；请新建对话后使用 %s", assistantEngineLabel(locked), assistantEngineLabel(engine))
 }
 
 func assistantEngineMissingKey(engine string) string {
-	return fmt.Sprintf("Configure a %s API Key in personal settings before using model %s", assistantEngineLabel(engine), assistantEngineLabel(engine))
+	return fmt.Sprintf("请先在个人配置中配置 %s API Key 后再使用 %s 模型", assistantEngineLabel(engine), assistantEngineLabel(engine))
 }
 
 // assistantTurnUser checks personal credentials or the chosen runner login.
@@ -271,7 +275,7 @@ func (h *assistantHandlers) assistantTurnUser(stored domain.User, model string, 
 			id = assistantDefaultModel
 		}
 		if !assistantValidEngineModel(id) {
-			return stored, "", "Invalid model ID"
+			return stored, "", "模型 ID 无效"
 		}
 		if key, _ := assistantEngineCredential(stored, engine); !runnerLogin && key == "" {
 			return stored, "", assistantEngineMissingKey(engine)
@@ -284,7 +288,7 @@ func (h *assistantHandlers) assistantTurnUser(stored domain.User, model string, 
 			return stored, "", errFeatureCredentials.Error()
 		}
 		if !assistantModelHasEnginePrefix(model) {
-			return stored, "", "Specify an executor or use a model ID with a CLI prefix, for example codex:<model> or claude-code:<model>"
+			return stored, "", "请指定执行器或使用带 CLI 前缀的模型 ID，例如 codex:<model> 或 claude-code:<model>"
 		}
 		return stored, "", assistantEngineMissingKey(engine)
 	}
@@ -301,14 +305,22 @@ func (h *assistantHandlers) assistantTurnUser(stored domain.User, model string, 
 	return user, model, ""
 }
 
-// assistantAllowedUserModel is assistantAllowedModel plus the caller's CLI
-// models. Any well-formed model ID is accepted for a configured CLI: the
-// gateway behind the Base URL decides what exists, and a discovery outage
-// must not silently move the conversation back to CodeBuddy.
+// assistantAllowedUserModel keeps a well-formed selection for configured
+// non-CodeBuddy CLIs. CodeBuddy validates against the account's catalog when
+// available and delegates validation to the CLI during an enterprise outage.
 func assistantAllowedUserModel(id string, catalog assistantModelCatalog, user domain.User) string {
 	engine, model := assistantModelEngine(id)
 	if engine == assistantEngineCodeBuddy {
-		return assistantAllowedModel(model, catalog)
+		useRequested := catalog.codeBuddyDiscoveryUnavailable && !codeBuddyIsDefaultModel(model) && assistantValidEngineModel(model)
+		if !useRequested {
+			model = assistantAllowedModel(model, catalog)
+		}
+		// Bare IDs imply CodeBuddy. Qualify a literal ID that begins with a
+		// recognized CLI prefix so parsing still selects CodeBuddy and the full ID.
+		if assistantModelHasEnginePrefix(model) {
+			return assistantEngineCodeBuddy + ":" + model
+		}
+		return model
 	}
 	if key, _ := assistantEngineCredential(user, engine); key == "" || !assistantValidEngineModel(model) {
 		return catalog.Default
@@ -324,7 +336,7 @@ func assistantTurnCatalogModel(requested string, catalog assistantModelCatalog, 
 	if exact && !useDefault {
 		selectedEngine, selectedID := assistantModelEngine(model)
 		if selectedEngine != engine || selectedID != id {
-			return "", fmt.Errorf("Model %s is no longer in the current catalog; pick a model again", id)
+			return "", fmt.Errorf("模型 %s 已不在当前目录，请重新选择模型", id)
 		}
 	}
 	return model, nil
@@ -343,27 +355,32 @@ func assistantScheduledModel(id string, catalog assistantModelCatalog) string {
 	return assistantAllowedModel(id, catalog)
 }
 
+type assistantModelDiscovery struct {
+	models                []assistantDiscoveredModel
+	cursorPending         bool
+	enterpriseUnavailable bool
+}
+
 // assistantDiscoveredModelsFor resolves the model list shared by the chat
 // composer and role editor. A saved catalog takes precedence over discovery.
-// The second result reports whether Cursor is refreshing its automatic catalog.
-func assistantDiscoveredModelsFor(ctx context.Context, user domain.User, engine string) ([]assistantDiscoveredModel, bool) {
+func assistantDiscoveredModelsFor(ctx context.Context, user domain.User, engine string) assistantModelDiscovery {
 	key, baseURL := assistantEngineCredential(user, engine)
 	protocol := assistantEngineProtocol(user, engine)
-	listed := assistantSavedModels(user, engine)
-	if len(listed) == 0 && key != "" && baseURL != "" {
+	result := assistantModelDiscovery{models: assistantSavedModels(user, engine)}
+	if len(result.models) == 0 && key != "" && baseURL != "" {
 		if assistantEngineAnthropicModels(engine, protocol) {
 			protocol = runtime.AgentCLIProtocolMessages
 		}
-		listed = cachedAssistantEngineDiscovery(ctx, protocol, key, baseURL)
+		result.models, result.enterpriseUnavailable = cachedAssistantEngineDiscovery(ctx, engine, protocol, key, baseURL)
 	}
 	if engine == runtime.AgentCLICursor && key != "" && !user.AgentCLICredentials[engine].ModelsCustomized {
 		fresh, pending := cachedCursorModels(key)
 		if len(fresh) > 0 {
-			listed = fresh
+			result.models = fresh
 		}
-		return listed, pending
+		result.cursorPending = pending
 	}
-	return listed, false
+	return result
 }
 
 func assistantSavedModels(user domain.User, engine string) []assistantDiscoveredModel {
@@ -394,7 +411,8 @@ func assistantModelsForEngine(ctx context.Context, user domain.User, engine stri
 	if runnerLogin {
 		listed = assistantSavedModels(user, engine)
 	} else {
-		listed, pending = assistantDiscoveredModelsFor(ctx, user, engine)
+		discovery := assistantDiscoveredModelsFor(ctx, user, engine)
+		listed, pending = discovery.models, discovery.cursorPending
 	}
 	if len(listed) == 0 && (runnerLogin || assistantUsesBuiltinModels(user, engine)) {
 		listed = assistantEngineBuiltinModels(engine)
@@ -446,15 +464,27 @@ type assistantDiscoveredModel struct {
 }
 
 type assistantDiscoveryEntry struct {
-	models  []assistantDiscoveredModel
-	expires time.Time
+	models                []assistantDiscoveredModel
+	expires               time.Time
+	enterpriseUnavailable bool
 }
 
 const (
 	assistantDiscoveryTTL        = 10 * time.Minute
 	assistantDiscoveryFailureTTL = time.Minute
 	assistantDiscoveryTimeout    = 4 * time.Second
-	assistantDiscoveryMaxModels  = 100
+	// assistantModelPageLimit is the page size requested from providers that
+	// paginate model lists. It is not a result cap: discovery keeps requesting
+	// pages until the provider reports that none remain.
+	assistantModelPageLimit = 1000
+	// assistantModelListMaxBytes bounds one model-list page so an oversized
+	// response is rejected instead of decoded from a silently truncated body.
+	assistantModelListMaxBytes = 4 << 20
+	// These are defensive limits for a broken provider that never stops
+	// paginating, not product caps. Reaching them returns an error rather than
+	// a partial model list.
+	assistantDiscoverySafetyMaxModels = 10000
+	assistantDiscoveryMaxPages        = 100
 )
 
 var (
@@ -463,13 +493,13 @@ var (
 	assistantEngineDiscover = discoverAssistantEngineModels
 )
 
-func assistantDiscoveryKey(protocol, apiKey, baseURL string) string {
-	sum := sha256.Sum256([]byte(protocol + "\x00" + baseURL + "\x00" + apiKey))
+func assistantDiscoveryKey(engine, protocol, apiKey, baseURL string) string {
+	sum := sha256.Sum256([]byte(engine + "\x00" + protocol + "\x00" + baseURL + "\x00" + apiKey))
 	return hex.EncodeToString(sum[:])
 }
 
 func invalidateAssistantEngineDiscoveryCache(user domain.User) {
-	for _, engine := range assistantCLIEngines() {
+	for _, engine := range append([]string{assistantEngineCodeBuddy}, assistantCLIEngines()...) {
 		key, baseURL := assistantEngineCredential(user, engine)
 		if key == "" || baseURL == "" {
 			continue
@@ -478,33 +508,40 @@ func invalidateAssistantEngineDiscoveryCache(user domain.User) {
 		if assistantEngineAnthropicModels(engine, protocol) {
 			protocol = runtime.AgentCLIProtocolMessages
 		}
-		assistantDiscoveryCache.Delete(assistantDiscoveryKey(protocol, key, baseURL))
+		assistantDiscoveryCache.Delete(assistantDiscoveryKey(engine, protocol, key, baseURL))
 	}
 }
 
-func cachedAssistantEngineDiscovery(ctx context.Context, protocol, apiKey, baseURL string) []assistantDiscoveredModel {
-	cacheKey := assistantDiscoveryKey(protocol, apiKey, baseURL)
+func cachedAssistantEngineDiscovery(ctx context.Context, engine, protocol, apiKey, baseURL string) ([]assistantDiscoveredModel, bool) {
+	cacheKey := assistantDiscoveryKey(engine, protocol, apiKey, baseURL)
 	now := time.Now()
 	if cached, ok := assistantDiscoveryCache.Load(cacheKey); ok {
 		if entry := cached.(assistantDiscoveryEntry); now.Before(entry.expires) {
-			return entry.models
+			return entry.models, entry.enterpriseUnavailable
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, assistantDiscoveryTimeout)
+	probeCtx, cancel := context.WithTimeout(ctx, assistantDiscoveryTimeout)
 	defer cancel()
 	var models []assistantDiscoveredModel
 	var err error
-	if protocol == runtime.AgentCLIProtocolGemini {
-		models, err = discoverGeminiModels(ctx, apiKey, baseURL)
+	if engine == assistantEngineCodeBuddy && domain.CodeBuddyUsesEnterpriseEndpoint(protocol) {
+		models, err = discoverEnterpriseCodeBuddyModels(probeCtx, apiKey, baseURL)
+	} else if protocol == runtime.AgentCLIProtocolGemini {
+		models, err = discoverGeminiModels(probeCtx, apiKey, baseURL)
 	} else {
-		models, err = assistantEngineDiscover(ctx, protocol == runtime.AgentCLIProtocolMessages, apiKey, baseURL)
+		models, err = assistantEngineDiscover(probeCtx, engine, protocol == runtime.AgentCLIProtocolMessages, apiKey, baseURL)
 	}
 	ttl := assistantDiscoveryTTL
 	if err != nil || len(models) == 0 {
 		models, ttl = nil, assistantDiscoveryFailureTTL
 	}
-	assistantDiscoveryCache.Store(cacheKey, assistantDiscoveryEntry{models: models, expires: now.Add(ttl)})
-	return models
+	var unavailable codeBuddyEnterpriseCatalogUnavailable
+	enterpriseUnavailable := errors.As(err, &unavailable)
+	// A canceled request must not leave a shared outage entry for other turns.
+	if ctx.Err() == nil {
+		assistantDiscoveryCache.Store(cacheKey, assistantDiscoveryEntry{models: models, expires: now.Add(ttl), enterpriseUnavailable: enterpriseUnavailable})
+	}
+	return models, enterpriseUnavailable
 }
 
 var (
@@ -538,7 +575,7 @@ func cachedCursorModels(apiKey string) ([]assistantDiscoveredModel, bool) {
 			found, err := discover(ctx, apiKey)
 			var models []assistantDiscoveredModel
 			for _, model := range found {
-				if assistantValidEngineModel(model.ID) && len(models) < assistantDiscoveryMaxModels {
+				if assistantValidEngineModel(model.ID) {
 					models = append(models, assistantDiscoveredModel{ID: model.ID, Name: model.Name, Efforts: model.Efforts, DefaultEffort: model.DefaultEffort})
 				}
 			}
@@ -552,11 +589,9 @@ func cachedCursorModels(apiKey string) ([]assistantDiscoveredModel, bool) {
 	return stale, true
 }
 
-// saveCursorCatalog keeps the user's freshly listed Cursor models, folded
-// families with their effort→ID mapping included, in their Cursor
-// credential. Effort checks and the --model of chat turns and LOOP nodes
-// resolve from that saved list, so a family keeps working on every instance
-// and after a restart, and each user resolves against their own CLI's list.
+// saveCursorCatalog stores as many discovered Cursor models as the credential
+// catalog accepts. Chat turns and LOOP nodes use the saved effort-to-ID mappings
+// across instances and restarts.
 func (h *assistantHandlers) saveCursorCatalog(user domain.User) {
 	if h == nil || h.repo == nil || user.ID <= 0 || user.AgentCLICredentials[runtime.AgentCLICursor].ModelsCustomized {
 		return
@@ -568,6 +603,9 @@ func (h *assistantHandlers) saveCursorCatalog(user domain.User) {
 	fresh, _ := cachedCursorModels(key)
 	if len(fresh) == 0 {
 		return
+	}
+	if len(fresh) > repo.MaxCLIModels {
+		fresh = fresh[:repo.MaxCLIModels]
 	}
 	models := cliModelsOf(fresh)
 	if cursorCatalogEqual(models, assistantCursorCatalog(user)) {
@@ -591,11 +629,18 @@ func cursorCatalogEqual(a, b []domain.CLIModel) bool {
 // Base URL: {base}/models for OpenAI-style Base URLs (which already end in
 // /v1) and {base}/v1/models for Anthropic ones. Gateways answer both with
 // {"data":[{"id":…,"display_name"|"name":…}]}.
-func discoverAssistantEngineModels(ctx context.Context, anthropic bool, apiKey, baseURL string) ([]assistantDiscoveredModel, error) {
-	return discoverAssistantEngineModelsWithClient(ctx, http.DefaultClient, anthropic, apiKey, baseURL)
+func discoverAssistantEngineModels(ctx context.Context, engine string, anthropic bool, apiKey, baseURL string) ([]assistantDiscoveredModel, error) {
+	var authMode string
+	if engine == assistantEngineClaude {
+		apiKey, authMode = domain.SplitClaudeCodeCredential(apiKey)
+		if authMode == domain.ClaudeCodeAuthBearer && apiKey == "" {
+			return nil, domain.ErrInvalidClaudeCodeBearerCredential
+		}
+	}
+	return discoverAssistantEngineModelsWithClient(ctx, http.DefaultClient, anthropic, authMode, apiKey, baseURL)
 }
 
-func discoverAssistantEngineModelsWithClient(ctx context.Context, client *http.Client, anthropic bool, apiKey, baseURL string) ([]assistantDiscoveredModel, error) {
+func discoverAssistantEngineModelsWithClient(ctx context.Context, client *http.Client, anthropic bool, authMode, apiKey, baseURL string) ([]assistantDiscoveredModel, error) {
 	if client == nil {
 		client = http.DefaultClient
 	}
@@ -610,19 +655,73 @@ func discoverAssistantEngineModelsWithClient(ctx context.Context, client *http.C
 		endpoint += "/models"
 	}
 	if !strings.HasPrefix(endpoint, "https://") && !strings.HasPrefix(endpoint, "http://") {
-		return nil, fmt.Errorf("Base URL must start with http:// or https://")
+		return nil, fmt.Errorf("Base URL 必须以 http:// 或 https:// 开头")
 	}
 	schemes := []string{"bearer"}
-	if anthropic {
-		if strings.TrimRight(baseURL, "/") == assistantAnthropicAPIBase {
-			schemes = []string{"x-api-key"}
-		} else {
-			schemes = append(schemes, "x-api-key")
-		}
+	switch {
+	case authMode == domain.ClaudeCodeAuthAPIKey || authMode == "" && anthropic && strings.TrimRight(baseURL, "/") == assistantAnthropicAPIBase:
+		schemes = []string{"x-api-key"}
+	case authMode == "" && anthropic:
+		schemes = append(schemes, "x-api-key")
 	}
 	var lastErr error
 	for _, scheme := range schemes {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		out, err := discoverAssistantEngineModelPages(ctx, client, endpoint, anthropic, scheme, apiKey)
+		if err == nil {
+			return out, nil
+		}
+		var authErr *assistantModelListAuthError
+		if errors.As(err, &authErr) {
+			// Only a rejected first page falls back to the next credential
+			// header. A failure on a later page is a real discovery error.
+			lastErr = err
+			continue
+		}
+		return nil, err
+	}
+	return nil, lastErr
+}
+
+type assistantModelListAuthError struct {
+	message string
+}
+
+func (e *assistantModelListAuthError) Error() string { return e.message }
+
+func assistantModelListPageURL(endpoint string, anthropic bool, cursor string) (string, error) {
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return "", err
+	}
+	query := parsed.Query()
+	if anthropic {
+		query.Set("limit", strconv.Itoa(assistantModelPageLimit))
+	}
+	if cursor != "" {
+		query.Set("after_id", cursor)
+	}
+	parsed.RawQuery = query.Encode()
+	return parsed.String(), nil
+}
+
+// discoverAssistantEngineModelPages follows the provider's pagination until it
+// stops advertising a next page. Anthropic uses limit + after_id and
+// has_more/last_id; OpenAI-compatible gateways normally return every model in
+// one response, so they are only asked for another page when the response
+// explicitly supplies has_more/last_id. Every page is deduplicated by model ID
+// in first-seen order, and any failed page aborts discovery instead of
+// returning a partial list.
+func discoverAssistantEngineModelPages(ctx context.Context, client *http.Client, endpoint string, anthropic bool, scheme, apiKey string) ([]assistantDiscoveredModel, error) {
+	var out []assistantDiscoveredModel
+	seen := map[string]bool{}
+	seenCursors := map[string]bool{}
+	cursor := ""
+	for page := 1; ; page++ {
+		pageURL, err := assistantModelListPageURL(endpoint, anthropic, cursor)
+		if err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -640,23 +739,29 @@ func discoverAssistantEngineModelsWithClient(ctx context.Context, client *http.C
 			if errors.As(err, &urlErr) {
 				err = urlErr.Err
 			}
-			return nil, fmt.Errorf("Cannot connect to %s: %w", endpoint, err)
+			return nil, fmt.Errorf("无法连接 %s：%w", endpoint, err)
 		}
 		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 			resp.Body.Close()
-			return nil, fmt.Errorf("%s returned redirect HTTP %d; refusing to follow", endpoint, resp.StatusCode)
+			return nil, fmt.Errorf("%s 返回重定向 HTTP %d，已拒绝跟随跳转", endpoint, resp.StatusCode)
 		}
-		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, assistantModelListMaxBytes+1))
 		resp.Body.Close()
-		if err != nil {
-			return nil, err
+		if readErr != nil {
+			return nil, readErr
+		}
+		if len(body) > assistantModelListMaxBytes {
+			return nil, fmt.Errorf("%s 的模型列表页超过 %d 字节", endpoint, assistantModelListMaxBytes)
 		}
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			lastErr = fmt.Errorf("%s rejected the API Key (HTTP %d)", endpoint, resp.StatusCode)
-			continue
+			message := fmt.Sprintf("%s 拒绝了 API Key（HTTP %d）", endpoint, resp.StatusCode)
+			if page == 1 && len(out) == 0 {
+				return nil, &assistantModelListAuthError{message: message}
+			}
+			return nil, fmt.Errorf("%s 在第 %d 页拒绝了 API Key（HTTP %d）", endpoint, page, resp.StatusCode)
 		}
 		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("%s returned HTTP %d", endpoint, resp.StatusCode)
+			return nil, fmt.Errorf("%s 返回 HTTP %d", endpoint, resp.StatusCode)
 		}
 		var payload struct {
 			Data []struct {
@@ -666,12 +771,12 @@ func discoverAssistantEngineModelsWithClient(ctx context.Context, client *http.C
 				ReasoningEfforts          *[]string `json:"reasoningEfforts"`
 				SupportedReasoningEfforts *[]string `json:"supported_reasoning_efforts"`
 			} `json:"data"`
+			HasMore bool   `json:"has_more"`
+			LastID  string `json:"last_id"`
 		}
 		if err := json.Unmarshal(body, &payload); err != nil {
-			return nil, fmt.Errorf("%s did not return a model list", endpoint)
+			return nil, fmt.Errorf("%s 返回的不是模型列表", endpoint)
 		}
-		var out []assistantDiscoveredModel
-		seen := map[string]bool{}
 		for _, item := range payload.Data {
 			id := strings.TrimSpace(item.ID)
 			if !assistantValidEngineModel(id) || seen[id] {
@@ -687,13 +792,26 @@ func discoverAssistantEngineModelsWithClient(ctx context.Context, client *http.C
 				efforts = item.SupportedReasoningEfforts
 			}
 			out = append(out, assistantDiscoveredModel{ID: id, Name: truncateRunes(name, 64), DiscoveredReasoningEfforts: efforts})
-			if len(out) == assistantDiscoveryMaxModels {
-				break
+			if len(out) > assistantDiscoverySafetyMaxModels {
+				return nil, fmt.Errorf("%s 返回的模型超过防御上限 %d", endpoint, assistantDiscoverySafetyMaxModels)
 			}
 		}
-		return out, nil
+		next := strings.TrimSpace(payload.LastID)
+		if !payload.HasMore {
+			return out, nil
+		}
+		if next == "" {
+			return nil, fmt.Errorf("%s 声明还有更多模型但未返回分页游标", endpoint)
+		}
+		if seenCursors[next] {
+			return nil, fmt.Errorf("%s 返回了重复的分页游标 %q", endpoint, next)
+		}
+		if page >= assistantDiscoveryMaxPages {
+			return nil, fmt.Errorf("%s 的模型分页超过 %d 页", endpoint, assistantDiscoveryMaxPages)
+		}
+		seenCursors[next] = true
+		cursor = next
 	}
-	return nil, lastErr
 }
 
 func discoverApprovalReviewAPIModels(ctx context.Context, protocol, apiKey, baseURL string) ([]assistantDiscoveredModel, error) {
@@ -704,19 +822,20 @@ func discoverApprovalReviewAPIModels(ctx context.Context, protocol, apiKey, base
 		if baseURL == "" {
 			baseURL = assistantAnthropicAPIBase
 		}
-		return discoverAssistantEngineModelsWithClient(ctx, client, true, apiKey, baseURL)
+		return discoverAssistantEngineModelsWithClient(ctx, client, true, "", apiKey, baseURL)
 	case runtime.AgentCLIProtocolChat, runtime.AgentCLIProtocolResponses:
 		if baseURL == "" {
 			baseURL = "https://api.openai.com/v1"
 		}
-		return discoverAssistantEngineModelsWithClient(ctx, client, false, apiKey, baseURL)
+		return discoverAssistantEngineModelsWithClient(ctx, client, false, "", apiKey, baseURL)
 	case runtime.AgentCLIProtocolGemini:
 		if baseURL == "" {
-			baseURL = "https://generativelanguage.googleapis.com"
+			baseURL = domain.GeminiAPIBaseURL
 		}
+		baseURL = strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1beta")
 		return discoverGeminiModelsWithClient(ctx, client, apiKey, baseURL)
 	default:
-		return nil, fmt.Errorf("Unsupported API protocol: %s", protocol)
+		return nil, fmt.Errorf("不支持的接口协议：%s", protocol)
 	}
 }
 

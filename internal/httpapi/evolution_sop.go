@@ -13,6 +13,7 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/evolution"
+	"agentflow/internal/locale"
 
 	"github.com/gin-gonic/gin"
 )
@@ -376,7 +377,7 @@ func (h *evolutionHandlers) optimizeSOP(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Account is unavailable"})
 		return
 	}
-	p, queued, created, err := h.startSOPOptimization(req.ProjectID, workflowID, req.Model, user, false)
+	p, queued, created, err := h.startSOPOptimization(locale.Request(c.Request), req.ProjectID, workflowID, req.Model, user, false)
 	if err != nil {
 		respondEvoError(c, err)
 		return
@@ -507,7 +508,7 @@ func (h *evolutionHandlers) checkSOPBatchAutoTriggerWithRuns(policy domain.EvoSO
 		log.Printf("evolution sop auto-batch %s/%s skipped (%d/%d runs): policy owner %d lacks project write permission or CLI credentials", policy.ProjectID, wf.ID, pending, policy.BatchSize, policy.UpdatedBy)
 		return
 	}
-	if _, queued, created, err := h.startSOPOptimization(policy.ProjectID, wf.ID, resolvedModel, user, true); err != nil {
+	if _, queued, created, err := h.startSOPOptimization(locale.Language(sopRuns[0].ExecutionContext.Language), policy.ProjectID, wf.ID, resolvedModel, user, true); err != nil {
 		log.Printf("evolution sop auto-batch %s/%s: %v", policy.ProjectID, wf.ID, err)
 	} else if created {
 		log.Printf("evolution sop auto-batch triggered optimization for %s/%s (%d/%d runs)", policy.ProjectID, wf.ID, pending, policy.BatchSize)
@@ -625,7 +626,7 @@ func (h *evolutionHandlers) sopActorCredentialError(user domain.User, policy dom
 // optimization-priority note. Proposals written before the LOOP rename hold
 // the SOP wording, so both prefixes count.
 func hasSOPPreferenceNote(summary string) bool {
-	for _, prefix := range []string{"LOOP 优化优先级", "LOOP 优化偏好", "SOP 优化优先级", "SOP 优化偏好", "LOOP Optimization priority", "LOOP Optimization Priority", "SOP Optimization Priority", "SOP Optimization Preferences"} {
+	for _, prefix := range []string{"LOOP 优化优先级", "LOOP 优化偏好", "SOP 优化优先级", "SOP 优化偏好", "LOOP optimization priorities", "LOOP Optimization priority", "LOOP Optimization Priority", "SOP Optimization Priority", "SOP Optimization Preferences"} {
 		if strings.Contains(summary, prefix) {
 			return true
 		}
@@ -633,7 +634,7 @@ func hasSOPPreferenceNote(summary string) bool {
 	return false
 }
 
-func (h *evolutionHandlers) startSOPOptimization(projectID, workflowID, requestedModel string, user domain.User, isAuto bool) (domain.EvoProposal, *domain.EvoQueueItem, bool, error) {
+func (h *evolutionHandlers) startSOPOptimization(lang locale.Language, projectID, workflowID, requestedModel string, user domain.User, isAuto bool) (domain.EvoProposal, *domain.EvoQueueItem, bool, error) {
 	runs := h.loadWindowRuns(projectID, evoDefaultWindowDays, evoSOPWindowLimit)
 	wf, ok := h.resolveSOPWorkflow(projectID, workflowID, runs)
 	if !ok {
@@ -782,7 +783,7 @@ func (h *evolutionHandlers) startSOPOptimization(projectID, workflowID, requeste
 		if best != nil {
 			targetAsset = best.asset
 			targetNodeID = best.nodeID
-			if f, found := h.findingForAsset(projectID, targetAsset); found && findingMatchesWorkflow(f, wf.ID) {
+			if f, found := h.findingForAsset(lang, projectID, targetAsset); found && findingMatchesWorkflow(f, wf.ID) {
 				targetFinding = f
 			}
 		}
@@ -798,17 +799,18 @@ func (h *evolutionHandlers) startSOPOptimization(projectID, workflowID, requeste
 		if len(batchRuns) == 0 {
 			return domain.EvoProposal{}, nil, false, evoConflict("Currently, there is no completed business running sample in LOOP. Please complete at least 1 run before optimizing.")
 		}
-		f := evolution.BuildSOPPreferenceFinding(projectID, wf, targetAsset.Kind, targetAsset.ID, targetAsset.Name, targetNodeID, policy, batchRuns, batchMetrics)
+		f := evolution.BuildSOPPreferenceFinding(lang, projectID, wf, targetAsset.Kind, targetAsset.ID, targetAsset.Name, targetNodeID, policy, batchRuns, batchMetrics)
 		f.ID = "evf-" + randomID()
 		if err := h.repo.PutEvoFinding(f); err != nil {
 			return domain.EvoProposal{}, nil, false, err
 		}
 		targetFinding = f
 	} else if len(batchRuns) > 0 {
-		prefFinding := evolution.BuildSOPPreferenceFinding(projectID, wf, targetAsset.Kind, targetAsset.ID, targetAsset.Name, targetNodeID, policy, batchRuns, batchMetrics)
-		priorityText := evolution.SOPPreferencePriorityText(policy.Preferences)
-		guidance := evolution.SOPPreferencePromptGuidance(policy.Preferences)
-		prefNote := fmt.Sprintf("[LOOP Optimization priority: %s] The average Token of the last %d runs is %d, the average tool calls are %.1f times, the average time consumption is %.1fs, and the success rate is %.0f%%. %s",
+		prefFinding := evolution.BuildSOPPreferenceFinding(lang, projectID, wf, targetAsset.Kind, targetAsset.ID, targetAsset.Name, targetNodeID, policy, batchRuns, batchMetrics)
+		priorityText := evolution.SOPPreferencePriorityText(lang, policy.Preferences)
+		guidance := evolution.SOPPreferencePromptGuidance(lang, policy.Preferences)
+		prefNote := fmt.Sprintf(lang.Text("【LOOP 优化优先级：%s】近 %d 次运行平均 Token %d、平均工具调用 %.1f 次、平均耗时 %.1fs、一次成功率 %.0f%%。%s",
+			"LOOP optimization priorities: %s. Across %d recent runs, average tokens: %d, tool calls: %.1f, duration: %.1fs, first-pass success: %.0f%%. %s"),
 			priorityText, batchMetrics.Runs, batchMetrics.AvgTokens, batchMetrics.AvgTools, batchMetrics.AvgDuration, batchMetrics.CleanRate*100, guidance)
 		if !hasSOPPreferenceNote(targetFinding.Summary) {
 			if targetFinding.Summary != "" {
@@ -858,7 +860,8 @@ func (h *evolutionHandlers) startSOPOptimization(projectID, workflowID, requeste
 		AssetName:   targetAsset.Name,
 		WorkflowID:  wf.ID,
 		Preferences: append([]string(nil), policy.Preferences...),
-		Title:       "Generating LOOP optimization proposal based on preferences...",
+		Title:       lang.Text("正在根据偏好生成 LOOP 优化提案…", "Generating a LOOP optimization proposal from the selected priorities…"),
+		Language:    string(lang),
 		BaseContent: targetAsset.Content,
 		BaseHash:    domain.ContentHash(targetAsset.Content),
 		Status:      domain.EvoProposalDrafting,
@@ -1401,7 +1404,7 @@ func (h *evolutionHandlers) diagnoseSOPAutoBlockReason(
 				w := *occ.Watch
 				pins := h.repo.AssetPinsBetween(asset.Kind, asset.ID, w.StartedAt, time.Time{}, evolution.TrialRunScanLimit)
 				w.Current = h.armStats(projectID, pins, w.Hash, asset, 0)
-				st, verdict := evolution.JudgeWatchWithHealthyRuns(w, now.Sub(w.StartedAt), h.proposalSOPWatchHealthyRuns(occ))
+				st, verdict := evolution.JudgeWatchWithHealthyRuns(locale.Language(occ.Language), w, now.Sub(w.StartedAt), h.proposalSOPWatchHealthyRuns(occ))
 				if st == domain.EvoWatchWatching || st == domain.EvoWatchDegraded {
 					return fmt.Sprintf("Associated role \"%s\" is in the post-release observation period of v%d (%s); the next round can start after observation ends", firstNonEmpty(asset.Name, asset.ID), w.Version, firstNonEmpty(verdict, "observing"))
 				}

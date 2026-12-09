@@ -377,7 +377,7 @@ func (h *roomsHandlers) decide(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"error": "This step is no longer waiting for approval."})
 		return
 	}
-	if rejectBlockedIssueRun(h.deps, c, req.RunID) {
+	if rejectBlockedIssueRun(h.deps, c, req.RunID) || !h.requireNodeApprover(c, run, req.NodeID) {
 		return
 	}
 	nodeName := req.NodeID

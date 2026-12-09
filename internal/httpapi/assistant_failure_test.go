@@ -20,17 +20,17 @@ import (
 )
 
 func TestAssistantCLIReportsTerminalFailuresWithoutResult(t *testing.T) {
-	const rejectedCodeBuddyKey = "CodeBuddy rejected your API Key"
+	const rejectedCodeBuddyKey = "CodeBuddy 拒绝了你的 API Key"
 	for _, tc := range []struct {
 		name, output, want string
 	}{
-		{"max turns in assistant text", `{"type":"assistant","message":{"content":[{"type":"text","text":"Max turns (30) exceeded"}]}}`, "execution-turn limit"},
-		{"max turns result", `{"type":"result","is_error":true,"result":"Max turns (30) exceeded"}`, "execution-turn limit"},
+		{"max turns in assistant text", `{"type":"assistant","message":{"content":[{"type":"text","text":"Max turns (30) exceeded"}]}}`, "执行轮数上限"},
+		{"max turns result", `{"type":"result","is_error":true,"result":"Max turns (30) exceeded"}`, "执行轮数上限"},
 		{"auth event", `{"type":"error","error":"Unauthorized: test-private-key"}`, rejectedCodeBuddyKey},
 		{"structured auth event", `{"type":"error","error":{"message":"Invalid API key: test-private-key"}}`, rejectedCodeBuddyKey},
 		{"auth result", `{"type":"result","is_error":true,"result":"Unauthorized: test-private-key"}`, rejectedCodeBuddyKey},
-		{"missing result", `{"type":"assistant","message":{"content":[{"type":"text","text":"正在检查代码"}]}}`, "without a full answer"},
-		{"other event", `{"type":"error","error":"upstream unavailable: test-private-key"}`, "Model service temporarily unavailable"},
+		{"missing result", `{"type":"assistant","message":{"content":[{"type":"text","text":"正在检查代码"}]}}`, "未返回完整回答"},
+		{"other event", `{"type":"error","error":"upstream unavailable: test-private-key"}`, "模型服务暂时不可用"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -156,7 +156,7 @@ func TestAssistantGenerationFailurePreservesCancellationAndDeadline(t *testing.T
 			t.Fatalf("lost cancellation cause: %v", err)
 		}
 		status, message := assistantGenerationFailure(context.Background(), err)
-		if status != http.StatusGatewayTimeout || !strings.Contains(message, "canceled or timed out") {
+		if status != http.StatusGatewayTimeout || !strings.Contains(message, "取消或超时") {
 			t.Fatalf("status=%d message=%q", status, message)
 		}
 	}
@@ -172,7 +172,7 @@ func TestAssistantWorkspaceBindFailuresStaySpecific(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status, message := assistantGenerationFailure(context.Background(), tc.err)
-			if status != http.StatusServiceUnavailable || !strings.Contains(message, "workspace") || strings.Contains(message, "diagnostics for details") {
+			if status != http.StatusServiceUnavailable || !strings.Contains(message, "工作区") || strings.Contains(message, "诊断信息") {
 				t.Fatalf("status=%d message=%q", status, message)
 			}
 			failure := classifyAssistantFailure(context.Background(), tc.err)
@@ -189,7 +189,7 @@ func TestAssistantExecutionUnavailablePreservesSafeRecoveryMessage(t *testing.T)
 		fmt.Errorf("%w: %w: private-diagnostic", runtime.ErrConversationNotStarted, errAssistantExecutionUnavailable),
 	} {
 		status, message := assistantGenerationFailure(context.Background(), cause)
-		if status != http.StatusServiceUnavailable || !strings.Contains(message, "wait for the original machine to recover") || strings.Contains(message, "private-diagnostic") {
+		if status != http.StatusServiceUnavailable || !strings.Contains(message, "等待原机器恢复") || strings.Contains(message, "private-diagnostic") {
 			t.Fatalf("status=%d message=%q", status, message)
 		}
 	}
@@ -200,10 +200,10 @@ func TestPrivateAssistantReportsExecutionFailureWithoutReplayingTools(t *testing
 		name, want string
 		cause      error
 	}{
-		{"max turns", "execution-turn limit", runtime.ErrMaxTurns},
-		{"missing result", "without a full answer", errAssistantMissingResult},
-		{"credentials", "credentials are invalid or expired", errors.New("HTTP 401: test-only")},
-		{"process", "lost connection to the model service", errors.New("network interrupted: test-only")},
+		{"max turns", "执行轮数上限", runtime.ErrMaxTurns},
+		{"missing result", "未返回完整回答", errAssistantMissingResult},
+		{"credentials", "凭据无效或已过期", errors.New("HTTP 401: test-only")},
+		{"process", "连接失败或连接中断", errors.New("network interrupted: test-only")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, actor := workbenchFixture(t)
@@ -254,7 +254,7 @@ func TestAssistantClosedToolSessionDoesNotRetrySubmission(t *testing.T) {
 			}
 			c, w := workbenchContext(actor, "POST", "/api/assistant/chat", bytes.NewBufferString(`{"sessionId":"closed-tool-session","projectId":"workbench","messages":[{"role":"user","content":"检查代码"}]}`))
 			h.chat(c)
-			if calls != 1 || w.Code != http.StatusGatewayTimeout || !strings.Contains(w.Body.String(), "canceled or timed out") {
+			if calls != 1 || w.Code != http.StatusGatewayTimeout || !strings.Contains(w.Body.String(), "取消或超时") {
 				t.Fatalf("cancelled execution retried or lost its cause: calls=%d status=%d body=%s", calls, w.Code, w.Body.String())
 			}
 		})
@@ -266,10 +266,10 @@ func TestFailedSharedGenerationSnapshotKeepsCauseAndRetryHistory(t *testing.T) {
 		name, want string
 		cause      error
 	}{
-		{"max turns", "execution-turn limit", runtime.ErrMaxTurns},
-		{"missing terminal result", "without a full answer", errAssistantMissingResult},
-		{"credentials", "credentials are invalid or expired", errors.New("HTTP 401: test-only")},
-		{"process", "lost connection to the model service", errors.New("exit status 1; stderr=network interrupted test-only")},
+		{"max turns", "执行轮数上限", runtime.ErrMaxTurns},
+		{"missing terminal result", "未返回完整回答", errAssistantMissingResult},
+		{"credentials", "凭据无效或已过期", errors.New("HTTP 401: test-only")},
+		{"process", "连接失败或连接中断", errors.New("exit status 1; stderr=network interrupted test-only")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, actor, _, _, session := sharedWorkbenchFixture(t)

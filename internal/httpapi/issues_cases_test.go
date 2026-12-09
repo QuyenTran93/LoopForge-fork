@@ -3,6 +3,7 @@ package httpapi
 import (
 	"agentflow/internal/auth"
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"bytes"
 	"encoding/json"
@@ -134,34 +135,34 @@ func TestIssuesMoreDirectHelpers(t *testing.T) {
 		RepositoryBranches: map[string]string{"r": "new"}, Priority: "high",
 	}
 	detail, changes := issueChangeDetail(before, after)
-	if !strings.Contains(detail, "state") || !strings.Contains(detail, "priority") {
+	if !strings.Contains(detail, "状态") || !strings.Contains(detail, "优先级") {
 		t.Fatalf("incomplete change detail: %q", detail)
 	}
-	if !strings.Contains(detail, "title old → new") || !strings.Contains(detail, `description "old" → "new"`) || !strings.Contains(detail, "priority low → high") {
+	if !strings.Contains(detail, "标题 old → new") || !strings.Contains(detail, `描述 "old" → "new"`) || !strings.Contains(detail, "优先级 low → high") {
 		t.Fatalf("missing before-and-after values: %q", detail)
 	}
-	if changes[2] != (domain.IssueFieldChange{Field: "description", Before: "old", After: "new"}) {
+	if changes[2] != (domain.IssueFieldChange{Field: "描述", Before: "old", After: "new"}) {
 		t.Fatalf("description change = %+v", changes[2])
 	}
 	after.TapdID, after.BaseBranch = "", ""
 	detail, _ = issueChangeDetail(before, after)
-	if !strings.Contains(detail, "Clear") || !strings.Contains(detail, "automatically created") {
+	if !strings.Contains(detail, "清除") || !strings.Contains(detail, "自动新建") {
 		t.Fatalf("clear detail: %q", detail)
 	}
 
-	if got := appendClarificationDescription("description", " "); got != "description" {
+	if got := appendClarificationDescription(locale.Chinese, "description", " "); got != "description" {
 		t.Fatalf("empty summary changed description: %q", got)
 	}
-	first := appendClarificationDescription("", "summary")
-	replaced := appendClarificationDescription("prefix\n\n"+first, "replacement")
-	if strings.Count(replaced, "## LoopForge Clarify conclusion") != 1 || !strings.Contains(replaced, "replacement") {
+	first := appendClarificationDescription(locale.Chinese, "", "summary")
+	replaced := appendClarificationDescription(locale.Chinese, "prefix\n\n"+first, "replacement")
+	if strings.Count(replaced, "## LoopForge 澄清结论") != 1 || !strings.Contains(replaced, "replacement") {
 		t.Fatalf("clarification replacement: %q", replaced)
 	}
-	legacy := appendClarificationDescription("prefix\n\n## AgentFlow Clarification Conclusion\n\nold summary", "new summary")
-	if legacy != "prefix\n\n## LoopForge Clarify conclusion\n\nnew summary" {
+	legacy := appendClarificationDescription(locale.Chinese, "prefix\n\n## AgentFlow 澄清结论\n\nold summary", "new summary")
+	if legacy != "prefix\n\n## LoopForge 澄清结论\n\nnew summary" {
 		t.Fatalf("legacy clarification block was not replaced: %q", legacy)
 	}
-	if comment := clarificationComment(domain.Issue{ID: "T-1", Source: "tapd"}, "结论"); strings.Contains(comment, "AgentFlow") || !strings.HasPrefix(comment, "## LoopForge Clarify conclusion") {
+	if comment := clarificationComment(domain.Issue{ID: "T-1", Source: "tapd"}, "结论"); strings.Contains(comment, "AgentFlow") || !strings.HasPrefix(comment, "## LoopForge 澄清结论") {
 		t.Fatalf("clarification comment branding: %q", comment)
 	}
 	for _, issue := range []domain.Issue{
@@ -241,7 +242,7 @@ func TestIssueAuditDetailStoresChangedMarkdown(t *testing.T) {
 		t.Fatalf("operations = %+v", result.Issue.Operations)
 	}
 	change := result.Issue.Operations[0].Changes[0]
-	if change.Field != "description" || !change.Truncated ||
+	if change.Field != "描述" || !change.Truncated ||
 		!strings.HasSuffix(change.Before, "## Old") || !strings.HasSuffix(change.After, "## New") {
 		t.Fatalf("description change = %+v", change)
 	}

@@ -111,7 +111,7 @@ func TestBotBindingLinkSurvivesNotificationRedaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	rendered := domain.NotificationText(reply, 16000)
-	if strings.Contains(rendered, "[redacted]") || !strings.Contains(rendered, "/bot-bind.html#request=") || !strings.Contains(rendered, "(valid for 15 minutes)") {
+	if strings.Contains(rendered, "[redacted]") || !strings.Contains(rendered, "/bot-bind.html#request=") || !strings.Contains(rendered, ")（15 分钟内有效）") {
 		t.Fatal("binding URL damaged by reply pipeline", rendered)
 	}
 }
@@ -198,8 +198,8 @@ func TestDiscordBotBindingRepliesVietnameseWithoutBind(t *testing.T) {
 	if err != nil || !handled {
 		t.Fatal(err)
 	}
-	if !strings.Contains(zhReply, "/bind") || !strings.Contains(zhReply, "Link your platform account") {
-		t.Fatal("Feishu reply should stay English with /bind", zhReply)
+	if !strings.Contains(zhReply, "/bind") || !strings.Contains(zhReply, "关联你的平台账号") {
+		t.Fatal("Feishu reply should stay Chinese with /bind", zhReply)
 	}
 }
 
@@ -303,8 +303,8 @@ func TestDiscordBotBindingInvalidCodeVietnamese(t *testing.T) {
 	if err != nil || !handled {
 		t.Fatal(zhReply, err)
 	}
-	if han.MatchString(zhReply) || !strings.Contains(zhReply, "Confirmation code is invalid") {
-		t.Fatal("non-Discord invalid-code reply should stay English", zhReply)
+	if !strings.Contains(zhReply, "确认码无效") {
+		t.Fatal("non-Discord invalid-code reply should keep the upstream Chinese text", zhReply)
 	}
 }
 
@@ -324,14 +324,14 @@ func TestBotUnbindOnlyRevokesCurrentSender(t *testing.T) {
 		t.Fatal(err)
 	}
 	handled, reply, err := h.message(bot, domain.BotInteraction{SenderID: "unbound-other", Content: "/unbind"})
-	if !handled || err != nil || !strings.Contains(reply, "is not bound") {
+	if !handled || err != nil || !strings.Contains(reply, "尚未绑定") {
 		t.Fatal(reply, err)
 	}
 	if _, err = s.BotUserBinding(bot.BotID, "unbind-test"); err != nil {
 		t.Fatal("other sender revoked binding", err)
 	}
 	handled, reply, err = h.message(bot, domain.BotInteraction{SenderID: "unbind-test", Content: "/unbind"})
-	if !handled || err != nil || !strings.Contains(reply, "Unbound this") {
+	if !handled || err != nil || !strings.Contains(reply, "已解除") {
 		t.Fatal(reply, err)
 	}
 	if _, err = s.BotUserBinding(bot.BotID, "unbind-test"); err == nil {

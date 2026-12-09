@@ -1,0 +1,10 @@
+# Plans
+
+Plans live here so the team keeps one shared record of analysis and decisions. One file per plan: `<yyyy-mm-dd>-<slug>.md`.
+Before writing a new plan, read the existing ones. If you extend or replace a plan, write a new file with `supersedes: <old id>` and set the old one to `status: superseded`.
+
+| id | title | status | parent issue | supersedes |
+|---|---|---|---|---|
+| [2026-12-08-runner-agent-done-finish](2026-12-08-runner-agent-done-finish.md) | Runner: kết thúc bước khi agent đã nộp kết quả cuối | active | issue-1796315744909848892 | — |
+| [2026-12-08-issue-dependencies](2026-12-08-issue-dependencies.md) | Dependency giữa các issue để tác vụ định kỳ chọn đúng yêu cầu xử lý | active | issue-1796316522328876151 | — |
+| [2026-12-08-sync-fork-upstream-pr](2026-12-08-sync-fork-upstream-pr.md) | Đồng bộ hai chiều QuyenTran93/LoopForge-fork ↔ puma2k/LoopForge (main) bằng PR | active | issue-1796742623749640884 | — |

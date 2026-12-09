@@ -28,6 +28,32 @@ func TestDecodeAssistantCLIResult(t *testing.T) {
 	if _, err := decodeAssistantCLIResult("ok", false, errors.New("signal: killed"), []string{"x"}); err == nil || !strings.Contains(err.Error(), "signal: killed") {
 		t.Fatalf("process error should fail: %v", err)
 	}
+	// A non-zero exit keeps the error result that names the cause.
+	_, err = decodeAssistantCLIResult("Prompt is too long", true, errors.New("exit status 1"), nil)
+	if err == nil || !strings.Contains(err.Error(), "exit status 1") || !assistantContextLimitExceeded(context.Background(), err) {
+		t.Fatalf("error result lost on non-zero exit: %v", err)
+	}
+	if _, err := decodeAssistantCLIResult("partial reply", false, errors.New("exit status 1"), nil); err == nil || strings.Contains(err.Error(), "partial reply") {
+		t.Fatalf("non-error result leaked into the process error: %v", err)
+	}
+}
+
+func TestSynthesizedCLIErrorIsNotReplyOrProgress(t *testing.T) {
+	for _, line := range []string{
+		`{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"Prompt is too long"}]},"error":"invalid_request"}`,
+		`{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"Prompt is too long"}]}}`,
+		`{"type":"assistant","message":{"model":"claude-sonnet-4-5","content":[{"type":"text","text":"API Error: 400 prompt is too long"}]},"error":"invalid_request"}`,
+	} {
+		for _, ev := range assistantStreamEvents(line) {
+			if assistantPhaseProgress(ev) {
+				t.Fatalf("CLI error message counted as progress: %s -> %+v", line, ev)
+			}
+		}
+	}
+	reply := assistantStreamEvents(`{"type":"assistant","message":{"model":"claude-sonnet-4-5","content":[{"type":"text","text":"正常回复"}]},"error":null}`)
+	if len(reply) != 1 || reply[0].Kind != "answer" {
+		t.Fatalf("model reply dropped: %+v", reply)
+	}
 }
 
 func TestIsCredentialRejection(t *testing.T) {
@@ -58,7 +84,7 @@ func TestAssistantDraftBoundary(t *testing.T) {
 		{"assistant task", `{"message":"草稿","drafts":[{"tool":"assistant_tasks_save","body":{"name":"每小时检查待办","prompt":"列出当前项目未完成事项","intervalSec":3600,"enabled":true,"projectId":"p"}}]}`, "p", true},
 		{"assistant task cron", `{"message":"草稿","drafts":[{"tool":"assistant_tasks_save","body":{"name":"工作日巡检","prompt":"列出当前项目未完成事项","cron":"0 9 * * 1-5","model":"default","enabled":true,"projectId":"p"}}]}`, "p", true},
 		{"schedule job", `{"message":"草稿","drafts":[{"tool":"schedule_jobs_save","body":{"id":"job-1","name":"TAPD 自动开发","projectId":"p","source":"tapd","workflowId":"wf","intervalSec":300,"tapdWorkspaceId":"ws","tapdIterationId":"it","enabled":true}}]}`, "p", true},
-		{"sandbox", `{"message":"草稿","drafts":[{"tool":"sandboxes_save","body":{"id":"p-box","name":"Docker sandbox","projectId":"p","driver":"docker","dockerfile":{"content":"FROM debian:12"}}}]}`, "p", true},
+		{"sandbox", `{"message":"草稿","drafts":[{"tool":"sandboxes_save","body":{"id":"p-box","name":"Docker 沙箱","projectId":"p","driver":"docker","dockerfile":{"content":"FROM debian:12"}}}]}`, "p", true},
 		{"script node", `{"message":"草稿","drafts":[{"tool":"workflows_save","body":{"id":"a","name":"A","projectId":"p","status":"draft","sandboxProfileId":"s","edges":[],"nodes":[{"id":"script","name":"脚本","type":"script","scriptLanguage":"shell","script":"printf ok"}]}}]}`, "p", true},
 		{"hook allowed", `{"message":"草稿","drafts":[{"tool":"agents_save","body":{"id":"a","name":"A","projectId":"p","hooks":[{"id":"h1","name":"start","event":"SessionStart","language":"shell","script":"echo hi"}]}}]}`, "p", true},
 		{"publish", `{"message":"草稿","drafts":[{"tool":"workflows_publish","path":{"id":"a"}}]}`, "p", true},
@@ -79,7 +105,7 @@ func TestAssistantDraftBoundary(t *testing.T) {
 			if (err == nil) != tc.valid {
 				t.Fatalf("valid=%v err=%v", tc.valid, err)
 			}
-			if !tc.valid && strings.Contains(tc.name, "too many") && (err == nil || !strings.Contains(err.Error(), "At most 1 draft")) {
+			if !tc.valid && strings.Contains(tc.name, "too many") && (err == nil || !strings.Contains(err.Error(), "每轮最多 1 个")) {
 				t.Fatalf("batch overflow should mention the single-draft limit: %v", err)
 			}
 		})
@@ -322,7 +348,7 @@ func TestAssistantResumeTurnKeepsCurrentAttachments(t *testing.T) {
 	if strings.Contains(prompt, "第一轮问题") || strings.Contains(prompt, "old-file") {
 		t.Fatalf("resume prompt leaked earlier turns: %s", prompt)
 	}
-	for _, want := range []string{"这里丑，给几个 demo", "shot-1", "Clipboard_Screenshot.png", "image/png", "native readable paths"} {
+	for _, want := range []string{"这里丑，给几个 demo", "shot-1", "Clipboard_Screenshot.png", "image/png", "原生可读路径"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("resume prompt missing %q: %s", want, prompt)
 		}
@@ -330,7 +356,7 @@ func TestAssistantResumeTurnKeepsCurrentAttachments(t *testing.T) {
 	first := h.turnPrompt(assistantRequest{
 		Messages: []assistantMessage{{Role: "user", Content: "看这张图", Attachments: []domain.AssistantAttachment{{ID: "shot-1", Name: "a.png", MimeType: "image/png"}}}},
 	}, "", false)
-	if !strings.Contains(first, "native readable paths") || !strings.Contains(first, "shot-1") {
+	if !strings.Contains(first, "原生可读路径") || !strings.Contains(first, "shot-1") {
 		t.Fatalf("first turn dropped attachment instruction: %s", first)
 	}
 }

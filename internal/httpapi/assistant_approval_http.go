@@ -129,7 +129,7 @@ func approvalAllowedEgressPrefixes() []netip.Prefix {
 func checkApprovalEgressAddress(address string, allowed []netip.Prefix, plaintextHTTP bool) error {
 	ap, err := netip.ParseAddrPort(address)
 	if err != nil {
-		return errApprovalPolicyBlocked{msg: fmt.Sprintf("Invalid review endpoint address %q", address)}
+		return errApprovalPolicyBlocked{msg: fmt.Sprintf("审查接口连接地址无效 %q", address)}
 	}
 	ip := ap.Addr().Unmap()
 	for _, prefix := range allowed {
@@ -138,10 +138,10 @@ func checkApprovalEgressAddress(address string, allowed []netip.Prefix, plaintex
 		}
 	}
 	if !approvalIsPublicIP(ip) {
-		return errApprovalPolicyBlocked{msg: fmt.Sprintf("The review endpoint cannot reach private or local address %s (to allow an internal gateway, configure %s)", ip, approvalEgressAllowCIDRsEnv)}
+		return errApprovalPolicyBlocked{msg: fmt.Sprintf("审查接口不允许访问私有或本地地址 %s（如需访问内网网关，请配置 %s）", ip, approvalEgressAllowCIDRsEnv)}
 	}
 	if plaintextHTTP {
-		return errApprovalPolicyBlocked{msg: fmt.Sprintf("The review endpoint only allows https:// for public address %s (to reach an internal gateway over http://, configure %s)", ip, approvalEgressAllowCIDRsEnv)}
+		return errApprovalPolicyBlocked{msg: fmt.Sprintf("审查接口对公网地址 %s 仅允许使用 https://（如需通过 http:// 访问内网网关，请配置 %s）", ip, approvalEgressAllowCIDRsEnv)}
 	}
 	return nil
 }
@@ -183,6 +183,7 @@ type approvalHTTPTarget struct {
 	Endpoint string
 	APIKey   string
 	Model    string
+	authMode string
 }
 
 func resolveApprovalHTTPTarget(user domain.User, model string) (approvalHTTPTarget, bool) {
@@ -201,9 +202,10 @@ func resolveApprovalHTTPTarget(user domain.User, model string) (approvalHTTPTarg
 		}
 	}
 	var protocol, baseURL, apiKey string
+	var authMode string
 	switch engine {
 	case assistantEngineClaude:
-		apiKey = strings.TrimSpace(user.ClaudeCodeAPIKey)
+		apiKey, authMode = domain.SplitClaudeCodeCredential(user.ClaudeCodeAPIKey)
 		baseURL = strings.TrimSpace(user.ClaudeCodeBaseURL)
 		protocol = runtime.AgentCLIProtocolMessages
 	case assistantEngineCodex:
@@ -232,7 +234,11 @@ func resolveApprovalHTTPTarget(user domain.User, model string) (approvalHTTPTarg
 			}
 		}
 	}
-	return buildApprovalHTTPTarget(protocol, baseURL, apiKey, modelID)
+	target, ok := buildApprovalHTTPTarget(protocol, baseURL, apiKey, modelID)
+	if ok {
+		target.authMode = authMode
+	}
+	return target, ok
 }
 
 func resolveApprovalCustomAPITarget(cfg domain.ApprovalReviewAPIConfig) (approvalHTTPTarget, bool) {
@@ -447,11 +453,16 @@ func postApprovalHTTP(ctx context.Context, target approvalHTTPTarget, payload ma
 		return nil, 0, err
 	}
 	schemes := []string{"bearer"}
-	switch target.Protocol {
-	case runtime.AgentCLIProtocolMessages:
-		schemes = []string{"x-api-key", "bearer"}
-	case runtime.AgentCLIProtocolGemini:
-		schemes = []string{"x-goog-api-key", "bearer"}
+	switch target.authMode {
+	case domain.ClaudeCodeAuthAPIKey:
+		schemes = []string{"x-api-key"}
+	case "":
+		switch target.Protocol {
+		case runtime.AgentCLIProtocolMessages:
+			schemes = []string{"x-api-key", "bearer"}
+		case runtime.AgentCLIProtocolGemini:
+			schemes = []string{"x-goog-api-key", "bearer"}
+		}
 	}
 	var lastStatus int
 	var lastErr error
@@ -485,7 +496,7 @@ func postApprovalHTTP(ctx context.Context, target approvalHTTPTarget, payload ma
 		}
 		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 			resp.Body.Close()
-			return nil, resp.StatusCode, errApprovalPolicyBlocked{msg: fmt.Sprintf("Review endpoint returned redirect HTTP %d; refusing to follow", resp.StatusCode)}
+			return nil, resp.StatusCode, errApprovalPolicyBlocked{msg: fmt.Sprintf("审查接口返回重定向 HTTP %d，已拒绝跟随跳转", resp.StatusCode)}
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
 		resp.Body.Close()

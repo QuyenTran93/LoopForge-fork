@@ -186,7 +186,7 @@
   async function rotateWebhook() {
     const id = whState.selected;
     if (!id || id === 'new') return;
-    if (!confirm('轮换 Secret？新 Secret 立即生效，旧 Secret 有短暂宽限期。')) return;
+    if (!await afConfirm({ title: '轮换 Secret', message: '轮换 Secret？新 Secret 立即生效，旧 Secret 有短暂宽限期。', confirmText: '轮换' })) return;
     try {
       const data = await api(whPath(state.projectAdminDetailId, '/' + encodeURIComponent(id) + '/rotate-secret'), {
         method: 'POST',
@@ -203,7 +203,7 @@
   async function deleteWebhook() {
     const id = whState.selected;
     if (!id || id === 'new') return;
-    if (!confirm('删除该 Webhook 渠道？此操作不可恢复。')) return;
+    if (!await afConfirm({ title: '删除 Webhook', message: '删除该 Webhook 渠道？此操作不可恢复。', confirmText: '确认删除', isDanger: true })) return;
     try {
       await api(whPath(state.projectAdminDetailId, '/' + encodeURIComponent(id)), { method: 'DELETE' });
       toast('已删除', 'ok');

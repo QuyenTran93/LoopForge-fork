@@ -6,10 +6,14 @@ import (
 	"strings"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 )
 
-func BuildPrompt(policy domain.RunEvalPolicy, facts domain.RunEvalFacts) (system, user string) {
+func BuildPrompt(policy domain.RunEvalPolicy, facts domain.RunEvalFacts, languages ...locale.Language) (system, user string) {
 	policy = domain.EffectiveRunEvalPolicy(policy)
+	if len(languages) > 0 && languages[0] == locale.English {
+		return englishPrompt(policy, facts)
+	}
 	var b strings.Builder
 	b.WriteString("You are AgentFlow's LOOP run evaluator. Using the structured facts and compressed trace digest, score this run per platform rules and give actionable improvements.\n")
 	b.WriteString("Output only one JSON object, no Markdown. Fields:\n")

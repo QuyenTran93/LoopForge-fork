@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 )
 
 func TestSOPTraceAvoidsDoubleCountingAndUngroundedFindings(t *testing.T) {
@@ -21,11 +22,11 @@ func TestSOPTraceAvoidsDoubleCountingAndUngroundedFindings(t *testing.T) {
 		event("finish", "2", &failed), event("finish", "2", &failed), event("start", "2", nil),
 		event("finish", "1", &ok), event("start", "1", nil),
 	})
-	if len(candidates) != 3 || !strings.Contains(candidates[1].Detail, "called 3 times with 1 failures") {
+	if len(candidates) != 3 || !strings.Contains(candidates[1].Detail, "调用 3 次，失败 1 次") {
 		t.Fatalf("unexpected trace candidates: %+v", candidates)
 	}
-	result, err := ParseSOPTraceResult(`{"findings":[{"index":1},{"index":1},{"index":99},{}]}`, candidates)
-	if err != nil || result.Passed || len(result.Findings) != 1 || result.Findings[0].Dimension != "Tool call failures" {
+	result, err := ParseSOPTraceResult(locale.Chinese, `{"findings":[{"index":1},{"index":1},{"index":99},{}]}`, candidates)
+	if err != nil || result.Passed || len(result.Findings) != 1 || result.Findings[0].Dimension != "工具调用失败" {
 		t.Fatalf("unexpected confirmed findings: %+v, %v", result, err)
 	}
 }

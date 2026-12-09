@@ -155,10 +155,12 @@ test('English mode translates the runner default toasts the server sends', async
 });
 
 test('Chinese 执行机器 page keeps its Chinese copy', async (t) => {
-  const app = await runnersPage('', { runnerId: 'runner-mac', personalRunnerId: 'runner-mac' });
+  // Fork: no Chinese display mode; 'zh' loads the page's source copy (boot.js
+  // maps the saved zh to vi and the translation layer is left out).
+  const app = await runnersPage('zh', { runnerId: 'runner-mac', personalRunnerId: 'runner-mac' });
   t.after(app.close);
   const { document } = app;
-  assert.equal(document.documentElement.dataset.lang, 'zh');
+  assert.equal(document.documentElement.dataset.lang, 'vi');
   const limit = document.querySelector('.runner-platform-card .runner-run-limit label');
   assert.deepEqual([...limit.childNodes].filter(n => n.nodeType === 3).map(n => n.nodeValue), ['最多同时运行', '条']);
   assert.equal(document.querySelector('.runner-platform-card .runner-load').textContent, '运行中 0 · 已占 1 / 10');

@@ -1,12 +1,14 @@
 package locale
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
 
 func TestRequestLanguage(t *testing.T) {
+	SetDefault(Chinese) // upstream fallback, regardless of LOOPFORGE_DEFAULT_LANGUAGE
 	tests := []struct {
 		name, accept, preference, override string
 		want                               Language
@@ -46,5 +48,29 @@ func TestInternalRequestsCarryLocaleWithoutBrowserHeaders(t *testing.T) {
 	req.Header.Set("Accept-Language", "*")
 	if got := Request(req); got != English {
 		t.Fatalf("locale with wildcard = %q, want English", got)
+	}
+}
+
+func TestDefaultLanguageSetting(t *testing.T) {
+	t.Cleanup(func() { SetDefault(Chinese) })
+	SetDefault(English)
+	if got := Language("").Text("中", "en"); got != "en" {
+		t.Fatalf("unset language with English default = %q", got)
+	}
+	if got := FromContext(context.Background()); got != English {
+		t.Fatalf("context default = %q", got)
+	}
+	if got := ForMessage(""); got != English {
+		t.Fatalf("empty message = %q", got)
+	}
+	if got := ForMessage("你好"); got != Chinese {
+		t.Fatalf("Chinese message = %q", got)
+	}
+	if got := FromContext(WithContext(context.Background(), Chinese)); got != Chinese {
+		t.Fatalf("explicit Chinese = %q", got)
+	}
+	SetDefault("vi")
+	if Default() != Chinese {
+		t.Fatalf("unknown default should fall back to Chinese")
 	}
 }

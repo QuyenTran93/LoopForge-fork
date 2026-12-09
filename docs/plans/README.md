@@ -5,6 +5,7 @@ Before writing a new plan, read the existing ones. If you extend or replace a pl
 
 | id | title | status | parent issue | supersedes |
 |---|---|---|---|---|
-| [2026-12-08-runner-agent-done-finish](2026-12-08-runner-agent-done-finish.md) | Runner: kết thúc bước khi agent đã nộp kết quả cuối | active | issue-1796315744909848892 | — |
-| [2026-12-08-issue-dependencies](2026-12-08-issue-dependencies.md) | Dependency giữa các issue để tác vụ định kỳ chọn đúng yêu cầu xử lý | active | issue-1796316522328876151 | — |
-| [2026-12-08-sync-fork-upstream-pr](2026-12-08-sync-fork-upstream-pr.md) | Đồng bộ hai chiều QuyenTran93/LoopForge-fork ↔ puma2k/LoopForge (main) bằng PR | active | issue-1796742623749640884 | — |
+| [2026-12-08-runner-agent-done-finish](2026-12-08-runner-agent-done-finish.md) | Runner: kết thúc bước khi agent đã nộp kết quả cuối | done | issue-1796315744909848892 | — |
+| [2026-12-08-issue-dependencies](2026-12-08-issue-dependencies.md) | Dependency giữa các issue để tác vụ định kỳ chọn đúng yêu cầu xử lý | superseded | issue-1796316522328876151 | — |
+| [2026-12-08-sync-fork-upstream-pr](2026-12-08-sync-fork-upstream-pr.md) | Đồng bộ hai chiều QuyenTran93/LoopForge-fork ↔ puma2k/LoopForge (main) bằng PR | done | issue-1796742623749640884 | — |
+| [2026-12-09-issue-dependencies-finish](2026-12-09-issue-dependencies-finish.md) | Hoàn thành dependency giữa các issue trên thiết kế upstream (dependsOn / UnmetIssuePrerequisites) | active | issue-1796832896373653459 | 2026-12-08-issue-dependencies |

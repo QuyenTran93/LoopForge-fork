@@ -10,6 +10,7 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/evolution"
+	"agentflow/internal/locale"
 
 	"github.com/gin-gonic/gin"
 )
@@ -382,7 +383,9 @@ func (h *evolutionHandlers) diagnose(c *gin.Context) {
 	defer h.findingsM.Unlock()
 	days := evoWindowDays(strconv.Itoa(req.Days))
 	runs := h.loadWindowRuns(req.ProjectID, days, evoMaxDiagnoseRuns)
-	found := evolution.Diagnose(h.diagnoseInput(req.ProjectID, days, runs, h.repo.EvoLevel))
+	input := h.diagnoseInput(req.ProjectID, days, runs, h.repo.EvoLevel)
+	input.Language = locale.Request(c.Request)
+	found := evolution.Diagnose(input)
 	saved := make([]domain.EvoFinding, 0, len(found))
 	keep := map[string]bool{}
 	activeFindings := h.repo.EvoFindings(req.ProjectID, domain.EvoFindingOpen, domain.EvoFindingProposed)
@@ -658,6 +661,7 @@ func (h *evolutionHandlers) proposal(c *gin.Context) {
 }
 
 func (h *evolutionHandlers) createProposal(c *gin.Context) {
+	lang := locale.Request(c.Request)
 	var req struct {
 		ProjectID string `json:"projectId"`
 		FindingID string `json:"findingId"`
@@ -723,7 +727,7 @@ func (h *evolutionHandlers) createProposal(c *gin.Context) {
 		return
 	}
 	if finding.ID == "" {
-		f, found := h.findingForAsset(req.ProjectID, asset)
+		f, found := h.findingForAsset(lang, req.ProjectID, asset)
 		if !found {
 			c.JSON(http.StatusConflict, gin.H{"error": "There have been no failures, bounces or feedback signals for this asset in the past 14 days, and there are no samples available for verification."})
 			return
@@ -737,7 +741,8 @@ func (h *evolutionHandlers) createProposal(c *gin.Context) {
 		AssetKind:   asset.Kind,
 		AssetID:     asset.ID,
 		AssetName:   asset.Name,
-		Title:       "Generating improvement proposals...",
+		Title:       lang.Text("正在生成改进提案…", "Generating an improvement proposal…"),
+		Language:    string(lang),
 		BaseContent: asset.Content,
 		BaseHash:    domain.ContentHash(asset.Content),
 		Status:      domain.EvoProposalDrafting,

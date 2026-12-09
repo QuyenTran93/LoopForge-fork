@@ -213,8 +213,8 @@ func TestIssueReferenceAndTurnContextIncludeBoundSOPAndDeliveryMode(t *testing.T
 		`"workflowId":"wf-fe"`,
 		`"boundSops":[{"name":"前端交付","workflowId":"wf-fe"}]`,
 		`"baseBranch":"release/v1"`,
-		"bound LOOP: 前端交付 (wf-fe)",
-		"do not ask again whether to \"edit code directly or use a LOOP\"",
+		"已绑定 LOOP：前端交付（wf-fe）",
+		"不要再反问用户「直接改代码还是走 LOOP」",
 	} {
 		if !strings.Contains(req.contextText, want) {
 			t.Fatalf("single-SOP context missing %q:\n%s", want, req.contextText)
@@ -232,7 +232,7 @@ func TestIssueReferenceAndTurnContextIncludeBoundSOPAndDeliveryMode(t *testing.T
 	}
 	for _, want := range []string{
 		`"boundSops":[{"name":"前端交付","workflowId":"wf-fe"}]`,
-		"bound LOOP: 前端交付 (wf-fe)",
+		"已绑定 LOOP：前端交付（wf-fe）",
 	} {
 		if !strings.Contains(followUp.contextText, want) {
 			t.Fatalf("follow-up context missing %q:\n%s", want, followUp.contextText)
@@ -251,7 +251,7 @@ func TestIssueReferenceAndTurnContextIncludeBoundSOPAndDeliveryMode(t *testing.T
 	if err := h.prepareWorkbenchContext(c, &chainReq, u); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(chainReq.contextText, "bound LOOP: 前端交付 (wf-fe) → 后端交付 (wf-be)") {
+	if !strings.Contains(chainReq.contextText, "已绑定 LOOP：前端交付（wf-fe） → 后端交付（wf-be）") {
 		t.Fatalf("chain SOP context missing bound chain:\n%s", chainReq.contextText)
 	}
 
@@ -267,7 +267,7 @@ func TestIssueReferenceAndTurnContextIncludeBoundSOPAndDeliveryMode(t *testing.T
 	if err := h.prepareWorkbenchContext(c, &noSOPReq, u); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(noSOPReq.contextText, `"sopMode":"none"`) || strings.Contains(noSOPReq.contextText, `"boundSops"`) || !strings.Contains(noSOPReq.contextText, "delivery: no LOOP") {
+	if !strings.Contains(noSOPReq.contextText, `"sopMode":"none"`) || strings.Contains(noSOPReq.contextText, `"boundSops"`) || !strings.Contains(noSOPReq.contextText, "交付方式：不使用 LOOP") {
 		t.Fatalf("no-SOP context unexpected:\n%s", noSOPReq.contextText)
 	}
 }

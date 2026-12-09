@@ -3,22 +3,241 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
+
+	"agentflow/internal/locale"
 )
 
-// MaxIssueDependencies is the hard cap on how many dependencies one issue may
-// declare. It guards the JSON payload against runaway or junk data; a write
-// above it is rejected with ErrDependencyTooMany.
+// MaxIssueDependencies bounds how many prerequisites one requirement lists.
 const MaxIssueDependencies = 50
 
-// DependencyStatus is the computed (never stored) evaluation of one dependency
-// edge of an issue. It is the single shared shape used by the scheduler, the
-// API views and the UI so none of them re-derive "is this dependency ready".
+const (
+	// IssuePrerequisiteDependency is a requirement listed in DependsOn.
+	IssuePrerequisiteDependency = "dependency"
+	// IssuePrerequisiteChild is a child the parent integrates.
+	IssuePrerequisiteChild = "child"
+)
+
+// IssuePrerequisite is one unfinished requirement another one waits for.
+type IssuePrerequisite struct {
+	ID       string `json:"id"`
+	Number   int    `json:"number"`
+	Title    string `json:"title"`
+	Status   string `json:"status"`
+	Relation string `json:"relation"`
+}
+
+// NormalizeIssueRelations trims the parent and drops blank or repeated
+// prerequisites.
+func NormalizeIssueRelations(issue *Issue) {
+	issue.ParentID = strings.TrimSpace(issue.ParentID)
+	issue.DependsOn = compactStrings(issue.DependsOn)
+}
+
+// UnmetIssuePrerequisites lists what issue still waits for among
+// projectIssues: unfinished DependsOn entries in their listed order, then the
+// unfinished children by number. A deleted prerequisite no longer blocks. A
+// cancelled child left the parent's scope, while a cancelled dependency still
+// blocks because the downstream requirement lost an input someone must replace.
+func UnmetIssuePrerequisites(issue Issue, projectIssues []Issue) []IssuePrerequisite {
+	byID := make(map[string]Issue, len(projectIssues))
+	for _, other := range projectIssues {
+		if other.ProjectID == issue.ProjectID {
+			byID[other.ID] = other
+		}
+	}
+	var out []IssuePrerequisite
+	for _, id := range issue.DependsOn {
+		dep, ok := byID[strings.TrimSpace(id)]
+		if !ok || dep.ID == issue.ID || dep.Completed() {
+			continue
+		}
+		out = append(out, issuePrerequisite(dep, IssuePrerequisiteDependency))
+	}
+	var children []IssuePrerequisite
+	for _, child := range byID {
+		if child.ID == issue.ID || strings.TrimSpace(child.ParentID) != issue.ID || child.Completed() || child.Status == "cancelled" {
+			continue
+		}
+		children = append(children, issuePrerequisite(child, IssuePrerequisiteChild))
+	}
+	sort.Slice(children, func(i, j int) bool { return children[i].Number < children[j].Number })
+	return append(out, children...)
+}
+
+func issuePrerequisite(issue Issue, relation string) IssuePrerequisite {
+	return IssuePrerequisite{ID: issue.ID, Number: issue.Number, Title: issue.Title, Status: issue.Status, Relation: relation}
+}
+
+// IssuePrerequisitesBlockedReason explains why a requirement waiting for
+// unmet cannot start a LOOP yet. It is empty when nothing is unmet.
+func IssuePrerequisitesBlockedReason(unmet []IssuePrerequisite, lang locale.Language) string {
+	var deps, children []string
+	for _, p := range unmet {
+		label := fmt.Sprintf("#%d %s%s", p.Number, shortIssueTitle(p.Title), lang.Text("（"+issueStatusText(p.Status, lang)+"）", " ("+issueStatusText(p.Status, lang)+")"))
+		if p.Relation == IssuePrerequisiteChild {
+			children = append(children, label)
+		} else {
+			deps = append(deps, label)
+		}
+	}
+	sep := lang.Text("、", ", ")
+	var parts []string
+	if len(deps) > 0 {
+		parts = append(parts, lang.Text("前置需求未完成：", "Prerequisites not completed: ")+strings.Join(deps, sep))
+	}
+	if len(children) > 0 {
+		parts = append(parts, lang.Text("子需求未完成：", "Child requirements not completed: ")+strings.Join(children, sep))
+	}
+	return strings.Join(parts, lang.Text("；", "; "))
+}
+
+func shortIssueTitle(title string) string {
+	runes := []rune(strings.TrimSpace(title))
+	if len(runes) > 40 {
+		return string(runes[:40]) + "…"
+	}
+	return string(runes)
+}
+
+func issueStatusText(status string, lang locale.Language) string {
+	switch status {
+	case "backlog":
+		return lang.Text("待规划", "Backlog")
+	case "todo":
+		return lang.Text("待处理", "Todo")
+	case "in_progress":
+		return lang.Text("进行中", "In progress")
+	case "in_review":
+		return lang.Text("评审中", "In review")
+	case "blocked":
+		return lang.Text("已阻塞", "Blocked")
+	case "cancelled":
+		return lang.Text("已取消", "Cancelled")
+	case "":
+		return lang.Text("未开始", "Not started")
+	}
+	return status
+}
+
+// ValidateIssueRelations checks the parent and prerequisites of a
+// normalized issue against the other requirements of its project.
+// projectIssues may still hold the stored copy of issue; issue replaces it.
+func ValidateIssueRelations(issue Issue, projectIssues []Issue, lang locale.Language) error {
+	byID := make(map[string]Issue, len(projectIssues)+1)
+	for _, other := range projectIssues {
+		if other.ProjectID == issue.ProjectID {
+			byID[other.ID] = other
+		}
+	}
+	if issue.ID != "" {
+		if stored, ok := byID[issue.ID]; ok && issue.Number == 0 {
+			issue.Number = stored.Number
+		}
+		byID[issue.ID] = issue
+	}
+	if len(issue.DependsOn) > MaxIssueDependencies {
+		return errors.New(lang.Text(fmt.Sprintf("前置需求最多 %d 条", MaxIssueDependencies), fmt.Sprintf("A requirement can list at most %d prerequisites", MaxIssueDependencies)))
+	}
+	if issue.ParentID != "" {
+		if issue.ParentID == issue.ID {
+			return errors.New(lang.Text("父需求不能是它自己", "A requirement cannot be its own parent"))
+		}
+		if _, ok := byID[issue.ParentID]; !ok {
+			return errors.New(lang.Text("父需求不存在或不属于当前项目："+issue.ParentID, "The parent requirement does not exist in this project: "+issue.ParentID))
+		}
+		seen := map[string]bool{}
+		for id := issue.ParentID; id != ""; id = strings.TrimSpace(byID[id].ParentID) {
+			if id == issue.ID {
+				return errors.New(lang.Text("不能把需求挂到它自己的子需求下面", "A requirement cannot be placed under one of its own children"))
+			}
+			if seen[id] {
+				break
+			}
+			seen[id] = true
+		}
+	}
+	for _, id := range issue.DependsOn {
+		if id == issue.ID {
+			return errors.New(lang.Text("需求不能依赖它自己", "A requirement cannot depend on itself"))
+		}
+		if _, ok := byID[id]; !ok {
+			return errors.New(lang.Text("前置需求不存在或不属于当前项目："+id, "The prerequisite does not exist in this project: "+id))
+		}
+	}
+	if cycle := issueWaitCycle(issue.ID, byID); len(cycle) > 0 {
+		labels := make([]string, 0, len(cycle))
+		for _, id := range cycle {
+			labels = append(labels, fmt.Sprintf("#%d", byID[id].Number))
+		}
+		return errors.New(lang.Text("依赖会形成循环等待：", "The dependencies would wait on each other: ") + strings.Join(labels, " → "))
+	}
+	return nil
+}
+
+// issueWaitCycle returns a path start → … → start through the wait-for
+// graph, where a requirement waits for its DependsOn and its children. Every
+// edge an edit adds touches the edited requirement, so a new cycle passes
+// through start.
+func issueWaitCycle(start string, byID map[string]Issue) []string {
+	if start == "" {
+		return nil
+	}
+	children := map[string][]string{}
+	for id, issue := range byID {
+		if parent := strings.TrimSpace(issue.ParentID); parent != "" {
+			children[parent] = append(children[parent], id)
+		}
+	}
+	for _, ids := range children {
+		sort.Strings(ids)
+	}
+	waits := func(id string) []string {
+		return append(append([]string(nil), byID[id].DependsOn...), children[id]...)
+	}
+	visited := map[string]bool{}
+	var path []string
+	var walk func(id string) bool
+	walk = func(id string) bool {
+		for _, next := range waits(id) {
+			if _, ok := byID[next]; !ok {
+				continue
+			}
+			if next == start {
+				path = append(path, next)
+				return true
+			}
+			if visited[next] {
+				continue
+			}
+			visited[next] = true
+			path = append(path, next)
+			if walk(next) {
+				return true
+			}
+			path = path[:len(path)-1]
+		}
+		return false
+	}
+	path = []string{start}
+	if walk(start) {
+		return path
+	}
+	return nil
+}
+
+// DependencyStatus is the computed (never stored) evaluation of one DependsOn
+// edge of an issue. Unlike UnmetIssuePrerequisites, which only asks whether a
+// prerequisite completed, it also reads the prerequisite's delivery MRs so a
+// dependency merged only to a baseline (not the default branch) still blocks.
+// It is the shared shape for the scheduler, API views and the UI so none of
+// them re-derive "is this dependency ready".
 type DependencyStatus struct {
 	IssueID string `json:"issueId"`
 	Number  int    `json:"number,omitempty"`
 	Title   string `json:"title,omitempty"`
-	// State is one of the Dependency*State constants.
+	// State is one of the DependencyState* constants.
 	State string `json:"state"`
 	// SatisfiedBy explains how a satisfied dependency qualified: merged_mr (all
 	// live delivery MRs reached the default branch) or status (completed without
@@ -44,192 +263,31 @@ const (
 	DependencySatisfiedByStatus   = "status"
 )
 
-// Dependency validation errors. They are sentinels; a DependencyError wraps one
-// and carries the offending id (or cycle path) so callers can both classify with
-// errors.Is and report the specific violation.
-var (
-	ErrDependencySelf         = errors.New("issue cannot depend on itself")
-	ErrDependencyNotFound     = errors.New("dependency issue not found")
-	ErrDependencyCrossProject = errors.New("dependency issue belongs to another project")
-	ErrDependencyCycle        = errors.New("dependency cycle detected")
-	ErrDependencyTooMany      = errors.New("too many dependencies")
-)
-
-// DependencyError wraps a dependency sentinel with the specific offending id or,
-// for a cycle, the path of issue IDs that form it. errors.Is(err, ErrDependency*)
-// identifies the kind.
-type DependencyError struct {
-	// Kind is one of the ErrDependency* sentinels.
-	Kind error
-	// IssueID is the offending dependency id for self / not_found / cross_project.
-	IssueID string
-	// Path is the cycle of issue IDs for ErrDependencyCycle, e.g. [a, b, a].
-	Path []string
-	// Limit is the cap for ErrDependencyTooMany; Count is the attempted size.
-	Limit int
-	Count int
-}
-
-func (e *DependencyError) Error() string {
-	switch {
-	case errors.Is(e.Kind, ErrDependencyCycle):
-		return fmt.Sprintf("dependency cycle detected: %s", strings.Join(e.Path, " -> "))
-	case errors.Is(e.Kind, ErrDependencyTooMany):
-		return fmt.Sprintf("too many dependencies: %d exceeds limit of %d", e.Count, e.Limit)
-	case errors.Is(e.Kind, ErrDependencySelf):
-		return "issue cannot depend on itself"
-	case errors.Is(e.Kind, ErrDependencyNotFound):
-		return fmt.Sprintf("dependency issue not found: %s", e.IssueID)
-	case errors.Is(e.Kind, ErrDependencyCrossProject):
-		return fmt.Sprintf("dependency issue belongs to another project: %s", e.IssueID)
-	default:
-		if e.Kind != nil {
-			return e.Kind.Error()
-		}
-		return "invalid dependency"
-	}
-}
-
-// Unwrap exposes the sentinel kind for errors.Is.
-func (e *DependencyError) Unwrap() error { return e.Kind }
-
-// NormalizeDependencyIDs trims each id, drops empties and duplicates, and keeps
-// first-seen order. It returns nil when nothing remains so an all-blank input
-// does not masquerade as an explicit empty list.
-func NormalizeDependencyIDs(ids []string) []string {
-	seen := make(map[string]bool, len(ids))
-	out := make([]string, 0, len(ids))
-	for _, id := range ids {
-		id = strings.TrimSpace(id)
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		out = append(out, id)
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-// ValidateIssueDependencies checks the proposed dependency set of issue before
-// it is stored. lookup resolves any issue by id (existence + project). projectIssues
-// are the issues of issue's project, used to build the graph for cycle detection
-// with issue's proposed edges applied. It returns a *DependencyError (wrapping a
-// sentinel) on the first violation, or nil when the set is valid.
-//
-// Checks, in order: hard cap, self-reference, missing, cross-project, cycle.
-func ValidateIssueDependencies(issue Issue, lookup func(id string) (Issue, bool), projectIssues []Issue) error {
-	deps := NormalizeDependencyIDs(issue.DependsOnIssueIDs)
-	if len(deps) == 0 {
-		return nil
-	}
-	if len(deps) > MaxIssueDependencies {
-		return &DependencyError{Kind: ErrDependencyTooMany, Limit: MaxIssueDependencies, Count: len(deps)}
-	}
-	for _, dep := range deps {
-		if dep == issue.ID {
-			return &DependencyError{Kind: ErrDependencySelf, IssueID: dep}
-		}
-		target, ok := resolveDependency(dep, issue, lookup)
-		if !ok {
-			return &DependencyError{Kind: ErrDependencyNotFound, IssueID: dep}
-		}
-		if strings.TrimSpace(target.ProjectID) != strings.TrimSpace(issue.ProjectID) {
-			return &DependencyError{Kind: ErrDependencyCrossProject, IssueID: dep}
-		}
-	}
-
-	// Build the dependency graph of the project with issue's proposed edges
-	// applied, then look for a cycle reachable from issue.
-	adj := make(map[string][]string, len(projectIssues)+1)
-	for _, pi := range projectIssues {
-		id := strings.TrimSpace(pi.ID)
-		if id == "" {
-			continue
-		}
-		adj[id] = NormalizeDependencyIDs(pi.DependsOnIssueIDs)
-	}
-	adj[issue.ID] = deps
-
-	const (
-		white = 0
-		gray  = 1
-		black = 2
-	)
-	color := make(map[string]int, len(adj))
-	var stack []string
-	var cycle []string
-	var dfs func(id string) bool
-	dfs = func(id string) bool {
-		color[id] = gray
-		stack = append(stack, id)
-		for _, next := range adj[id] {
-			switch color[next] {
-			case gray:
-				// Back-edge: the cycle runs from next's position on the stack to
-				// the end, closing back on next.
-				for idx := range stack {
-					if stack[idx] == next {
-						cycle = append(append([]string(nil), stack[idx:]...), next)
-						break
-					}
-				}
-				return true
-			case white:
-				if dfs(next) {
-					return true
-				}
-			}
-		}
-		stack = stack[:len(stack)-1]
-		color[id] = black
-		return false
-	}
-	if dfs(issue.ID) {
-		return &DependencyError{Kind: ErrDependencyCycle, Path: cycle}
-	}
-	return nil
-}
-
-// resolveDependency resolves a dependency id, preferring issue itself so an
-// in-flight (not yet stored) issue validates against its own identity.
-func resolveDependency(id string, issue Issue, lookup func(id string) (Issue, bool)) (Issue, bool) {
-	if id == issue.ID {
-		return issue, true
-	}
-	if lookup == nil {
-		return Issue{}, false
-	}
-	return lookup(id)
-}
-
-// EvaluateIssueDependencies computes the status of every dependency of issue in
-// declared order, using lookup to resolve each dependency's current state. It
-// applies the shared "dependency satisfied" rules and marks a dependency that
-// leads back to issue through stored edges as a cycle (defensive against
-// hand-edited or legacy data). It returns nil when issue has no dependencies.
-func EvaluateIssueDependencies(issue Issue, lookup func(id string) (Issue, bool)) []DependencyStatus {
-	deps := NormalizeDependencyIDs(issue.DependsOnIssueIDs)
+// EvaluateIssueDependencies computes the status of every DependsOn entry of
+// issue in declared order, using lookup to resolve each dependency's current
+// state. A dependency that leads back to issue through stored edges is marked
+// as a cycle (defensive against hand-edited or legacy data). It returns nil
+// when issue has no dependencies.
+func EvaluateIssueDependencies(issue Issue, lookup func(id string) (Issue, bool), lang locale.Language) []DependencyStatus {
+	deps := compactStrings(issue.DependsOn)
 	if len(deps) == 0 {
 		return nil
 	}
 	out := make([]DependencyStatus, 0, len(deps))
 	for _, dep := range deps {
-		out = append(out, evaluateOneDependency(dep, issue, lookup))
+		out = append(out, evaluateOneDependency(dep, issue, lookup, lang))
 	}
 	return out
 }
 
-func evaluateOneDependency(dep string, issue Issue, lookup func(id string) (Issue, bool)) DependencyStatus {
+func evaluateOneDependency(dep string, issue Issue, lookup func(id string) (Issue, bool), lang locale.Language) DependencyStatus {
 	status := DependencyStatus{IssueID: dep}
 
 	// Defensive cycle detection first: if following dep's stored edges leads back
 	// to issue, the stored data holds a cycle. Block without panicking.
 	if dependencyReaches(dep, issue.ID, lookup) {
 		status.State = DependencyStateCycle
-		status.Reason = "Dependency cycle — fix the dependency graph"
+		status.Reason = lang.Text("依赖形成循环，请修正依赖关系", "Dependency cycle — fix the dependency graph")
 		if target, ok := lookupDependency(dep, lookup); ok {
 			status.Number, status.Title = target.Number, target.Title
 		}
@@ -239,7 +297,7 @@ func evaluateOneDependency(dep string, issue Issue, lookup func(id string) (Issu
 	target, ok := lookupDependency(dep, lookup)
 	if !ok {
 		status.State = DependencyStateMissing
-		status.Reason = "Dependency not found — remove or replace it"
+		status.Reason = lang.Text("前置需求不存在，请移除或替换", "Dependency not found — remove or replace it")
 		return status
 	}
 	status.Number, status.Title = target.Number, target.Title
@@ -247,10 +305,10 @@ func evaluateOneDependency(dep string, issue Issue, lookup func(id string) (Issu
 	switch {
 	case strings.EqualFold(strings.TrimSpace(target.Status), "cancelled"):
 		status.State = DependencyStateCancelled
-		status.Reason = "Dependency cancelled — remove or replace it"
+		status.Reason = lang.Text("前置需求已取消，请移除或替换", "Dependency cancelled — remove or replace it")
 	case strings.EqualFold(strings.TrimSpace(target.DeliveryState), "reopened"):
 		status.State = DependencyStatePending
-		status.Reason = "Reopened and in progress"
+		status.Reason = lang.Text("已重新打开，处理中", "Reopened and in progress")
 	default:
 		mrs := target.DeliveryMRList()
 		if len(mrs) > 0 {
@@ -258,21 +316,21 @@ func evaluateOneDependency(dep string, issue Issue, lookup func(id string) (Issu
 			case "merged":
 				status.State = DependencyStateSatisfied
 				status.SatisfiedBy = DependencySatisfiedByMergedMR
-				status.Reason = "All delivery MRs merged to the default branch"
+				status.Reason = lang.Text("交付 MR 已全部合入默认分支", "All delivery MRs merged to the default branch")
 			case "integrated":
 				status.State = DependencyStateIntegrated
-				status.Reason = "Merged to baseline, not yet in the default branch"
+				status.Reason = lang.Text("已合入基线，尚未合入默认分支", "Merged to baseline, not yet in the default branch")
 			default:
 				status.State = DependencyStatePending
-				status.Reason = "Delivery MR not merged yet"
+				status.Reason = lang.Text("交付 MR 尚未合入", "Delivery MR not merged yet")
 			}
 		} else if target.Completed() {
 			status.State = DependencyStateSatisfied
 			status.SatisfiedBy = DependencySatisfiedByStatus
-			status.Reason = "Marked done without a delivery MR"
+			status.Reason = lang.Text("已完成，无交付 MR", "Marked done without a delivery MR")
 		} else {
 			status.State = DependencyStatePending
-			status.Reason = "Not completed yet"
+			status.Reason = lang.Text("尚未完成", "Not completed yet")
 		}
 	}
 	return status
@@ -286,8 +344,8 @@ func lookupDependency(id string, lookup func(id string) (Issue, bool)) (Issue, b
 }
 
 // dependencyReaches reports whether target is reachable from start by following
-// stored DependsOnIssueIDs edges. A visited set bounds the walk so an unrelated
-// cycle in the stored data cannot make it loop forever.
+// stored DependsOn edges. A visited set bounds the walk so an unrelated cycle in
+// the stored data cannot make it loop forever.
 func dependencyReaches(start, target string, lookup func(id string) (Issue, bool)) bool {
 	if lookup == nil {
 		return false
@@ -306,7 +364,7 @@ func dependencyReaches(start, target string, lookup func(id string) (Issue, bool
 		if !ok {
 			return false
 		}
-		for _, next := range NormalizeDependencyIDs(node.DependsOnIssueIDs) {
+		for _, next := range compactStrings(node.DependsOn) {
 			if walk(next) {
 				return true
 			}

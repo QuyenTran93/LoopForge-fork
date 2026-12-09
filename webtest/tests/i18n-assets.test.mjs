@@ -44,9 +44,10 @@ const FLOW = '走查 LOOP-CodeBuddy';
 const MCP = { id: 'mcp-kb', scope: 'project', projectId: 'project-1', name: 'GitHub 知识库', description: '检索 GitHub 项目 文档', transport: 'stdio', command: 'echo' };
 
 async function assetApp(t) {
-  const app = await loadApp();
+  // Fork: no Chinese display mode, so the app page loads in English (lfT and
+  // lfTranslateExact answer in English); the markup is re-read by englishPage().
+  const app = await loadApp({ lang: 'en' });
   t.after(app.close);
-  // The app page runs i18n.js in Chinese; lfT answers in English like a page loaded with data-lang="en".
   app.evaluate("window.lfT = (zh, en) => en; toast = () => {};");
   app.evaluate(`
     state.projectFilter='project-1';
@@ -164,7 +165,7 @@ test('data-i18n-data-attrs keeps only the listed attributes as typed', async (t)
   const en = await englishPage();
   t.after(() => en.close());
   const root = en.document.createElement('div');
-  root.innerHTML = '<article aria-label="Edit sandbox &quot;走查 native 沙箱&quot;" title="沙箱 管理" data-i18n-data-attrs="aria-label"><span>未共享</span></article>';
+  root.innerHTML = '<article aria-label="Edit sandbox &quot;走查 native 沙箱&quot;" title="沙箱管理" data-i18n-data-attrs="aria-label"><span>未共享</span></article>';
   en.document.body.append(root);
   await new Promise((resolve) => en.setTimeout(resolve, 0));
   const card = root.querySelector('article');

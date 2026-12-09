@@ -31,7 +31,7 @@ func TestCardApproveRefusesHardFailedAgentAndListsMissingArtifacts(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(reply, "was not approved") || !strings.Contains(reply, "pr-request") || !strings.Contains(reply, "Retry") {
+	if !strings.Contains(reply, "未通过") || !strings.Contains(reply, "pr-request") || !strings.Contains(reply, "Retry") {
 		t.Fatalf("reply = %q", reply)
 	}
 	got, _ := s.RunState(run.ID)

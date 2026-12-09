@@ -186,6 +186,38 @@ export const ALLOWLIST = [
     text: ">取消</button><button type=",
     reason: "broken HTML slice from workbench.js dialog buttons",
   },
+  {
+    text: "%s 项",
+    reason: "count template (`${n} 项`); i18n.js counts it in English (1 item / 7 items), see the units probes",
+  },
+  {
+    text: "%s 个模型",
+    reason: "count template (`${n} 个模型`); i18n.js countedNouns render 1 model / 3 models",
+  },
+  {
+    text: "已连接模型，开始思考…",
+    reason: "chatbot activity.js translates this saved status itself (englishActivityStatuses); an EN dictionary key would also rewrite a conversation title with the same text",
+  },
+  {
+    text: "正在提交回答…",
+    reason: "chatbot activity.js translates this saved status itself (englishActivityStatuses); an EN dictionary key would also rewrite a conversation title with the same text",
+  },
+  {
+    text: "继续执行尚未完成的步骤…",
+    reason: "chatbot activity.js translates this saved status itself (englishActivityStatuses); an EN dictionary key would also rewrite a conversation title with the same text",
+  },
+  {
+    text: "工作区启动失败，已回到平台模式，继续本轮对话。",
+    reason: "chatbot activity.js translates this saved status itself (englishActivityStatuses); an EN dictionary key would also rewrite a conversation title with the same text",
+  },
+  {
+    text: "对话上下文接近上限，已自动压缩早期历史并重建会话继续回答。",
+    reason: "chatbot activity.js translates this saved status itself (englishActivityStatuses); an EN dictionary key would also rewrite a conversation title with the same text",
+  },
+  {
+    text: "部分执行记录超过保存上限，已省略。",
+    reason: "chatbot activity.js translates this saved status itself (englishActivityStatuses); an EN dictionary key would also rewrite a conversation title with the same text",
+  },
 ];
 
 /**
@@ -2662,6 +2694,30 @@ export const ALLOWLIST_AST = [
   {
     re: /^\(\?:共\\s\*\)\?\(\\d\+\)\\s\*个|^每\\s\*\(\\d\+\)\\s\*次$/,
     reason: "regex source strings passed to counted() in web/i18n.js; matchers, never rendered",
+  },
+  {
+    segment: "已连接模型，开始思考…",
+    reason: "key of englishActivityStatuses in chatbot/src/activity.js, which supplies the English itself",
+  },
+  {
+    segment: "正在提交回答…",
+    reason: "key of englishActivityStatuses in chatbot/src/activity.js, which supplies the English itself",
+  },
+  {
+    segment: "继续执行尚未完成的步骤…",
+    reason: "key of englishActivityStatuses in chatbot/src/activity.js, which supplies the English itself",
+  },
+  {
+    segment: "工作区启动失败，已回到平台模式，继续本轮对话。",
+    reason: "key of englishActivityStatuses in chatbot/src/activity.js, which supplies the English itself",
+  },
+  {
+    segment: "对话上下文接近上限，已自动压缩早期历史并重建会话继续回答。",
+    reason: "key of englishActivityStatuses in chatbot/src/activity.js, which supplies the English itself",
+  },
+  {
+    segment: "部分执行记录超过保存上限，已省略。",
+    reason: "key of englishActivityStatuses in chatbot/src/activity.js, which supplies the English itself",
   },
 ];
 

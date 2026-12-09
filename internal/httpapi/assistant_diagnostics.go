@@ -10,12 +10,14 @@ import (
 	"net/url"
 	"os/exec"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"github.com/gin-gonic/gin"
 )
 
@@ -92,7 +94,7 @@ func (d *assistantDiagnosticsCollector) fail(ctx context.Context, err error, use
 		f.Message = sanitizeAssistantDiagnostic(f.Message, user, 2048)
 	}
 	if d == nil {
-		return f
+		return localizeAssistantFailure(locale.FromContext(ctx), f)
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -124,6 +126,7 @@ func (d *assistantDiagnosticsCollector) fail(ctx context.Context, err error, use
 			f.Message = credential.Error()
 		}
 	}
+	f = localizeAssistantFailure(locale.FromContext(ctx), f)
 	d.report.Failure = &f
 	if err != nil {
 		d.report.Error = sanitizeAssistantDiagnostic(err.Error(), user, 4096)
@@ -160,8 +163,8 @@ func structuredAssistantFailure(ctx context.Context, attempts []domain.Assistant
 				}
 				candidate.Code, candidate.Phase = "PROVIDER_HTTP_ERROR", "provider"
 				candidate.StatusCode = e.StatusCode
-				candidate.Message = fmt.Sprintf("Model service returned HTTP %d", e.StatusCode)
-				candidate.Suggestion = "Expand the diagnostics to see the error returned by the service, and check the model and API address."
+				candidate.Message = fmt.Sprintf("模型服务返回 HTTP %d", e.StatusCode)
+				candidate.Suggestion = "请展开诊断查看服务返回的错误，并核对模型和 API 地址。"
 			}
 			if !assistantFailureGeneric(candidate.Code) {
 				return candidate, true
@@ -178,7 +181,7 @@ func (d *assistantDiagnosticsCollector) failureForMessage(message string) *domai
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.report.Failure == nil || d.report.Failure.Message != message {
-		d.report.Failure = &domain.AssistantFailure{Code: "GENERATION_FAILED", Phase: "orchestration", Message: message, Suggestion: "Download diagnostics for an admin; check what already ran before retrying."}
+		d.report.Failure = &domain.AssistantFailure{Code: "GENERATION_FAILED", Phase: "orchestration", Message: message, Suggestion: "下载诊断信息交给管理员排查；重试前请检查已执行的操作。"}
 	}
 	f := *d.report.Failure
 	return &f
@@ -284,7 +287,7 @@ func (a *assistantDiagnosticAttempt) finish(err error) {
 		attempt.FinishedAt = &now
 		attempt.Status = "completed"
 		if errors.Is(err, context.Canceled) && a.d.replyCommitted {
-			a.d.appendTimelineLocked(domain.AssistantDiagnosticEvent{At: now, Source: "platform", Kind: "cli.completed", AttemptID: a.id, Phase: attempt.Phase, Message: "Reply submitted; the platform ended the CLI process"})
+			a.d.appendTimelineLocked(domain.AssistantDiagnosticEvent{At: now, Source: "platform", Kind: "cli.completed", AttemptID: a.id, Phase: attempt.Phase, Message: "回复已提交，平台结束 CLI 进程"})
 			return
 		}
 		if err != nil {
@@ -383,7 +386,7 @@ func (a *assistantDiagnosticAttempt) protocol(line string) {
 	if a == nil {
 		return
 	}
-	if len(line) > 256<<10 {
+	if len(line) > diagnosticProtocolLineLimit {
 		a.update(func(*domain.AssistantCLIAttempt) { a.d.report.Truncated = true })
 		return
 	}
@@ -463,7 +466,8 @@ var (
 )
 
 func sanitizeAssistantDiagnostic(text string, user domain.User, limit int) string {
-	secrets := []string{user.CodeBuddyAPIKey, user.CodexAPIKey, user.ClaudeCodeAPIKey, user.GitToken, user.GongfengRefreshToken}
+	claudeSecret, _ := domain.SplitClaudeCodeCredential(user.ClaudeCodeAPIKey)
+	secrets := []string{user.CodeBuddyAPIKey, user.CodexAPIKey, claudeSecret, user.GitToken, user.GongfengRefreshToken}
 	for _, credential := range user.AgentCLICredentials {
 		secrets = append(secrets, credential.APIKey)
 	}
@@ -495,10 +499,32 @@ func sanitizeAssistantDiagnostic(text string, user domain.User, limit int) strin
 	return truncateRunes(text, limit)
 }
 
+func englishDiagnosticTimeline(timeline []domain.AssistantDiagnosticEvent) []domain.AssistantDiagnosticEvent {
+	events := slices.Clone(timeline)
+	for i := range events {
+		event := &events[i]
+		if event.Source != "platform" {
+			continue
+		}
+		switch event.Kind {
+		case "mcp.gateway_initialized":
+			event.Message = "CLI connected to the LoopForge session MCP gateway."
+		case "mcp.tools_listed":
+			var count, elapsedMS int
+			if n, err := fmt.Sscanf(event.Message, "平台网关返回 %d 个工具（耗时 %dms）", &count, &elapsedMS); n == 2 && err == nil {
+				event.Message = fmt.Sprintf("The gateway returned %d tools in %d ms.", count, elapsedMS)
+			}
+		default:
+			event.Message = locale.English.Message(event.Message)
+		}
+	}
+	return events
+}
+
 func (h *assistantHandlers) generationDiagnostics(c *gin.Context) {
 	user, ok := h.requestUser(c.Request, true)
 	if !ok {
-		c.JSON(401, gin.H{"error": "Please sign in first"})
+		c.JSON(401, gin.H{"error": "请先登录"})
 		return
 	}
 	// Like attachments outside the transcript, error excerpts require project
@@ -511,7 +537,7 @@ func (h *assistantHandlers) generationDiagnostics(c *gin.Context) {
 	id := c.Param("generationId")
 	report, ok := h.repo.AssistantDiagnostics(ownerID, c.Param("id"), id)
 	if !ok {
-		c.JSON(404, gin.H{"error": "No diagnostics available for this turn"})
+		c.JSON(404, gin.H{"error": "该轮次没有可用的诊断记录"})
 		return
 	}
 	if value, live := assistantLiveGenerations.Load(id); live {
@@ -519,6 +545,15 @@ func (h *assistantHandlers) generationDiagnostics(c *gin.Context) {
 		if l.diagnostics != nil {
 			report = l.diagnostics()
 		}
+	}
+	if lang := locale.Request(c.Request); lang == locale.English {
+		report.Timeline = englishDiagnosticTimeline(report.Timeline)
+		if report.Failure != nil {
+			failure := localizeAssistantFailure(lang, *report.Failure)
+			report.Failure = &failure
+			report.Error = failure.Message
+		}
+		domain.AnalyzeAssistantDiagnostics(&report, lang)
 	}
 	c.Header("Cache-Control", "no-store")
 	if c.Query("download") == "1" {

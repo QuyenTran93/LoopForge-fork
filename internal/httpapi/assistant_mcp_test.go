@@ -160,7 +160,7 @@ func TestAssistantPlatformReadsCurrentProjectIssues(t *testing.T) {
 	if !strings.Contains(listed, `"items"`) || !strings.Contains(listed, `"hasMore"`) {
 		t.Fatalf("issues_list should paginate: %s", listed)
 	}
-	if _, err := h.callAssistantPlatform(context.Background(), user, "platform", assistantMCPCall{Tool: "issues_get", Arguments: map[string]any{"path": map[string]any{"id": "iss-other"}}}); err == nil || !strings.Contains(err.Error(), "current project") {
+	if _, err := h.callAssistantPlatform(context.Background(), user, "platform", assistantMCPCall{Tool: "issues_get", Arguments: map[string]any{"path": map[string]any{"id": "iss-other"}}}); err == nil || !strings.Contains(err.Error(), "当前项目") {
 		t.Fatalf("foreign issues_get should be rejected: %v", err)
 	}
 	if _, err := h.callAssistantPlatform(context.Background(), user, "platform", assistantMCPCall{Tool: "issues_save"}); err == nil || !strings.Contains(err.Error(), "drafts") {
@@ -213,7 +213,7 @@ func TestAssistantScheduledWritesApplyIssuePatches(t *testing.T) {
 		t.Fatalf("partial issues_save should merge: %+v", got)
 	}
 	deferCtx := withAssistantExecMode(context.Background(), assistantExecMode{AutoWrite: true, DeferSOP: true})
-	if _, err := h.callAssistantPlatform(deferCtx, user, "platform", assistantMCPCall{Tool: "issues_dispatch", Arguments: map[string]any{"path": map[string]any{"id": "iss-triage"}}}); err == nil || !strings.Contains(err.Error(), "after the prompt finishes") {
+	if _, err := h.callAssistantPlatform(deferCtx, user, "platform", assistantMCPCall{Tool: "issues_dispatch", Arguments: map[string]any{"path": map[string]any{"id": "iss-triage"}}}); err == nil || !strings.Contains(err.Error(), "提示词执行结束后") {
 		t.Fatalf("combined job must defer dispatch: %v", err)
 	}
 }
@@ -321,5 +321,37 @@ func TestAssistantPlatformReadsSessionByLink(t *testing.T) {
 	own, err := h.callAssistantPlatform(context.Background(), user, "platform", assistantMCPCall{Server: "agentflow", Tool: "assistant_sessions_get", Arguments: map[string]any{"path": map[string]any{"id": "chat-private"}}})
 	if err != nil || !strings.Contains(own, "只给自己看的内容") {
 		t.Fatalf("owner reads own personal conversation: %s %v", own, err)
+	}
+}
+
+func TestAssistantToolInputAcceptsTopLevelQueryParameters(t *testing.T) {
+	input := assistantToolInput(assistantMCPCall{Tool: "business_domain_report", Arguments: map[string]any{"businessDomainId": "all", "grain": "week", "query": map[string]any{"from": "2026-12-01T00:00:00Z"}}})
+	want := map[string]string{"businessDomainId": "all", "grain": "week", "from": "2026-12-01T00:00:00Z"}
+	if len(input.Query) != len(want) {
+		t.Fatalf("query = %#v, want %#v", input.Query, want)
+	}
+	for key, value := range want {
+		if input.Query[key] != value {
+			t.Fatalf("query = %#v, want %#v", input.Query, want)
+		}
+	}
+	runs := assistantToolInput(assistantMCPCall{Tool: "runs_get", Arguments: map[string]any{"id": "run-1"}})
+	if runs.Path["id"] != "run-1" || len(runs.Query) != 0 {
+		t.Fatalf("runs_get input = %#v", runs)
+	}
+	blankPath := assistantToolInput(assistantMCPCall{Tool: "runs_get", Arguments: map[string]any{"id": "run-1", "path": map[string]any{"id": ""}}})
+	if blankPath.Path["id"] != "run-1" {
+		t.Fatalf("runs_get with blank path.id = %#v", blankPath)
+	}
+	paging := assistantToolInput(assistantMCPCall{Tool: "issues_list", Arguments: map[string]any{"limit": 20.0, "query": map[string]any{"offset": json.Number("2e1")}}})
+	if paging.Query["limit"] != "20" || paging.Query["offset"] != "20" {
+		t.Fatalf("issues_list paging = %#v", paging.Query)
+	}
+}
+
+func TestAssistantDraftAcceptsNonStringQueryValues(t *testing.T) {
+	draft := assistantDraft{Tool: "issues_delete", Path: map[string]any{"id": "issue-1"}, Query: map[string]any{"force": true}}
+	if err := validateAssistantDraft(&draft, "p1"); err != nil {
+		t.Fatalf("draft rejected: %v", err)
 	}
 }

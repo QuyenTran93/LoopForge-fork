@@ -33,9 +33,9 @@ func TestDiscordGroupCardClickKeepsSealedReplyRoute(t *testing.T) {
 	now := time.Now().UTC()
 	run := domain.Run{
 		ID: "run-d", Status: "running",
-		WorkflowSnapshot:  domain.WorkflowDefinition{Name: "SOP", Nodes: []domain.WorkflowNode{{ID: "n", Name: "Gate", Type: "approval"}}},
-		ExecutionContext:  domain.TelemetryContext{ProjectID: "p"},
-		Nodes:             map[string]*domain.NodeRun{"n": {NodeID: "n", Status: "waiting_approval", Attempt: 1}},
+		WorkflowSnapshot: domain.WorkflowDefinition{Name: "SOP", Nodes: []domain.WorkflowNode{{ID: "n", Name: "Gate", Type: "approval"}}},
+		ExecutionContext: domain.TelemetryContext{ProjectID: "p"},
+		Nodes:            map[string]*domain.NodeRun{"n": {NodeID: "n", Status: "waiting_approval", Attempt: 1}},
 	}
 	if err := store.PutRun(run); err != nil {
 		t.Fatal(err)

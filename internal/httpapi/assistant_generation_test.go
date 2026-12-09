@@ -236,7 +236,7 @@ func TestAssistantComposerModelRefusesCatalogSubstitution(t *testing.T) {
 	ref := domain.AssistantReference{Type: "issue", ID: issue.ID, Name: issue.Title, ProjectID: issue.ProjectID}
 	for _, handler := range []func(*gin.Context){h.startGeneration, h.chat} {
 		rec := send(explicitID, "retired-model", true, handler, ref)
-		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "pick a model again") {
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "请重新选择模型") {
 			t.Fatal("the explicit model was silently replaced", rec.Code, rec.Body.String())
 		}
 		if saved, _ := h.repo.AssistantSession(user.ID, explicitID); saved.IssueID != "" {
@@ -274,7 +274,7 @@ func TestAssistantComposerModelRefusesCatalogSubstitution(t *testing.T) {
 		`{"content":"请修改方向","model":"retired-model","requireExactModel":true}`))
 	c.Params = gin.Params{{Key: "id", Value: runningID}}
 	h.steerGeneration(c)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "pick a model again") {
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "请重新选择模型") {
 		t.Fatal("steering silently changed the requested model", rec.Code, rec.Body.String())
 	}
 	if g, _ := h.repo.PeekAssistantGeneration(user.ID, runningID); g.CancelRequested || g.Steer != nil {

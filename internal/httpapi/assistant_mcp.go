@@ -30,7 +30,7 @@ type assistantMCPCall struct {
 
 func assistantOutboundMCPServers(items []domain.MCPServerDefinition, projectID string, userID int64) []domain.MCPServerDefinition {
 	out := []domain.MCPServerDefinition{}
-	for _, item := range visibleMCPServersForUser(items, userID) {
+	for _, item := range visibleMCPServersForUser(items, userID, nil) {
 		if !assistantMCPInProject(item, projectID) {
 			continue
 		}
@@ -95,7 +95,7 @@ func (h *assistantHandlers) dispatchAssistantMCPCall(ctx context.Context, user d
 
 func (h *assistantHandlers) callAssistantPlatform(ctx context.Context, user domain.User, projectID string, call assistantMCPCall) (string, error) {
 	if h == nil || h.api == nil {
-		return "", fmt.Errorf("Data source not connected")
+		return "", fmt.Errorf("未连接数据源")
 	}
 	if err := h.validateScheduledAssets(ctx, projectID); err != nil {
 		return "", err
@@ -121,18 +121,18 @@ func (h *assistantHandlers) callAssistantPlatform(ctx context.Context, user doma
 	}
 	op, ok := assistantPublicOperations[tool]
 	if !ok {
-		return "", fmt.Errorf("Unknown platform tool %q", tool)
+		return "", fmt.Errorf("未知平台工具 %q", tool)
 	}
 	mode := assistantExecModeFrom(ctx)
 	if !op.ReadOnly {
 		if !mode.AutoWrite {
-			return "", fmt.Errorf("%s is a write tool; put it in drafts for user confirmation before execution", op.Name)
+			return "", fmt.Errorf("%s 是写入工具，请放入 drafts 供用户确认后再执行", op.Name)
 		}
 		if mode.ConfirmDangerous && assistantRiskyToolName(op.Name) {
-			return "", fmt.Errorf("%s is a dangerous write tool (delete/publish/dispatch/start). The current approval mode requires user confirmation: put it in drafts with full parameters for the user to confirm before execution", op.Name)
+			return "", fmt.Errorf("%s 是危险写入工具（删除/发布/派发/启动类），当前审批模式下需要用户确认：请把它连同完整参数放入 drafts 供用户确认后执行", op.Name)
 		}
 		if mode.DeferSOP && assistantDeferredSOPTool(op.Name) {
-			return "", fmt.Errorf("%s is performed by the platform scheduled task after the prompt finishes; skipped this turn", op.Name)
+			return "", fmt.Errorf("%s 由平台定时任务在提示词执行结束后进行，本轮已跳过", op.Name)
 		}
 	}
 	if ctx == nil {
@@ -146,7 +146,7 @@ func (h *assistantHandlers) callAssistantPlatform(ctx context.Context, user doma
 			id, _ := body["projectId"].(string)
 			id = strings.TrimSpace(id)
 			if id != "" && id != projectID && scheduledAssetsFrom(ctx).Version.ID != "" {
-				return "", fmt.Errorf("Can only start LOOPs in the current project")
+				return "", fmt.Errorf("只能在当前项目启动 LOOP")
 			}
 			if id == "" {
 				body["projectId"] = projectID
@@ -156,10 +156,10 @@ func (h *assistantHandlers) callAssistantPlatform(ctx context.Context, user doma
 	if op.Name == "runs_control_get" {
 		run, ok := h.repo.RunState(input.Path["id"])
 		if !ok || run.ExecutionContext.ProjectID != projectID {
-			return "", fmt.Errorf("Can only operate tasks in the current project")
+			return "", fmt.Errorf("只能操作当前项目的任务")
 		}
 		if scope := assistantControlScopeFrom(ctx); scope.RunID != "" && scope.RunID != run.ID {
-			return "", fmt.Errorf("Can only operate the task bound to this session")
+			return "", fmt.Errorf("只能操作当前会话绑定的任务")
 		}
 	}
 	if op.Name == "issues_save" || op.Name == "issues_import_tapd" {
@@ -169,6 +169,9 @@ func (h *assistantHandlers) callAssistantPlatform(ctx context.Context, user doma
 	}
 	if mode.AutoWrite && op.Name == "issues_save" {
 		input.Body = h.mergeIssueSaveBody(input.Body, input.Path)
+	}
+	if !op.ReadOnly {
+		input.Body = h.injectAssistantWriteProjectID(op.Name, input, projectID)
 	}
 	// fields=a,b selects result fields for read tools, and ids=a,b keeps only
 	// those items of a list; handlers never see either.
@@ -290,6 +293,9 @@ func assistantToolInput(call assistantMCPCall) mcpserver.ToolInput {
 	if len(call.Arguments) == 0 {
 		return input
 	}
+	if op, ok := assistantPublicOperations[strings.TrimSpace(call.Tool)]; ok {
+		call.Arguments = mcpserver.NormalizeToolArguments(op, call.Arguments)
+	}
 	if path, ok := call.Arguments["path"].(map[string]any); ok {
 		for key, value := range path {
 			if s := strings.TrimSpace(fmt.Sprint(value)); s != "" && s != "<nil>" {
@@ -315,6 +321,90 @@ func assistantToolInput(call assistantMCPCall) mcpserver.ToolInput {
 		}
 	}
 	return input
+}
+
+// injectAssistantWriteProjectID gives a project asset the model creates with a
+// direct save (auto approval) the chat's project, the way drafts are scoped.
+// Without it a new LOOP saved without projectId belongs to no project and never
+// shows up in the chat project's LOOP templates. Updates to an existing asset
+// keep the body as sent so the save handler applies its own ownership rules,
+// and only projectId is touched so handlers still derive names themselves.
+func (h *assistantHandlers) injectAssistantWriteProjectID(tool string, input mcpserver.ToolInput, projectID string) any {
+	body := input.Body
+	if !assistantProjectScopedSaveTool(tool) {
+		return body
+	}
+	var obj map[string]any
+	switch v := body.(type) {
+	case nil:
+		return body
+	case map[string]any:
+		obj = make(map[string]any, len(v))
+		for key, value := range v {
+			obj[key] = value
+		}
+	default:
+		var raw []byte
+		switch b := v.(type) {
+		case string:
+			raw = []byte(b)
+		case json.RawMessage:
+			raw = b
+		default:
+			var err error
+			if raw, err = json.Marshal(b); err != nil {
+				return body
+			}
+		}
+		if json.Unmarshal(raw, &obj) != nil || obj == nil {
+			return body
+		}
+	}
+	if !assistantGlobalSaveTool(tool) {
+		if existing, _ := obj["projectId"].(string); strings.TrimSpace(existing) != "" || strings.TrimSpace(projectID) == "" {
+			return body
+		}
+		if h.assistantSaveTargetExists(tool, obj) {
+			return body
+		}
+	}
+	if !scopeAssistantSaveProjectID(tool, obj, projectID) {
+		return body
+	}
+	return obj
+}
+
+// assistantSaveTargetExists reports whether a save updates an asset that is
+// already stored. The save routes carry no path id, so the handler resolves
+// its target from body.id alone (issues_save merges path.id into the body
+// beforehand); a path.id by itself says nothing about the target.
+func (h *assistantHandlers) assistantSaveTargetExists(tool string, body map[string]any) bool {
+	id, _ := body["id"].(string)
+	if id = strings.TrimSpace(id); id == "" || h.deps == nil || h.repo == nil {
+		return false
+	}
+	var ok bool
+	switch tool {
+	case "workflows_save":
+		_, ok = h.repo.Workflow(id)
+	case "agents_save":
+		_, ok = h.repo.Agent(id)
+	case "rules_save":
+		_, ok = h.repo.Rule(id)
+	case "skills_save":
+		_, ok = h.repo.Skill(id)
+	case "mcp_servers_save":
+		_, ok = h.repo.MCPServer(id)
+	case "sandboxes_save":
+		_, ok = h.repo.Sandbox(id)
+	case "repositories_save":
+		_, ok = h.repo.Repository(id)
+	case "schedule_jobs_save":
+		_, ok = h.repo.ScheduleJob(id)
+	case "issues_save":
+		_, ok = h.repo.Issue(id)
+	}
+	return ok
 }
 
 func assistantRejectForeignProject(projectID string, body []byte, allowSharedWorkflow bool) error {
@@ -345,7 +435,7 @@ func assistantRejectForeignProject(projectID string, body []byte, allowSharedWor
 func assistantRejectForeignProjectValue(projectID string, value map[string]any) error {
 	pid, _ := value["projectId"].(string)
 	if strings.TrimSpace(pid) != "" && pid != projectID {
-		return fmt.Errorf("This resource is not in the current project")
+		return fmt.Errorf("该资源不属于当前项目")
 	}
 	return nil
 }
@@ -356,21 +446,21 @@ func (h *assistantHandlers) callAssistantMCP(user domain.User, projectID string,
 
 func (h *assistantHandlers) callAssistantMCPContext(ctx context.Context, user domain.User, projectID string, call assistantMCPCall) (string, error) {
 	if h == nil || h.repo == nil {
-		return "", fmt.Errorf("Data source not connected")
+		return "", fmt.Errorf("未连接数据源")
 	}
 	if strings.TrimSpace(projectID) == "" {
-		return "", fmt.Errorf("Select a project in the top bar before calling project MCP")
+		return "", fmt.Errorf("请先在顶栏选择项目后再调用项目 MCP")
 	}
 	server, ok := h.lookupAssistantMCP(projectID, user.ID, call.Server)
 	if !ok {
-		return "", fmt.Errorf("This project has no MCP named %q, or you cannot use it", strings.TrimSpace(call.Server))
+		return "", fmt.Errorf("当前项目没有名为 %q 的 MCP，或你无权使用", strings.TrimSpace(call.Server))
 	}
 	transport := strings.ToLower(strings.TrimSpace(server.Transport))
 	if transport == "" && strings.TrimSpace(server.URL) != "" {
 		transport = "http"
 	}
 	if transport != "http" && transport != "sse" {
-		return "", fmt.Errorf("%s is a %s MCP; the assistant only proxies HTTP MCP for the current project (e.g. a project-installed GitHub HTTP MCP) and cannot start stdio commands", server.Name, transport)
+		return "", fmt.Errorf("%s 是 %s MCP，助手只代调当前项目的 HTTP MCP（如项目安装的 GitHub HTTP MCP），不能启动 stdio 命令", server.Name, transport)
 	}
 	bound, err := bindAssistantMCP(h.repo, server, user)
 	if err != nil {
@@ -378,14 +468,14 @@ func (h *assistantHandlers) callAssistantMCPContext(ctx context.Context, user do
 	}
 	target, err := url.Parse(strings.TrimSpace(bound.URL))
 	if err != nil || target.Host == "" || (target.Scheme != "http" && target.Scheme != "https") {
-		return "", fmt.Errorf("Invalid URL for MCP %s", server.Name)
+		return "", fmt.Errorf("MCP %s 的 URL 无效", server.Name)
 	}
 	client := mcpclient.New(bound.URL, bound.Headers).WithTimeout(assistantMCPCallTimeout)
 	tool := strings.TrimSpace(call.Tool)
 	if tool == "" || tool == "tools/list" {
 		tools, err := client.ListToolsContext(ctx)
 		if err != nil {
-			return "", fmt.Errorf("Failed to list %s tools: %w", server.Name, err)
+			return "", fmt.Errorf("列出 %s 工具失败: %w", server.Name, err)
 		}
 		raw, _ := json.Marshal(ginH{"server": server.ID, "name": server.Name, "tools": tools})
 		return redactAssistantSecrets(string(raw), user), nil
@@ -431,7 +521,7 @@ func bindAssistantMCP(st *repo.Store, server domain.MCPServerDefinition, user do
 		return domain.MCPServerDefinition{}, credErr
 	}
 	if len(bundle.MCPServers) == 0 {
-		return domain.MCPServerDefinition{}, fmt.Errorf("MCP %s has no bound credentials", server.Name)
+		return domain.MCPServerDefinition{}, fmt.Errorf("MCP %s 未绑定任何凭证", server.Name)
 	}
 	server = bundle.MCPServers[0]
 	headers, err := runtime.ResolveMCPHeaders(server)
@@ -443,7 +533,8 @@ func bindAssistantMCP(st *repo.Store, server domain.MCPServerDefinition, user do
 }
 
 func redactAssistantSecrets(text string, user domain.User) string {
-	for _, secret := range []string{user.CodeBuddyAPIKey, user.CodexAPIKey, user.ClaudeCodeAPIKey, user.GitToken} {
+	claudeSecret, _ := domain.SplitClaudeCodeCredential(user.ClaudeCodeAPIKey)
+	for _, secret := range []string{user.CodeBuddyAPIKey, user.CodexAPIKey, claudeSecret, user.GitToken} {
 		secret = strings.TrimSpace(secret)
 		if secret != "" {
 			text = strings.ReplaceAll(text, secret, "[redacted]")

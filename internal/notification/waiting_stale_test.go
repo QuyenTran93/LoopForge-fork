@@ -98,7 +98,7 @@ func TestApprovalReminderAfterOneHour(t *testing.T) {
 			}
 			switch outcome {
 			case "waiting":
-				if got.Status != "sent" || provider.sent != 2 || !strings.Contains(provider.content, "at least 1 hour") ||
+				if got.Status != "sent" || provider.sent != 2 || !strings.Contains(provider.content, "至少 1 小时") ||
 					!strings.Contains(provider.content, "https://platform.example/#/runs/r") {
 					t.Fatalf("reminder: status=%s sends=%d content=%q", got.Status, provider.sent, provider.content)
 				}
@@ -119,7 +119,7 @@ func TestApprovalReminderAfterOneHour(t *testing.T) {
 // carry WaitingPolicy "event". Those record the transition itself, so they are
 // delivered even after the wait ends, but must tell the reader it is over.
 func TestLegacyEventPolicyWaitingReminderMarksEndedWait(t *testing.T) {
-	const endedNote = "that wait has already ended"
+	const endedNote = "当前该次等待已结束"
 	for _, tc := range []struct {
 		name    string
 		resolve bool

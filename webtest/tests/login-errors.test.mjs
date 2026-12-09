@@ -7,7 +7,7 @@ import { JSDOM } from 'jsdom';
 import { WEB_ROOT, loadApp, settle } from '../lib/load-app.mjs';
 
 // The password endpoints answer a wrong password and the rate limit in English
-// only; the login page shows them in its own language.
+// only; the login page shows them in its own language (Vietnamese or English).
 async function loginPage({ lang = 'zh', status, error, code, search = '' }) {
   const html = (await readFile(path.join(WEB_ROOT, 'login.html'), 'utf8')).replace(/<script[^>]*><\/script>/g, '');
   const dom = new JSDOM(lang === 'en' ? html.replace('<html', '<html data-lang="en"') : html, { runScripts: 'outside-only', url: 'http://127.0.0.1/login.html' + search });
@@ -15,7 +15,8 @@ async function loginPage({ lang = 'zh', status, error, code, search = '' }) {
   window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   const reply = (code, body) => ({ ok: code < 400, status: code, json: async () => body });
   window.fetch = async (url) => (String(url).includes('/api/auth/setup') ? reply(200, { signupEnabled: true }) : reply(status, { error, code }));
-  for (const file of ['i18n-en.js', 'i18n.js', 'login.js']) {
+  // Fork: the default page language is Vietnamese; boot.js loads its dictionary.
+  for (const file of [lang === 'en' ? 'i18n-en.js' : 'i18n-vi.js', 'i18n.js', 'login.js']) {
     new vm.Script(await readFile(path.join(WEB_ROOT, file), 'utf8'), { filename: file }).runInContext(dom.getInternalVMContext());
   }
   return window;
@@ -36,7 +37,7 @@ async function submit(window, { register = false } = {}) {
 
 test('a wrong password is reported in the page language', async () => {
   let window = await loginPage({ status: 401, error: 'Invalid username or password' });
-  assert.equal(await submit(window), '用户名或密码错误');
+  assert.equal(await submit(window), 'Sai tên người dùng hoặc mật khẩu');
   window.close();
   window = await loginPage({ lang: 'en', status: 401, error: 'Invalid username or password' });
   assert.equal(await submit(window), 'Invalid username or password');
@@ -45,16 +46,18 @@ test('a wrong password is reported in the page language', async () => {
 
 test('the rate limit is reported in the page language for sign-in and sign-up', async () => {
   let window = await loginPage({ status: 429, error: 'Too many attempts. Try again in a minute.' });
-  assert.equal(await submit(window), '尝试次数过多，请一分钟后再试');
+  assert.equal(await submit(window), 'Thử quá nhiều lần, vui lòng thử lại sau một phút');
   window.close();
   window = await loginPage({ status: 429, error: 'Too many attempts. Try again in a minute.' });
-  assert.equal(await submit(window, { register: true }), '尝试次数过多，请一分钟后再试');
+  assert.equal(await submit(window, { register: true }), 'Thử quá nhiều lần, vui lòng thử lại sau một phút');
   window.close();
 });
 
 test('other server messages are still shown as returned', async () => {
-  const window = await loginPage({ status: 409, error: '该用户名已被使用' });
-  assert.equal(await submit(window, { register: true }), '该用户名已被使用');
+  // Fork: the server answers the page in English; a message login.js does not
+  // map itself reaches the page as returned.
+  const window = await loginPage({ status: 409, error: 'That user name is already taken' });
+  assert.equal(await submit(window, { register: true }), 'That user name is already taken');
   window.close();
 });
 
@@ -64,7 +67,7 @@ test('switching the language keeps the sign-up form and the typed user name', as
   let { window } = dom;
   window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
   window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ signupEnabled: true }) });
-  for (const file of ['i18n-en.js', 'i18n.js', 'login.js']) {
+  for (const file of ['i18n-vi.js', 'i18n.js', 'login.js']) {
     new vm.Script(await readFile(path.join(WEB_ROOT, file), 'utf8'), { filename: file }).runInContext(dom.getInternalVMContext());
   }
   for (let i = 0; i < 3; i += 1) await new Promise((resolve) => window.setTimeout(resolve, 0));
@@ -104,14 +107,14 @@ test('switching the language keeps the sign-up form and the typed user name', as
 // password is refused and when the workbench sends its ended session here.
 test('a disabled account is told so in the page language', async () => {
   let window = await loginPage({ status: 403, error: '账号已停用，请联系平台管理员', code: 'account_disabled' });
-  assert.equal(await submit(window), '账号已停用，请联系平台管理员');
+  assert.equal(await submit(window), 'Tài khoản đã bị vô hiệu hóa, vui lòng liên hệ quản trị viên nền tảng');
   window.close();
   window = await loginPage({ lang: 'en', status: 403, error: '账号已停用，请联系平台管理员', code: 'account_disabled' });
   assert.equal(await submit(window), 'This account has been disabled. Contact a platform administrator.');
   window.close();
   window = await loginPage({ status: 200, search: '?reason=disabled' });
   for (let i = 0; i < 5; i += 1) await new Promise((resolve) => window.setTimeout(resolve, 0));
-  assert.equal(window.document.getElementById('loginError').textContent, '账号已停用，请联系平台管理员');
+  assert.equal(window.document.getElementById('loginError').textContent, 'Tài khoản đã bị vô hiệu hóa, vui lòng liên hệ quản trị viên nền tảng');
   window.close();
 });
 

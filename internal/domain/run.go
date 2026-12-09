@@ -173,6 +173,7 @@ type NodeRun struct {
 	Error           string          `json:"error,omitempty"`
 	RecoveryState   string          `json:"recoveryState,omitempty"`
 	FailureKind     string          `json:"failureKind,omitempty"` // derived for public run views
+	Approvers       *NodeApprovers  `json:"approvers,omitempty"`   // derived for public run views
 	Provider        string          `json:"provider,omitempty"`
 	Model           string          `json:"model,omitempty"`
 	SessionID       string          `json:"sessionId,omitempty"`
@@ -209,7 +210,10 @@ type NodeRun struct {
 // Legacy aliases ("Waiting for human confirmation", "等待人工确认") remain so
 // in-flight node runs written before the English Activity rename still surface.
 func (n *NodeRun) Question() string {
-	if n == nil || n.Status != "waiting_approval" || (n.Activity != "Awaiting human confirmation" && n.Activity != "Waiting for human confirmation" && n.Activity != "等待人工确认") || n.GateResult == nil || n.GateResult.Decision != "human" {
+	if n == nil || n.Status != "waiting_approval" || n.GateResult == nil || n.GateResult.Decision != "human" {
+		return ""
+	}
+	if n.Activity != "Awaiting human confirmation" && n.Activity != "Waiting for human confirmation" && n.Activity != "等待人工确认" {
 		return ""
 	}
 	return strings.TrimSpace(n.GateResult.ActionRequired)
@@ -302,8 +306,9 @@ type TelemetryEvent struct {
 }
 
 const (
-	RunEventSandboxSelected = "sandbox.selected"
-	RunEventFailed          = "run.failed"
+	RunEventSandboxSelected    = "sandbox.selected"
+	RunEventFailed             = "run.failed"
+	RunEventUndeliveredChanges = "workspace.undelivered_changes"
 	// RunEventPreferenceIgnored logs a saved machine preference admission skipped.
 	RunEventPreferenceIgnored = "runner.preference_ignored"
 	// RunEventAutoRouted logs a run moved to a logged-in machine instead of the platform.

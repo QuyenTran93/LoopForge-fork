@@ -68,18 +68,20 @@ func (h *scheduleHandlers) requireScheduleJob(c *gin.Context, job domain.Schedul
 	return false
 }
 func (h *scheduleHandlers) visibleScheduleJobs(r *http.Request, jobs []domain.ScheduleJob) []domain.ScheduleJob {
+	if h == nil || h.deps == nil || h.repo == nil || len(jobs) == 0 {
+		return []domain.ScheduleJob{}
+	}
 	out := make([]domain.ScheduleJob, 0, len(jobs))
+	resolver := newScheduleReferenceResolver(h.repo)
 	var sessionIDs []string
 	for _, job := range jobs {
 		if h.scheduleJobAllowed(r, job, false) {
 			if job.SharedTaskID != "" {
-				if version, err := h.repo.SharedScheduleVersion(job.SharedTaskID, job.SharedTaskVersion); err == nil {
-					job.References = domain.CloneAssistantReferences(version.References)
+				if version, ok := resolver.sharedVersion(job.SharedTaskID, job.SharedTaskVersion); ok {
+					job.References = resolver.resolveSharedVersionReferences(version)
 				}
-			} else if h.assistant != nil && len(job.References) > 0 {
-				if refs, err := h.assistant.scheduledMessageReferences(job.ProjectID, job.References); err == nil {
-					job.References = refs
-				}
+			} else if len(job.References) > 0 {
+				job.References = resolver.resolveJobReferences(job.ProjectID, job.References)
 			}
 			job.LastSessionGone = false
 			job = withScheduleNextRun(job)
@@ -113,6 +115,10 @@ func (h *scheduleHandlers) sharedScheduleTasks(c *gin.Context) {
 		respond(c, err)
 		return
 	}
+	resolver := newScheduleReferenceResolver(h.repo)
+	for i := range items {
+		items[i].References = resolver.resolveSharedVersionReferences(items[i])
+	}
 	c.JSON(200, items)
 }
 func (h *scheduleHandlers) sharedScheduleVersions(c *gin.Context) {
@@ -130,6 +136,10 @@ func (h *scheduleHandlers) sharedScheduleVersions(c *gin.Context) {
 	if len(items) == 0 {
 		c.JSON(404, gin.H{"error": "Shared task does not exist"})
 		return
+	}
+	resolver := newScheduleReferenceResolver(h.repo)
+	for i := range items {
+		items[i].References = resolver.resolveSharedVersionReferences(items[i])
 	}
 	c.JSON(200, items)
 }

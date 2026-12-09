@@ -60,7 +60,7 @@ func TestPlatformAdminsDisableAndEnableAccounts(t *testing.T) {
 	if w := client.call(owner, "PUT", "/api/platform/accounts/nope/disabled", origin, `{"disabled":true}`); w.Code != 400 {
 		t.Fatalf("invalid id: %d %s", w.Code, w.Body.String())
 	}
-	if w := client.call(owner, "PUT", "/api/platform/accounts/"+itoa(ownerUser.ID)+"/disabled", origin, `{"disabled":true}`); w.Code != 400 || !strings.Contains(w.Body.String(), "your own") {
+	if w := client.call(owner, "PUT", "/api/platform/accounts/"+itoa(ownerUser.ID)+"/disabled", origin, `{"disabled":true}`); w.Code != 400 || !strings.Contains(w.Body.String(), "自己") {
 		t.Fatalf("self disable: %d %s", w.Code, w.Body.String())
 	}
 
@@ -157,7 +157,7 @@ func TestCannotDisableTheLastActiveAdmin(t *testing.T) {
 	ghost := &http.Cookie{Name: authCookieName, Value: token}
 	const origin = "http://localhost"
 	w := client.call(ghost, "PUT", "/api/platform/accounts/"+itoa(ownerUser.ID)+"/disabled", origin, `{"disabled":true}`)
-	if w.Code != 400 || !strings.Contains(w.Body.String(), "last active") {
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "最后一个") {
 		t.Fatalf("last admin: %d %s", w.Code, w.Body.String())
 	}
 	if u, _ := s.UserByLoginName("owner"); u.Disabled() {

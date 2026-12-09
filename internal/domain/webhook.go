@@ -43,25 +43,25 @@ const WebhookIdempotencyTTL = 24 * time.Hour
 
 // ProjectWebhookChannel is one inbound webhook endpoint bound to a project.
 type ProjectWebhookChannel struct {
-	ID                   string    `json:"id"`
-	ProjectID            string    `json:"projectId"`
-	Name                 string    `json:"name"`
-	Description          string    `json:"description,omitempty"`
-	Enabled              bool      `json:"enabled"`
-	DeliveryTokenPrefix  string    `json:"deliveryTokenPrefix"`
-	AuthMode             string    `json:"authMode"` // hmac (default), token, hmac_or_token, gitlab
-	DefaultWorkflowID    string    `json:"defaultWorkflowId,omitempty"`
-	AssigneeUserID       int64     `json:"assigneeUserId,omitempty"`
-	TitleTemplate        string    `json:"titleTemplate,omitempty"`
-	DescriptionTemplate  string    `json:"descriptionTemplate,omitempty"`
-	AutoDispatch         bool      `json:"autoDispatch"`
-	MaxBodyBytes         int       `json:"maxBodyBytes,omitempty"`
-	SecretPrefix         string    `json:"secretPrefix,omitempty"`
-	SecretVersion        int       `json:"secretVersion,omitempty"`
-	HasPreviousSecret    bool      `json:"hasPreviousSecret,omitempty"`
-	PreviousSecretUntil  *time.Time `json:"previousSecretUntil,omitempty"`
-	CreatedAt            time.Time `json:"createdAt"`
-	UpdatedAt            time.Time `json:"updatedAt"`
+	ID                  string     `json:"id"`
+	ProjectID           string     `json:"projectId"`
+	Name                string     `json:"name"`
+	Description         string     `json:"description,omitempty"`
+	Enabled             bool       `json:"enabled"`
+	DeliveryTokenPrefix string     `json:"deliveryTokenPrefix"`
+	AuthMode            string     `json:"authMode"` // hmac (default), token, hmac_or_token, gitlab
+	DefaultWorkflowID   string     `json:"defaultWorkflowId,omitempty"`
+	AssigneeUserID      int64      `json:"assigneeUserId,omitempty"`
+	TitleTemplate       string     `json:"titleTemplate,omitempty"`
+	DescriptionTemplate string     `json:"descriptionTemplate,omitempty"`
+	AutoDispatch        bool       `json:"autoDispatch"`
+	MaxBodyBytes        int        `json:"maxBodyBytes,omitempty"`
+	SecretPrefix        string     `json:"secretPrefix,omitempty"`
+	SecretVersion       int        `json:"secretVersion,omitempty"`
+	HasPreviousSecret   bool       `json:"hasPreviousSecret,omitempty"`
+	PreviousSecretUntil *time.Time `json:"previousSecretUntil,omitempty"`
+	CreatedAt           time.Time  `json:"createdAt"`
+	UpdatedAt           time.Time  `json:"updatedAt"`
 	// InboundPath is the public path (no host); filled by API for UI copy.
 	InboundPath string `json:"inboundPath,omitempty"`
 	// InboundURL is absolute when a public base URL is known.
@@ -124,9 +124,9 @@ type ProjectWebhookEvent struct {
 // WebhookInboundContext is the stable SOP input exposed to agents/scripts.
 // Secrets and raw signatures are never included.
 type WebhookInboundContext struct {
-	ChannelID string         `json:"channelId"`
-	EventID   string         `json:"eventId"`
-	Payload   map[string]any `json:"payload,omitempty"`
+	ChannelID string            `json:"channelId"`
+	EventID   string            `json:"eventId"`
+	Payload   map[string]any    `json:"payload,omitempty"`
 	Headers   map[string]string `json:"headers,omitempty"`
 }
 

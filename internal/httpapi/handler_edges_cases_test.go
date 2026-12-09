@@ -3,6 +3,7 @@ package httpapi
 import (
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
+	"agentflow/internal/locale"
 	"agentflow/internal/runtime"
 	"bytes"
 	"context"
@@ -254,7 +255,7 @@ func TestWorkbenchReferencesAndUploads(t *testing.T) {
 			{Type: "run", ID: run.ID}, {Type: "issue", ID: "cva-wb-i"},
 		}}},
 	}
-	if err := h.prepareWorkbenchContext(c, &runReq, owner); err != nil || !strings.Contains(runReq.contextText, "Current LOOP run") {
+	if err := h.prepareWorkbenchContext(c, &runReq, owner); err != nil || !strings.Contains(runReq.contextText, "当前 LOOP 运行") {
 		t.Fatalf("run context err=%v text=%s", err, runReq.contextText)
 	}
 	tooManyRefs := assistantRequest{ProjectID: projectID, Messages: []assistantMessage{{Role: "user", References: make([]domain.AssistantReference, 13)}}}
@@ -280,7 +281,7 @@ func TestAgentToolRPCAndTerminalBranches(t *testing.T) {
 		t.Fatal("notification returned response")
 	}
 	for _, mode := range []AgentToolMode{AgentToolReport, AgentToolClarify, AgentToolAssistant, AgentToolScheduled, AgentToolMode("other")} {
-		if agentToolInstructions(mode) == "" {
+		if agentToolInstructions(mode, locale.Chinese) == "" {
 			t.Fatalf("empty instructions for %s", mode)
 		}
 	}
@@ -423,7 +424,7 @@ func TestMarketAndWorkspaceMRHelpers(t *testing.T) {
 	}
 	visible := visibleMCPServersForUser([]domain.MCPServerDefinition{
 		{ID: "project", Scope: "project"}, {ID: "mine", Scope: "personal", OwnerUserID: 7}, {ID: "other", Scope: "personal", OwnerUserID: 8},
-	}, 7)
+	}, 7, nil)
 	if len(visible) != 2 {
 		t.Fatalf("visible=%v", visible)
 	}
@@ -698,7 +699,7 @@ func TestClarifyFailureAndQueueBranches(t *testing.T) {
 	composer := &clarifyJob{issueID: "composer:cancel", done: make(chan struct{}), cancel: func() {}, subs: map[chan clarifyJobEvent]struct{}{}}
 	h.runComposerClarifyJob(queueCtx, composer, domain.Issue{}, chatClarifyRequest{})
 	<-h.jobs.tokens
-	if composer.err != "Analysis canceled" {
+	if composer.err != "分析已取消" {
 		t.Fatalf("composer cancel=%q", composer.err)
 	}
 	if h.cancelClarifyJob("missing") {
@@ -739,13 +740,13 @@ func TestAssistantRecoveryBrowserAndBotAccess(t *testing.T) {
 	st := cvAStore(t)
 	h := &assistantHandlers{deps: &deps{repo: st}}
 	bot := domain.NotificationBot{ID: "cva-r3-bot", BotID: "bot", ProjectID: "p", Enabled: true, InteractionEnabled: true}
-	if _, err := h.botExecutionUser(bot, "sender"); err == nil || !strings.Contains(err.Error(), "disabled") {
+	if _, err := h.botExecutionUser(bot, "sender"); err == nil || !strings.Contains(err.Error(), "停用") {
 		t.Fatalf("missing bot err=%v", err)
 	}
 	if err := st.SaveNotificationBot(bot, "secret"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.botExecutionUser(bot, "sender"); err == nil || !strings.Contains(err.Error(), "Bind a platform account") {
+	if _, err := h.botExecutionUser(bot, "sender"); err == nil || !strings.Contains(err.Error(), "绑定") {
 		t.Fatalf("unbound err=%v", err)
 	}
 }

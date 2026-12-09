@@ -2,6 +2,7 @@ package botinteraction
 
 import (
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"context"
 	"encoding/json"
@@ -115,11 +116,12 @@ const WeComNodeQuestionRefPrefix = "Question ref: "
 // WithNodeQuestion prepares the WeCom text, including the delivery reference
 // that identifies the exact node attempt when the message is quoted.
 func WithNodeQuestion(content, question string, delivery domain.NotificationDelivery) string {
+	lang := locale.ForMessage(content)
 	if !strings.Contains(content, question) {
-		content = strings.TrimRight(content, "\n") + "\nQuestion: " + domain.NotificationText(question, 1200)
+		content = strings.TrimRight(content, "\n") + lang.Text("\n问题：", "\nQuestion: ") + domain.NotificationText(question, 1200)
 	}
 	if !strings.Contains(content, "How to reply:") && !strings.Contains(content, "回答方式：") {
-		content += "\n" + domain.NodeAnswerHint(domain.BotChannelWeCom, delivery.TargetType)
+		content += "\n" + domain.NodeAnswerHint(domain.BotChannelWeCom, delivery.TargetType, lang)
 	}
 	return WeComNodeQuestionRefPrefix + delivery.ID + "\n" + content
 }

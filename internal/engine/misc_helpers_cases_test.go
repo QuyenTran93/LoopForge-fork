@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"agentflow/internal/observability"
 	"agentflow/internal/runtime"
 )
@@ -489,12 +490,12 @@ func TestPromptObservabilityAlignAndResumeRemainingBranches(t *testing.T) {
 		Nodes: map[string]*domain.NodeRun{"review": {Feedback: "fix"}},
 	}
 	prompt := applyPromptPlaceholders(nil, domain.WorkflowDefinition{ID: "issue-flow"}, node, role, run)
-	if !strings.Contains(prompt, "https://ci/current") || !strings.Contains(prompt, "Human-provided context") {
+	if !strings.Contains(prompt, "https://ci/current") || !strings.Contains(prompt, "人工补充上下文") {
 		t.Fatalf("prompt=%q", prompt)
 	}
 	run.Repository.PipelineURLPattern = ""
 	run.Repository.PipelineProjectID, run.Repository.PipelineDefID = 12, 34
-	if prompt = applyPromptPlaceholders(nil, domain.WorkflowDefinition{}, node, role, run); !strings.Contains(prompt, "Pipeline not configured") {
+	if prompt = applyPromptPlaceholders(nil, domain.WorkflowDefinition{}, node, role, run); !strings.Contains(prompt, "未配置 Pipeline") {
 		t.Fatalf("pipeline prompt=%q", prompt)
 	}
 	continued := domain.Run{
@@ -568,7 +569,7 @@ func TestPromptObservabilityAlignAndResumeRemainingBranches(t *testing.T) {
 	if (&AlignConflictError{Integrate: "i", Default: "d"}).Error() == "" {
 		t.Fatal("empty conflict error")
 	}
-	if (&AlignConflictError{}).RenderBlocks() != "" {
+	if (&AlignConflictError{}).RenderBlocks(locale.Chinese) != "" {
 		t.Fatal("empty blocks rendered")
 	}
 	if ShouldAlignIntegrate(domain.RepositoryContext{IntegrateBranch: "main", DefaultBranch: "main"}) {

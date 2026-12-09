@@ -82,7 +82,9 @@ func TestI18nCoverage(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "webtest", "node_modules", "jsdom")); err != nil {
 		t.Skip("webtest/node_modules/jsdom missing; run npm install in webtest")
 	}
-	cmd := exec.Command(node, script)
+	// Go strings follow upstream's bilingual lang.Text(zh, en); the server answers
+	// the VI/EN UI in English, so Han literals in internal/** are expected.
+	cmd := exec.Command(node, script, "--skip=go")
 	cmd.Dir = root
 	out, err := cmd.CombinedOutput()
 	if err != nil {

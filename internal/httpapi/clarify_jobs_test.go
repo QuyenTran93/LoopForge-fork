@@ -13,19 +13,20 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"agentflow/internal/tracker"
 )
 
 func TestIssueClarifyContinuesAfterClientDisconnect(t *testing.T) {
-	started := make(chan struct{})
+	started := make(chan locale.Language, 1)
 	release := make(chan struct{})
 	setClarifyExecForTest(func(ctx context.Context, issue domain.Issue, request chatClarifyRequest, emit func(string, any)) (any, string, map[string]any, error) {
 		if emit != nil {
 			emit("thought", map[string]string{"kind": "thinking", "text": "still going"})
 		}
-		close(started)
+		started <- locale.FromContext(ctx)
 		select {
 		case <-release:
 		case <-ctx.Done():
@@ -49,6 +50,7 @@ func TestIssueClarifyContinuesAfterClientDisconnect(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	req := httptest.NewRequest(http.MethodPost, "/api/issues/iss-clarify-bg/chat-clarify", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-LoopForge-Language", "en")
 	req = req.WithContext(ctx)
 	rec := httptest.NewRecorder()
 	done := make(chan struct{})
@@ -57,13 +59,19 @@ func TestIssueClarifyContinuesAfterClientDisconnect(t *testing.T) {
 		close(done)
 	}()
 	select {
-	case <-started:
+	case lang := <-started:
+		if lang != locale.English {
+			t.Errorf("background clarification language = %q", lang)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("clarify job did not start")
 	}
 	startedIssue, ok := s.Issue("iss-clarify-bg")
 	if !ok || startedIssue.Clarification.StartedAt.IsZero() {
 		t.Fatalf("clarification start was not persisted: %+v", startedIssue.Clarification)
+	}
+	if startedIssue.Clarification.Language != string(locale.English) {
+		t.Errorf("persisted clarification language = %q", startedIssue.Clarification.Language)
 	}
 	cancel()
 	select {
@@ -320,7 +328,7 @@ func TestPersistClarifyReadyWaitsForUserConfirm(t *testing.T) {
 	if stored.Clarification.WriteBackStatus != "pending" {
 		t.Fatalf("writeBack=%s want pending", stored.Clarification.WriteBackStatus)
 	}
-	if !strings.Contains(stored.Description, "原 TAPD 描述") || !strings.Contains(stored.Description, "## LoopForge Clarify conclusion") || !strings.Contains(stored.Description, "查不到套餐时应返回空数据") {
+	if !strings.Contains(stored.Description, "原 TAPD 描述") || !strings.Contains(stored.Description, "## LoopForge 澄清结论") || !strings.Contains(stored.Description, "查不到套餐时应返回空数据") {
 		t.Fatalf("platform description missing conclusion: %q", stored.Description)
 	}
 	again, err := h.persistClarifyOutcome("iss-ready-confirm", map[string]any{
@@ -331,7 +339,7 @@ func TestPersistClarifyReadyWaitsForUserConfirm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(again.Description, "## LoopForge Clarify conclusion") != 1 {
+	if strings.Count(again.Description, "## LoopForge 澄清结论") != 1 {
 		t.Fatalf("conclusion block should be replaced, not stacked: %q", again.Description)
 	}
 	if !strings.Contains(again.Description, "第二轮结论：返回空数据并记日志") || strings.Contains(again.Description, "查不到套餐时应返回空数据") {

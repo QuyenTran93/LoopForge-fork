@@ -101,7 +101,7 @@ func TestSteerAfterRunnerShareIsRevoked(t *testing.T) {
 				if rec.Code != 200 {
 					t.Fatalf("owner could not steer a conversation on their machine: %d %s", rec.Code, rec.Body)
 				}
-			} else if rec.Code != 403 || !strings.Contains(rec.Body.String(), "session-bound execution machine") {
+			} else if rec.Code != 403 || !strings.Contains(rec.Body.String(), "会话绑定的执行机器") {
 				t.Fatalf("revoked runner accepted a steer: %d %s", rec.Code, rec.Body)
 			}
 			current, ok := h.repo.PeekAssistantGeneration(tc.actor.ID, sessionID)
@@ -398,7 +398,7 @@ func TestSteerKeepsConversationCLI(t *testing.T) {
 				if current.CancelRequested || current.Steer != nil || current.Status != "running" {
 					t.Fatalf("rejected request interrupted the turn: %+v", current)
 				}
-				if tc.wantStatus == 409 && !strings.Contains(rec.Body.String(), "cannot switch CLI mid-way") {
+				if tc.wantStatus == 409 && !strings.Contains(rec.Body.String(), "不能中途切换 CLI") {
 					t.Fatalf("missing switch refusal: %s", rec.Body)
 				}
 				return

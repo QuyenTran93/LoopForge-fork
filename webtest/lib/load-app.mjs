@@ -197,7 +197,7 @@ class ObserverStub {
   takeRecords() { return []; }
 }
 
-export async function loadApp({ routes = [], hash = '', dispatchReady = true, origin = 'http://127.0.0.1', lang = '' } = {}) {
+export async function loadApp({ routes = [], hash = '', dispatchReady = true, origin = 'http://127.0.0.1', lang = 'zh' } = {}) {
   const html = await readFile(path.join(WEB_ROOT, 'index.html'), 'utf8');
   const dom = new JSDOM(html, {
     runScripts: 'outside-only',
@@ -274,8 +274,21 @@ export async function loadApp({ routes = [], hash = '', dispatchReady = true, or
     const src = new URL(element.getAttribute('src'), window.location.href);
     return path.join(WEB_ROOT, decodeURIComponent(src.pathname).replace(/^\/+/, ''));
   });
+  // The fork has no Chinese display mode (boot.js maps zh to vi). lang 'zh'
+  // means the source copy the app renders before translation: i18n.js is
+  // replaced by the API it exposes (as upstream's i18n.js does in Chinese mode)
+  // and lfT answers with the Chinese source. Otherwise boot.js document.writes
+  // /i18n-<lang>.js before i18n.js; scripts here run outside the parser, so the
+  // loader adds that dictionary the same way.
+  const sourceOnly = lang === 'zh';
+  const runtime = files.indexOf(path.join(WEB_ROOT, 'i18n.js'));
+  if (runtime >= 0 && !sourceOnly) files.splice(runtime, 0, path.join(WEB_ROOT, `i18n-${lang === 'en' ? 'en' : 'vi'}.js`));
+  const SOURCE_I18N = `window.lfLang = () => document.documentElement.dataset.lang === 'en' ? 'en' : 'vi';
+    window.lfSetLang = () => {};
+    window.lfT = (zh) => zh;`;
   const context = dom.getInternalVMContext();
-  const sources = await Promise.all(files.map((filename) => readFile(filename, 'utf8')));
+  const sources = await Promise.all(files.map((filename) => (sourceOnly && filename === path.join(WEB_ROOT, 'i18n.js')
+    ? SOURCE_I18N : readFile(filename, 'utf8'))));
   for (let index = 0; index < files.length; index += 1) {
     new vm.Script(sources[index], { filename: files[index] }).runInContext(context);
   }

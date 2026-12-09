@@ -231,14 +231,14 @@ func TestFeishuCardClickApprovesWaitingNode(t *testing.T) {
 	item := domain.BotInteraction{DeliveryID: delivery.ID, Action: "approve", SenderID: "ou-member"}
 	conv := domain.BotConversation{ChatID: "ou-member", ChatType: "single"}
 	reply, err := h.handleBotCardAction(context.Background(), bot, item, conv)
-	if err != nil || !strings.Contains(reply, "action completed") {
+	if err != nil || !strings.Contains(reply, "操作已完成") {
 		t.Fatal(reply, err)
 	}
 	updated, _ := s.RunState(run.ID)
 	if updated.Nodes["gate"].Status != "succeeded" {
 		t.Fatalf("node = %s", updated.Nodes["gate"].Status)
 	}
-	if reply, _ := h.handleBotCardAction(context.Background(), bot, item, conv); !strings.Contains(reply, "expired") {
+	if reply, _ := h.handleBotCardAction(context.Background(), bot, item, conv); !strings.Contains(reply, "过期") {
 		t.Fatalf("second click = %q", reply)
 	}
 	if h.notifications.service.Interactions.PushCardFor(delivery, "", "") != nil {

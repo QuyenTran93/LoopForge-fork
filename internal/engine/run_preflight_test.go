@@ -36,8 +36,8 @@ func TestSOPPreflightChecksSelectedRunnerBeforeStarting(t *testing.T) {
 		supportsNative bool
 		blocker        string
 	}{
-		{domain.RunnerStatusOffline, false, "is offline"},
-		{domain.RunnerStatusOnline, false, "does not support sandbox"},
+		{domain.RunnerStatusOffline, false, "当前离线"},
+		{domain.RunnerStatusOnline, false, "不支持沙箱"},
 		{domain.RunnerStatusOnline, true, ""},
 	} {
 		runner.Status, runner.NativeSandboxAvailable = tc.status, tc.supportsNative
@@ -54,7 +54,7 @@ func TestSOPPreflightChecksSelectedRunnerBeforeStarting(t *testing.T) {
 		if err != nil || check.Target != "runner" || check.Machine != runner.Name {
 			t.Fatalf("ready runner check = %+v, err=%v", check, err)
 		}
-		if len(check.Warnings) != 1 || !strings.Contains(check.Warnings[0], "personal SSH key") {
+		if len(check.Warnings) != 1 || !strings.Contains(check.Warnings[0], "SSH 密钥") {
 			t.Fatalf("expected an SSH credential warning, got %v", check.Warnings)
 		}
 	}

@@ -13,6 +13,7 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 )
@@ -323,6 +324,7 @@ func parseWorkspaceOpenChoice(args map[string]any) (workspaceOpenChoice, error) 
 // and hands the CLI over to it. A task conversation enters its task's
 // workspace once the LOOP has stopped.
 func (h *agentToolGateway) openConversationWorkspace(ctx context.Context, s *AgentToolSession, args map[string]any) (string, error) {
+	lang := locale.FromContext(ctx)
 	if s.workspaceStartFailed.Load() {
 		return "", errors.New(assistantWorkspaceFallbackPrompt)
 	}
@@ -350,20 +352,20 @@ func (h *agentToolGateway) openConversationWorkspace(ctx context.Context, s *Age
 	case !run.IsWorkspace():
 		out["sopRunId"], out["sopStatus"], out["issueId"] = run.ID, run.Status, run.ExecutionContext.IssueID
 		if bound.Reused {
-			fmt.Fprintf(&notice, "Keep using the workspace of LOOP run %s for issue %s currently bound to this conversation.", run.ExecutionContext.IssueID, run.ID)
+			fmt.Fprintf(&notice, lang.Text("继续使用本对话当前绑定的需求 %s 的 LOOP 运行 %s 的工作区。", "Continuing in the workspace for requirement %s, LOOP run %s. "), run.ExecutionContext.IssueID, run.ID)
 		} else {
-			fmt.Fprintf(&notice, "Bound this conversation to the workspace of LOOP run %s for issue %s.", run.ExecutionContext.IssueID, run.ID)
+			fmt.Fprintf(&notice, lang.Text("已将本对话绑定到需求 %s 的 LOOP 运行 %s 的工作区。", "This conversation is now bound to the workspace for requirement %s, LOOP run %s. "), run.ExecutionContext.IssueID, run.ID)
 		}
-		notice.WriteString(borrowedSOPNotice(run))
+		notice.WriteString(borrowedSOPNotice(run, lang))
 	case bound.Created:
-		fmt.Fprintf(&notice, "Opened a new workspace for this conversation in runtime environment %s.", run.WorkflowSnapshot.SandboxProfileID)
+		fmt.Fprintf(&notice, lang.Text("已在运行环境 %s 中为本对话新开工作区。", "A new workspace for this conversation is ready in environment %s. "), run.WorkflowSnapshot.SandboxProfileID)
 	case bound.Reused:
-		notice.WriteString("Continue with this conversation's current workspace.")
+		notice.WriteString(lang.Text("继续使用本对话当前的工作区。", "Continuing in the workspace already bound to this conversation. "))
 		if choice.SandboxID != "" && !h.workspaceSandboxIDsMatch(choice.SandboxID, run.WorkflowSnapshot.SandboxProfileID) {
-			notice.WriteString("The selected environment did not take effect.")
+			notice.WriteString(lang.Text("本次选择的环境没有生效。", "The selected environment did not take effect. "))
 		}
 	default:
-		fmt.Fprintf(&notice, "Switched back to this conversation's earlier workspace %s in runtime environment %s.", run.WorkflowSnapshot.SandboxProfileID, run.ID)
+		fmt.Fprintf(&notice, lang.Text("已切回运行环境 %s 中本对话之前开过的工作区 %s。", "Resumed the previous workspace in environment %s, workspace %s. "), run.WorkflowSnapshot.SandboxProfileID, run.ID)
 	}
 	if run.IsWorkspace() && bound.Created {
 		if repos := run.RepositoryContexts(); len(repos) == 1 {
@@ -372,28 +374,28 @@ func (h *agentToolGateway) openConversationWorkspace(ctx context.Context, s *Age
 			if dir == "" {
 				dir = "."
 			}
-			fmt.Fprintf(&notice, " Workspace is scoped to repository %s (id %s) checked out at %s on branch %s.",
+			fmt.Fprintf(&notice, lang.Text("工作区限定在仓库 %s（id %s），检出于 %s，分支 %s。", "Workspace is scoped to repository %s (id %s) checked out at %s on branch %s. "),
 				rc.Name, rc.RepositoryID, dir, repositoryBaseBranchLabel(rc))
 			if sub := strings.TrimSpace(s.RepositoryPath); sub != "" {
-				fmt.Fprintf(&notice, " Working directory is %s/%s.", dir, sub)
+				fmt.Fprintf(&notice, lang.Text("工作目录为 %s/%s。", "Working directory is %s/%s. "), dir, sub)
 			} else {
-				fmt.Fprintf(&notice, " Working directory is %s.", dir)
+				fmt.Fprintf(&notice, lang.Text("工作目录为 %s。", "Working directory is %s. "), dir)
 			}
-			notice.WriteString(" Work only inside this checkout; do not clone or touch other repositories.")
+			notice.WriteString(lang.Text("只在该检出目录内工作，不要克隆或改动其他仓库。", "Work only inside this checkout; do not clone or touch other repositories. "))
 		} else if len(repos) == 0 {
-			notice.WriteString("The workspace provides a blank writable directory for creating files, running commands, and preview. For repository tasks, git clone what you need.")
+			notice.WriteString(lang.Text("工作区已提供空白可写目录，可创建文件、运行命令和预览。有仓库相关任务时，用 git clone 拉取所需仓库。", "The workspace is writable. Create files, run commands, or start a preview here. Use git clone when the task needs an existing repository. "))
 		}
 	}
 	if previous, ok := h.repo.RunState(bound.Previous); ok {
 		out["previousRunId"] = previous.ID
 		if previous.IsWorkspace() {
-			fmt.Fprintf(&notice, "Previous workspace %s was unbound; it will snapshot and reclaim when idle.", previous.ID)
+			fmt.Fprintf(&notice, lang.Text("之前的工作区 %s 已解绑，空闲时保存快照并回收。", "The previous workspace %s is unbound and can be snapshotted when idle. "), previous.ID)
 		} else {
-			fmt.Fprintf(&notice, "Previously attached LOOP workspace %s was unbound; this conversation's edits remain in the original workspace.", previous.ID)
+			fmt.Fprintf(&notice, lang.Text("之前接入的 LOOP 工作区 %s 已解绑，本对话修改保留在原工作区中。", "The previous LOOP workspace %s is unbound. It still has this conversation’s edits. "), previous.ID)
 		}
 		if bound.CheckpointError != "" {
 			out["previousCheckpointError"] = bound.CheckpointError
-			notice.WriteString("Saving its snapshot before the switch failed; its files are still intact. Another save runs before reclaim, and reclaim waits until save succeeds.")
+			notice.WriteString(lang.Text("切换前保存它的快照没有成功，它的文件仍原样保留，回收前会再次保存，保存成功之前不会回收。", "The previous workspace snapshot failed. Its files are still present, and the platform will save them before reclaiming it. "))
 		}
 	}
 	// Preparing the workspace restores a reclaimed snapshot and starts the
@@ -422,7 +424,7 @@ func (h *agentToolGateway) openConversationWorkspace(ctx context.Context, s *Age
 	if run.IsWorkspace() || sopStopped(run) {
 		s.requestMode(domain.AssistantModeWorkspace)
 		out["handoff"] = true
-		notice.WriteString("Workspace is ready." + assistantHandoffNotice)
+		notice.WriteString(lang.Text("工作区已准备。", "The workspace is ready. ") + handoffNotice(lang))
 	} else {
 		out["handoff"] = false
 		if s.RuntimeMode == domain.AssistantModeWorkspace {

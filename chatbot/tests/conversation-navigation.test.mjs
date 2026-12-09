@@ -162,7 +162,7 @@ test("internal resume prompts render as acknowledgements only with a matching sa
   };
   assert.equal(
     confirmationCaption(message, previous),
-    "Confirmed 保存角色, continuing",
+    "已确认保存角色，继续处理",
   );
   assert.equal(
     confirmationCaption(message, {
@@ -190,7 +190,7 @@ test("internal resume prompts render as acknowledgements only with a matching sa
   };
   assert.equal(
     confirmationCaption(legacy, previous),
-    "Confirmed 保存角色, continuing",
+    "已确认保存角色，继续处理",
   );
 });
 test("answered LOOP proposals render as short acknowledgements", async () => {
@@ -207,7 +207,7 @@ test("answered LOOP proposals render as short acknowledgements", async () => {
   const declined = { role: "user", content: "No LOOP; finish this yourself." };
   assert.equal(
     confirmationCaption(declined, reply({ ...dispatch, decision: "declined" })),
-    "No LOOP; let the AI assistant handle it",
+    "不走 LOOP，让 AI 助手自己做",
   );
   assert.equal(confirmationCaption(declined, reply(dispatch)), "");
   const expired = {
@@ -235,7 +235,7 @@ test("proposal receipts saved before the LOOP rename keep their short form", asy
   const declined = { role: "user", content: "不走 SOP，这件事由你直接完成。" };
   assert.equal(
     confirmationCaption(declined, reply({ ...dispatch, decision: "declined" })),
-    "No LOOP; let the AI assistant handle it",
+    "不走 LOOP，让 AI 助手自己做",
   );
   assert.equal(confirmationCaption(declined, reply(dispatch)), "");
   const expired = {

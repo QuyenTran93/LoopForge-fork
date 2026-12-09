@@ -35,7 +35,7 @@ func TestScheduleJobCRUD(t *testing.T) {
 		"projectId": "platform", "workflowId": "scheduled-wf",
 		"useIssueWorkflow": true, "intervalSec": 3600, "enabled": true,
 	}, http.StatusOK)
-	if created.ID == "" || created.Name != "Trigger config" || created.IntervalSec != 3600 || created.Cron != "" || !created.Enabled || created.SkipDispatch || !created.UseIssueWorkflow || created.AssistantPrompt != "" {
+	if created.ID == "" || created.Name != "触发配置" || created.IntervalSec != 3600 || created.Cron != "" || !created.Enabled || created.SkipDispatch || !created.UseIssueWorkflow || created.AssistantPrompt != "" {
 		t.Fatalf("unexpected dispatch job: %+v", created)
 	}
 	if got := strings.Join(created.IssueStatuses, ","); got != "backlog,todo" {
@@ -188,7 +188,7 @@ func TestAIScheduleReferencesPersistIdentityAndRefreshDisplayData(t *testing.T) 
 			"intervalSec": 3600, "assistantPrompt": "读取资产",
 			"references": []map[string]any{{"type": typ, "id": "legacy-reference"}},
 		}, http.StatusBadRequest)
-		if !strings.Contains(response["error"], "Invalid") {
+		if !strings.Contains(response["error"], "无效") {
 			t.Fatalf("unsupported type %s: %+v", typ, response)
 		}
 	}

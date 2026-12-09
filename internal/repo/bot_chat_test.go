@@ -82,7 +82,7 @@ func testRunOrigins(t *testing.T, s *Store) {
 	if got.Origin != domain.NotificationOriginChat || got.TargetType != "group" || got.TargetID != "oc_group" || got.EventType != "failed" || got.NodeID != "define" || got.Attempt != 1 {
 		t.Fatalf("delivery = %+v", got)
 	}
-	if !strings.Contains(got.Content, "Node failed") || !strings.Contains(got.Content, "Requirement: 登录优化") || !strings.Contains(got.Content, "Reason: 模型调用失败") {
+	if !strings.Contains(got.Content, "节点失败") || !strings.Contains(got.Content, "需求：登录优化") || !strings.Contains(got.Content, "原因：模型调用失败") {
 		t.Fatalf("content = %q", got.Content)
 	}
 
@@ -105,7 +105,7 @@ func testRunOrigins(t *testing.T, s *Store) {
 			done = &items[i]
 		}
 	}
-	if done == nil || done.TargetType != "single" || done.TargetID != "ou_starter" || done.EventType != "succeeded" || !strings.Contains(done.Content, "LOOP completed") {
+	if done == nil || done.TargetType != "single" || done.TargetID != "ou_starter" || done.EventType != "succeeded" || !strings.Contains(done.Content, "LOOP 已完成") {
 		t.Fatalf("finished run = %+v", done)
 	}
 
@@ -139,7 +139,7 @@ func testRunOrigins(t *testing.T, s *Store) {
 	items, _ = s.NotificationDeliveries("p-origin")
 	reported := map[string]int{}
 	for _, item := range items {
-		if item.EventType == "waiting" && item.TargetID == "oc_group" && strings.Contains(item.Content, "Needs human action") {
+		if item.EventType == "waiting" && item.TargetID == "oc_group" && strings.Contains(item.Content, "需要人工处理") {
 			reported[item.RunID]++
 		}
 	}

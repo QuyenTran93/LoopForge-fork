@@ -1,13 +1,106 @@
 package domain
 
 import (
-	"encoding/json"
-	"errors"
-	"reflect"
-	"strconv"
 	"strings"
 	"testing"
+
+	"agentflow/internal/locale"
 )
+
+func dependencyFixture() []Issue {
+	return []Issue{
+		{ID: "sys", ProjectID: "p", Number: 1, Title: "订单系统", Status: "backlog"},
+		{ID: "login", ProjectID: "p", Number: 2, Title: "登录", Status: "in_progress", ParentID: "sys"},
+		{ID: "menu", ProjectID: "p", Number: 3, Title: "菜单权限", Status: "done", ParentID: "sys"},
+		{ID: "orders", ProjectID: "p", Number: 4, Title: "订单模块", Status: "todo", ParentID: "sys", DependsOn: []string{"login", "menu", "deleted"}},
+		{ID: "dropped", ProjectID: "p", Number: 5, Title: "报表", Status: "cancelled", ParentID: "sys"},
+		{ID: "other", ProjectID: "q", Number: 1, Title: "别的项目", Status: "todo"},
+	}
+}
+
+func TestUnmetIssuePrerequisitesListsUnfinishedDependenciesThenChildren(t *testing.T) {
+	all := dependencyFixture()
+	orders := all[3]
+	unmet := UnmetIssuePrerequisites(orders, all)
+	if len(unmet) != 1 || unmet[0].ID != "login" || unmet[0].Relation != IssuePrerequisiteDependency {
+		t.Fatalf("orders unmet = %+v, want only the unfinished login dependency", unmet)
+	}
+	reason := IssuePrerequisitesBlockedReason(unmet, locale.Chinese)
+	if reason != "前置需求未完成：#2 登录（进行中）" {
+		t.Fatalf("reason = %q", reason)
+	}
+
+	parent := UnmetIssuePrerequisites(all[0], all)
+	if len(parent) != 2 || parent[0].ID != "login" || parent[1].ID != "orders" || parent[0].Relation != IssuePrerequisiteChild {
+		t.Fatalf("parent unmet = %+v, want the unfinished children by number without the cancelled one", parent)
+	}
+	if got := IssuePrerequisitesBlockedReason(parent, locale.English); !strings.HasPrefix(got, "Child requirements not completed: #2 登录 (In progress), #4") {
+		t.Fatalf("english reason = %q", got)
+	}
+
+	all[1].Status = "done"
+	if unmet := UnmetIssuePrerequisites(orders, all); len(unmet) != 0 {
+		t.Fatalf("orders still waits for %+v after login finished", unmet)
+	}
+}
+
+func TestCancelledDependencyStillBlocks(t *testing.T) {
+	all := dependencyFixture()
+	next := Issue{ID: "next", ProjectID: "p", Number: 6, DependsOn: []string{"dropped"}}
+	if unmet := UnmetIssuePrerequisites(next, all); len(unmet) != 1 || unmet[0].ID != "dropped" {
+		t.Fatalf("unmet = %+v, want the cancelled dependency", unmet)
+	}
+}
+
+func TestValidateIssueRelations(t *testing.T) {
+	all := dependencyFixture()
+	cases := []struct {
+		name  string
+		issue Issue
+		want  string
+	}{
+		{"standalone", Issue{ID: "new", ProjectID: "p"}, ""},
+		{"valid child with dependency", Issue{ID: "new", ProjectID: "p", ParentID: "sys", DependsOn: []string{"orders"}}, ""},
+		{"self parent", Issue{ID: "sys", ProjectID: "p", ParentID: "sys"}, "父需求不能是它自己"},
+		{"missing parent", Issue{ID: "new", ProjectID: "p", ParentID: "nope"}, "父需求不存在"},
+		{"parent in another project", Issue{ID: "new", ProjectID: "p", ParentID: "other"}, "父需求不存在"},
+		{"under own child", Issue{ID: "sys", ProjectID: "p", ParentID: "login"}, "不能把需求挂到它自己的子需求下面"},
+		{"self dependency", Issue{ID: "login", ProjectID: "p", ParentID: "sys", DependsOn: []string{"login"}}, "需求不能依赖它自己"},
+		{"dependency in another project", Issue{ID: "new", ProjectID: "p", DependsOn: []string{"other"}}, "前置需求不存在"},
+		{"dependency cycle", Issue{ID: "login", ProjectID: "p", ParentID: "sys", DependsOn: []string{"orders"}}, "依赖会形成循环等待：#2 → #4 → #2"},
+		{"child waits for its parent", Issue{ID: "menu", ProjectID: "p", ParentID: "sys", Status: "done", DependsOn: []string{"sys"}}, "依赖会形成循环等待：#3 → #1 → #3"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			NormalizeIssueRelations(&tc.issue)
+			err := ValidateIssueRelations(tc.issue, all, locale.Chinese)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestValidateIssueRelationsBoundsPrerequisites(t *testing.T) {
+	all := []Issue{{ID: "a", ProjectID: "p"}}
+	issue := Issue{ID: "b", ProjectID: "p"}
+	for i := 0; i <= MaxIssueDependencies; i++ {
+		issue.DependsOn = append(issue.DependsOn, "a")
+	}
+	if err := ValidateIssueRelations(issue, all, locale.Chinese); err == nil {
+		t.Fatal("too many prerequisites accepted")
+	}
+	NormalizeIssueRelations(&issue)
+	if len(issue.DependsOn) != 1 {
+		t.Fatalf("normalize kept %v", issue.DependsOn)
+	}
+}
 
 // lookupFrom builds a lookup over a fixed set of issues keyed by ID.
 func lookupFrom(issues ...Issue) func(string) (Issue, bool) {
@@ -19,149 +112,6 @@ func lookupFrom(issues ...Issue) func(string) (Issue, bool) {
 		iss, ok := index[id]
 		return iss, ok
 	}
-}
-
-func TestIssueDependsOnIssueIDsJSON(t *testing.T) {
-	// Older payloads without the field unmarshal to nil.
-	var old Issue
-	if err := json.Unmarshal([]byte(`{"id":"i1","projectId":"p"}`), &old); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if old.DependsOnIssueIDs != nil {
-		t.Fatalf("expected nil deps, got %#v", old.DependsOnIssueIDs)
-	}
-
-	// Empty deps omit the key (omitempty); set deps round-trip.
-	emptyOut, _ := json.Marshal(Issue{ID: "i1"})
-	if got := string(emptyOut); strings.Contains(got, "dependsOnIssueIds") {
-		t.Fatalf("empty deps must omit key: %s", got)
-	}
-	withDeps := Issue{ID: "i1", DependsOnIssueIDs: []string{"a", "b"}}
-	out, _ := json.Marshal(withDeps)
-	var back Issue
-	if err := json.Unmarshal(out, &back); err != nil {
-		t.Fatalf("round-trip: %v", err)
-	}
-	if !reflect.DeepEqual(back.DependsOnIssueIDs, []string{"a", "b"}) {
-		t.Fatalf("round-trip deps = %#v", back.DependsOnIssueIDs)
-	}
-}
-
-func TestNormalizeDependencyIDs(t *testing.T) {
-	cases := []struct {
-		name string
-		in   []string
-		want []string
-	}{
-		{"nil", nil, nil},
-		{"all blank", []string{"", "  ", "\t"}, nil},
-		{"trim", []string{"  a ", "b"}, []string{"a", "b"}},
-		{"dedupe keeps first order", []string{"b", "a", "b", "a"}, []string{"b", "a"}},
-		{"mix", []string{" a", "", "a", "c ", "c"}, []string{"a", "c"}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := NormalizeDependencyIDs(tc.in); !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("NormalizeDependencyIDs(%#v) = %#v, want %#v", tc.in, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestValidateIssueDependencies(t *testing.T) {
-	a := Issue{ID: "a", ProjectID: "p"}
-	b := Issue{ID: "b", ProjectID: "p"}
-	c := Issue{ID: "c", ProjectID: "p"}
-	other := Issue{ID: "x", ProjectID: "q"}
-
-	t.Run("empty is valid", func(t *testing.T) {
-		if err := ValidateIssueDependencies(Issue{ID: "a", ProjectID: "p"}, lookupFrom(a, b), nil); err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-	})
-
-	t.Run("valid set", func(t *testing.T) {
-		issue := Issue{ID: "a", ProjectID: "p", DependsOnIssueIDs: []string{"b", "c"}}
-		if err := ValidateIssueDependencies(issue, lookupFrom(a, b, c), []Issue{a, b, c}); err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-	})
-
-	t.Run("self reference", func(t *testing.T) {
-		issue := Issue{ID: "a", ProjectID: "p", DependsOnIssueIDs: []string{"a"}}
-		err := ValidateIssueDependencies(issue, lookupFrom(a), []Issue{a})
-		if !errors.Is(err, ErrDependencySelf) {
-			t.Fatalf("want ErrDependencySelf, got %v", err)
-		}
-	})
-
-	t.Run("not found", func(t *testing.T) {
-		issue := Issue{ID: "a", ProjectID: "p", DependsOnIssueIDs: []string{"ghost"}}
-		err := ValidateIssueDependencies(issue, lookupFrom(a, b), []Issue{a, b})
-		if !errors.Is(err, ErrDependencyNotFound) {
-			t.Fatalf("want ErrDependencyNotFound, got %v", err)
-		}
-		var de *DependencyError
-		if !errors.As(err, &de) || de.IssueID != "ghost" {
-			t.Fatalf("expected offending id ghost, got %+v", de)
-		}
-	})
-
-	t.Run("cross project", func(t *testing.T) {
-		issue := Issue{ID: "a", ProjectID: "p", DependsOnIssueIDs: []string{"x"}}
-		err := ValidateIssueDependencies(issue, lookupFrom(a, other), []Issue{a})
-		if !errors.Is(err, ErrDependencyCrossProject) {
-			t.Fatalf("want ErrDependencyCrossProject, got %v", err)
-		}
-	})
-
-	t.Run("too many", func(t *testing.T) {
-		ids := make([]string, MaxIssueDependencies+1)
-		known := []Issue{}
-		for i := range ids {
-			ids[i] = "d" + strconv.Itoa(i)
-			known = append(known, Issue{ID: ids[i], ProjectID: "p"})
-		}
-		issue := Issue{ID: "a", ProjectID: "p", DependsOnIssueIDs: ids}
-		err := ValidateIssueDependencies(issue, lookupFrom(known...), known)
-		if !errors.Is(err, ErrDependencyTooMany) {
-			t.Fatalf("want ErrDependencyTooMany, got %v", err)
-		}
-	})
-
-	t.Run("cycle two vertices", func(t *testing.T) {
-		// b already depends on a; saving a->b closes a 2-cycle.
-		bDepA := Issue{ID: "b", ProjectID: "p", DependsOnIssueIDs: []string{"a"}}
-		issue := Issue{ID: "a", ProjectID: "p", DependsOnIssueIDs: []string{"b"}}
-		err := ValidateIssueDependencies(issue, lookupFrom(a, bDepA), []Issue{a, bDepA})
-		if !errors.Is(err, ErrDependencyCycle) {
-			t.Fatalf("want ErrDependencyCycle, got %v", err)
-		}
-		var de *DependencyError
-		errors.As(err, &de)
-		if len(de.Path) < 2 || de.Path[0] != de.Path[len(de.Path)-1] {
-			t.Fatalf("cycle path must close on itself: %#v", de.Path)
-		}
-	})
-
-	t.Run("cycle three vertices", func(t *testing.T) {
-		// b->c, c->a already stored; saving a->b closes a 3-cycle.
-		bDepC := Issue{ID: "b", ProjectID: "p", DependsOnIssueIDs: []string{"c"}}
-		cDepA := Issue{ID: "c", ProjectID: "p", DependsOnIssueIDs: []string{"a"}}
-		issue := Issue{ID: "a", ProjectID: "p", DependsOnIssueIDs: []string{"b"}}
-		err := ValidateIssueDependencies(issue, lookupFrom(a, bDepC, cDepA), []Issue{a, bDepC, cDepA})
-		if !errors.Is(err, ErrDependencyCycle) {
-			t.Fatalf("want ErrDependencyCycle, got %v", err)
-		}
-	})
-
-	t.Run("new issue not yet stored", func(t *testing.T) {
-		// Issue "new" is not in lookup/projectIssues yet; depending on stored b is fine.
-		issue := Issue{ID: "new", ProjectID: "p", DependsOnIssueIDs: []string{"b"}}
-		if err := ValidateIssueDependencies(issue, lookupFrom(a, b), []Issue{a, b}); err != nil {
-			t.Fatalf("unexpected error for new issue: %v", err)
-		}
-	})
 }
 
 // mrIssue builds an issue carrying the given delivery MR states.
@@ -268,14 +218,14 @@ func TestEvaluateIssueDependencies(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			issue := Issue{ID: "root", ProjectID: "p", DependsOnIssueIDs: []string{tc.dep.ID}}
+			issue := Issue{ID: "root", ProjectID: "p", DependsOn: []string{tc.dep.ID}}
 			var lookup func(string) (Issue, bool)
 			if tc.expectFound {
 				lookup = lookupFrom(tc.dep)
 			} else {
 				lookup = lookupFrom()
 			}
-			got := EvaluateIssueDependencies(issue, lookup)
+			got := EvaluateIssueDependencies(issue, lookup, locale.English)
 			if len(got) != 1 {
 				t.Fatalf("want 1 status, got %d (%+v)", len(got), got)
 			}
@@ -296,16 +246,16 @@ func TestEvaluateIssueDependencies(t *testing.T) {
 }
 
 func TestEvaluateIssueDependenciesEmpty(t *testing.T) {
-	if got := EvaluateIssueDependencies(Issue{ID: "root"}, lookupFrom()); got != nil {
+	if got := EvaluateIssueDependencies(Issue{ID: "root"}, lookupFrom(), locale.English); got != nil {
 		t.Fatalf("expected nil for no deps, got %#v", got)
 	}
 }
 
 func TestEvaluateIssueDependenciesCycle(t *testing.T) {
 	t.Run("two vertex", func(t *testing.T) {
-		a := Issue{ID: "a", ProjectID: "p", Number: 1, Title: "A", DependsOnIssueIDs: []string{"b"}}
-		b := Issue{ID: "b", ProjectID: "p", Number: 2, Title: "B", DependsOnIssueIDs: []string{"a"}}
-		got := EvaluateIssueDependencies(a, lookupFrom(a, b))
+		a := Issue{ID: "a", ProjectID: "p", Number: 1, Title: "A", DependsOn: []string{"b"}}
+		b := Issue{ID: "b", ProjectID: "p", Number: 2, Title: "B", DependsOn: []string{"a"}}
+		got := EvaluateIssueDependencies(a, lookupFrom(a, b), locale.English)
 		if len(got) != 1 || got[0].State != DependencyStateCycle {
 			t.Fatalf("want cycle, got %+v", got)
 		}
@@ -314,27 +264,27 @@ func TestEvaluateIssueDependenciesCycle(t *testing.T) {
 		}
 	})
 	t.Run("three vertex", func(t *testing.T) {
-		a := Issue{ID: "a", ProjectID: "p", DependsOnIssueIDs: []string{"b"}}
-		b := Issue{ID: "b", ProjectID: "p", DependsOnIssueIDs: []string{"c"}}
-		c := Issue{ID: "c", ProjectID: "p", DependsOnIssueIDs: []string{"a"}}
-		got := EvaluateIssueDependencies(a, lookupFrom(a, b, c))
+		a := Issue{ID: "a", ProjectID: "p", DependsOn: []string{"b"}}
+		b := Issue{ID: "b", ProjectID: "p", DependsOn: []string{"c"}}
+		c := Issue{ID: "c", ProjectID: "p", DependsOn: []string{"a"}}
+		got := EvaluateIssueDependencies(a, lookupFrom(a, b, c), locale.English)
 		if len(got) != 1 || got[0].State != DependencyStateCycle {
 			t.Fatalf("want cycle, got %+v", got)
 		}
 	})
 	t.Run("self loop", func(t *testing.T) {
-		a := Issue{ID: "a", ProjectID: "p", DependsOnIssueIDs: []string{"a"}}
-		got := EvaluateIssueDependencies(a, lookupFrom(a))
+		a := Issue{ID: "a", ProjectID: "p", DependsOn: []string{"a"}}
+		got := EvaluateIssueDependencies(a, lookupFrom(a), locale.English)
 		if len(got) != 1 || got[0].State != DependencyStateCycle {
 			t.Fatalf("want cycle for self loop, got %+v", got)
 		}
 	})
 	t.Run("unrelated cycle does not loop forever", func(t *testing.T) {
 		// root depends on b; b<->c form a cycle not involving root.
-		root := Issue{ID: "root", ProjectID: "p", DependsOnIssueIDs: []string{"b"}}
-		b := Issue{ID: "b", ProjectID: "p", Status: "done", DependsOnIssueIDs: []string{"c"}}
-		c := Issue{ID: "c", ProjectID: "p", DependsOnIssueIDs: []string{"b"}}
-		got := EvaluateIssueDependencies(root, lookupFrom(root, b, c))
+		root := Issue{ID: "root", ProjectID: "p", DependsOn: []string{"b"}}
+		b := Issue{ID: "b", ProjectID: "p", Status: "done", DependsOn: []string{"c"}}
+		c := Issue{ID: "c", ProjectID: "p", DependsOn: []string{"b"}}
+		got := EvaluateIssueDependencies(root, lookupFrom(root, b, c), locale.English)
 		// b is reachable-from-root but does not reach root, so it is not a cycle
 		// with root; it evaluates normally (done => satisfied by status).
 		if len(got) != 1 || got[0].State != DependencyStateSatisfied {
@@ -371,8 +321,8 @@ func TestEvaluateIssueDependenciesMultiple(t *testing.T) {
 	// Order preserved; mixed states; DependenciesSatisfied reflects the blockers.
 	done := Issue{ID: "done", ProjectID: "p", Status: "done"}
 	pending := Issue{ID: "pending", ProjectID: "p", Status: "in_progress"}
-	root := Issue{ID: "root", ProjectID: "p", DependsOnIssueIDs: []string{"done", "pending", "ghost"}}
-	got := EvaluateIssueDependencies(root, lookupFrom(done, pending))
+	root := Issue{ID: "root", ProjectID: "p", DependsOn: []string{"done", "pending", "ghost"}}
+	got := EvaluateIssueDependencies(root, lookupFrom(done, pending), locale.English)
 	if len(got) != 3 {
 		t.Fatalf("want 3 statuses, got %d", len(got))
 	}

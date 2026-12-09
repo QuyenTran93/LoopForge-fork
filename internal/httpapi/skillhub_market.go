@@ -429,6 +429,9 @@ func (h *skillhubHandlers) install(c *gin.Context) {
 		c.JSON(http.StatusNotFound, map[string]string{"error": "Project does not exist"})
 		return
 	}
+	if !h.requireProjectWriter(c, projectID) {
+		return
+	}
 	id := strings.TrimSpace(firstNonEmpty(input.ID, slug))
 	if !skillhubSkillIDPattern.MatchString(id) {
 		c.JSON(http.StatusBadRequest, map[string]string{"error": "Skill IDs can only contain letters, numbers, dots, underscores, and hyphens, and start with a letter or number (maximum 64 characters)"})
@@ -477,6 +480,9 @@ func (h *skillhubHandlers) install(c *gin.Context) {
 
 	h.writeMu.Lock()
 	defer h.writeMu.Unlock()
+	if !h.requireProjectWriter(c, projectID) {
+		return
+	}
 	if err := h.installConflict(projectID, namespace, slug, id); err != nil {
 		respond(c, err)
 		return
@@ -527,6 +533,9 @@ func (h *skillhubHandlers) update(c *gin.Context) {
 		c.JSON(http.StatusNotFound, map[string]string{"error": "skill not found"})
 		return
 	}
+	if projectID := strings.TrimSpace(skill.ProjectID); !h.requireAssetWriter(c, projectID, projectID == "") {
+		return
+	}
 	if skill.Source == nil || skill.Source.Provider != domain.SkillSourceSkillHub {
 		c.JSON(http.StatusBadRequest, map[string]string{"error": "This skill was not installed from SkillHub and cannot be updated"})
 		return
@@ -556,8 +565,11 @@ func (h *skillhubHandlers) update(c *gin.Context) {
 	defer h.writeMu.Unlock()
 	// Re-read so concurrent metadata edits (name, sharing) are kept.
 	current, found := h.repo.Skill(skillID)
-	if !found || current.Source == nil {
-		c.JSON(http.StatusConflict, map[string]string{"error": "The skill has been deleted or modified, please refresh and try again"})
+	if !found || current.Source == nil || *current.Source != src {
+		c.JSON(http.StatusConflict, map[string]string{"error": "技能已被删除或修改，请刷新后重试"})
+		return
+	}
+	if projectID := strings.TrimSpace(current.ProjectID); !h.requireAssetWriter(c, projectID, projectID == "") {
 		return
 	}
 	next := *current.Source
@@ -568,6 +580,10 @@ func (h *skillhubHandlers) update(c *gin.Context) {
 	}
 	current.Source = &next
 	if err := h.repo.PutSkillSnapshot(current, files, false); err != nil {
+		if errors.Is(err, repo.ErrSkillChanged) {
+			c.JSON(http.StatusConflict, map[string]string{"error": "技能已被删除或修改，请刷新后重试"})
+			return
+		}
 		respond(c, err)
 		return
 	}

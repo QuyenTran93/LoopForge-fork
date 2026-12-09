@@ -4,6 +4,7 @@ import (
 	"agentflow/internal/auth"
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
+	"agentflow/internal/locale"
 	"agentflow/internal/runtime"
 
 	"bytes"
@@ -18,17 +19,18 @@ import (
 )
 
 type assistantGenerationSinkKey struct{}
+type assistantCompleteActivityKey struct{}
 type assistantFreshCLIKey struct{}
 
 func (h *assistantHandlers) startGeneration(c *gin.Context) {
 	current, ok := h.requestUser(c.Request, true)
 	if !ok {
-		c.JSON(401, gin.H{"error": "Please sign in first"})
+		c.JSON(401, gin.H{"error": "请先登录"})
 		return
 	}
 	stored, ok := h.repo.User(current.ID)
 	if !ok {
-		c.JSON(400, gin.H{"error": "Current user unavailable"})
+		c.JSON(400, gin.H{"error": "当前用户不可用"})
 		return
 	}
 	var body struct {
@@ -40,7 +42,7 @@ func (h *assistantHandlers) startGeneration(c *gin.Context) {
 	}
 	req := body.assistantRequest
 	if id := body.ClientRequestID; id != "" && (len(id) > 64 || assistantRecordID(id) != id) {
-		c.JSON(400, gin.H{"error": "Invalid send request ID"})
+		c.JSON(400, gin.H{"error": "发送请求 ID 无效"})
 		return
 	}
 	if !requireAssistantApprovalUser(c, current.ID, req.ApprovalUserID) {
@@ -51,12 +53,12 @@ func (h *assistantHandlers) startGeneration(c *gin.Context) {
 		return
 	}
 	if len(req.Messages) == 0 || req.Messages[len(req.Messages)-1].Role != "user" {
-		c.JSON(400, gin.H{"error": "Please provide a user message"})
+		c.JSON(400, gin.H{"error": "请提供用户消息"})
 		return
 	}
 	for _, m := range req.Messages {
 		if (m.Role != "user" && m.Role != "assistant") || strings.TrimSpace(m.Content) == "" {
-			c.JSON(400, gin.H{"error": "invalid message"})
+			c.JSON(400, gin.H{"error": "消息无效"})
 			return
 		}
 	}
@@ -64,7 +66,7 @@ func (h *assistantHandlers) startGeneration(c *gin.Context) {
 		req.SessionID = newAssistantSessionID()
 	}
 	if assistantRecordID(req.SessionID) != req.SessionID || len(req.SessionID) > 64 {
-		c.JSON(400, gin.H{"error": "Invalid session ID"})
+		c.JSON(400, gin.H{"error": "会话 ID 无效"})
 		return
 	}
 	ownerID, shared, err := h.conversationScope(c, req.SessionID, req.RunID, req.ProjectID, stored.ID)
@@ -78,7 +80,7 @@ func (h *assistantHandlers) startGeneration(c *gin.Context) {
 	}
 	old, _ := h.repo.AssistantSession(ownerID, req.SessionID)
 	if !restoreAssistantActivities(req.Messages, old.Messages) {
-		c.JSON(409, gin.H{"error": "The session execution record was updated; reopen it and send again"})
+		c.JSON(409, gin.H{"error": "会话执行记录已更新，请重新打开后发送"})
 		return
 	}
 	if !h.bindTurnExecutionTarget(c, &req, stored.ID, old) {
@@ -101,12 +103,12 @@ func (h *assistantHandlers) startGeneration(c *gin.Context) {
 	if shared {
 		if old.ID != "" {
 			if !sharedTranscriptPrefix(old.Messages, req.Messages) {
-				c.JSON(409, gin.H{"error": "Shared session was updated; reopen it before sending"})
+				c.JSON(409, gin.H{"error": "共享会话已更新，请重新打开后发送"})
 				return
 			}
 			for i := len(old.Messages); i < len(req.Messages); i++ {
 				if req.Messages[i].Role != "user" {
-					c.JSON(400, gin.H{"error": "Cannot forge a shared reply"})
+					c.JSON(400, gin.H{"error": "不能伪造共享回复"})
 					return
 				}
 				req.Messages[i].AuthorID = user.ID
@@ -155,14 +157,14 @@ func (h *assistantHandlers) startGeneration(c *gin.Context) {
 	freshCLI := old.ID != "" && assistantConversationEngine(old.Messages, executor) != cliEngine
 	if old.ID != "" {
 		if len(req.Messages) < len(old.Messages) {
-			c.JSON(409, gin.H{"error": "Session updated; reopen before sending"})
+			c.JSON(409, gin.H{"error": "会话已更新，请重新打开后发送"})
 			return
 		}
 		for i, m := range old.Messages {
 			a, _ := json.Marshal(m)
 			b, _ := json.Marshal(req.Messages[i])
 			if !bytes.Equal(a, b) {
-				c.JSON(409, gin.H{"error": "Session updated; reopen before sending"})
+				c.JSON(409, gin.H{"error": "会话已更新，请重新打开后发送"})
 				return
 			}
 		}
@@ -242,7 +244,7 @@ func (h *assistantHandlers) startGeneration(c *gin.Context) {
 func (h *assistantHandlers) generation(c *gin.Context) {
 	user, ok := h.requestUser(c.Request, true)
 	if !ok {
-		c.JSON(401, gin.H{"error": "Please sign in first"})
+		c.JSON(401, gin.H{"error": "请先登录"})
 		return
 	}
 	var ownerID int64
@@ -269,7 +271,7 @@ func (h *assistantHandlers) generation(c *gin.Context) {
 	}
 	g, ok := h.currentGeneration(ownerID, c.Param("id"))
 	if !ok {
-		c.JSON(404, gin.H{"error": "Generation not found"})
+		c.JSON(404, gin.H{"error": "生成不存在"})
 		return
 	}
 	if c.Request.Method == "POST" {
@@ -303,6 +305,9 @@ func (h *assistantHandlers) generation(c *gin.Context) {
 	}
 	g.Events = events
 	c.Header("Cache-Control", "no-store")
+	if lang := locale.Request(c.Request); lang == locale.English {
+		g = assistantGenerationInEnglish(g)
+	}
 	c.JSON(200, g)
 }
 
@@ -322,6 +327,21 @@ func (w *generationHTTPWriter) Write(p []byte) (int, error) {
 }
 func (w *generationHTTPWriter) Flush() {}
 
+func assistantGenerationInEnglish(g domain.AssistantGeneration) domain.AssistantGeneration {
+	if g.Failure != nil {
+		failure := localizeAssistantFailure(locale.English, *g.Failure)
+		g.Failure = &failure
+		g.Error = failure.Message
+	} else if locale.ContainsHan(g.Error) {
+		if g.Status == "cancelled" {
+			g.Error = "The reply was stopped."
+		} else {
+			g.Error = englishErrorMessage(g.Error, http.StatusBadRequest)
+		}
+	}
+	return g
+}
+
 func (h *assistantHandlers) executeGeneration(parent context.Context, req assistantRequest, g domain.AssistantGeneration, actor *auth.User) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -334,7 +354,14 @@ func (h *assistantHandlers) executeGeneration(parent context.Context, req assist
 			diagUser = u
 		}
 	}
-	sink := rec.sink
+	activity := &assistantActivityLog{complete: true}
+	rec.completeActivity = activity
+	sink := func(kind string, value any) {
+		if event, ok := value.(assistantStreamEvent); kind == "thought" && ok {
+			value = publicAssistantEvent(event, diagUser)
+		}
+		rec.sink(kind, value)
+	}
 	stopped := make(chan struct{})
 	done := make(chan struct{})
 	renewed := make(chan struct{})
@@ -354,7 +381,7 @@ func (h *assistantHandlers) executeGeneration(parent context.Context, req assist
 				return
 			case <-ticker.C:
 				if err := h.engine.RenewConversationWorkspaceUse(req.RunID, req.workspaceToken); err != nil {
-					rec.diagnostics.terminate("WORKSPACE_LEASE_LOST", "Session workspace lease renew failed: "+err.Error(), diagUser)
+					rec.diagnostics.terminate("WORKSPACE_LEASE_LOST", "会话工作区续租失败："+err.Error(), diagUser)
 					cancel()
 					return
 				}
@@ -380,22 +407,22 @@ func (h *assistantHandlers) executeGeneration(parent context.Context, req assist
 					rec.mu.Unlock()
 				}
 				if !ok || old.ID != g.ID {
-					rec.diagnostics.terminate("GENERATION_SUPERSEDED", "Current generation record was replaced or removed", diagUser)
+					rec.diagnostics.terminate("GENERATION_SUPERSEDED", "当前生成记录已被替换或移除", diagUser)
 					rec.live.cancel()
 				} else if old.Status != "running" {
-					rec.diagnostics.terminate("GENERATION_STATUS_CHANGED", "Generation status changed to "+old.Status, diagUser)
+					rec.diagnostics.terminate("GENERATION_STATUS_CHANGED", "生成状态已变更为 "+old.Status, diagUser)
 					rec.live.cancel()
 				} else if old.CancelRequested {
 					if old.Steer != nil {
-						rec.diagnostics.terminate("USER_STEER", "User sent a new instruction mid-generation; steering to the next turn", diagUser)
+						rec.diagnostics.terminate("USER_STEER", "用户在生成途中发送新指令转向下一轮", diagUser)
 					} else {
-						rec.diagnostics.terminate("USER_CANCELLED", "User stopped this turn's generation", diagUser)
+						rec.diagnostics.terminate("USER_CANCELLED", "用户主动停止了本轮生成", diagUser)
 					}
 					rec.live.cancel()
 				}
 				snapshot, version := rec.snapshotWithVersion()
 				if err := h.tickRunningGeneration(snapshot, version, &lastVersion, &lastCheckpoint, rec.diagnostics); err != nil {
-					rec.diagnostics.terminate("CHECKPOINT_FAILED", "Failed to save generation checkpoint: "+err.Error(), diagUser)
+					rec.diagnostics.terminate("CHECKPOINT_FAILED", "保存生成检查点失败："+err.Error(), diagUser)
 					cancel()
 				}
 			}
@@ -405,13 +432,15 @@ func (h *assistantHandlers) executeGeneration(parent context.Context, req assist
 	func() {
 		defer func() {
 			if recover() != nil {
-				rec.diagnostics.terminate("SERVER_PANIC", "Uncaught exception while the server handled generation", diagUser)
-				failure := &domain.AssistantFailure{Code: "INTERNAL_ERROR", Phase: "server", Message: "Generation interrupted; please retry", Suggestion: "Contact an admin with the diagnostics ID to check server logs."}
-				sink("error", gin.H{"error": failure.Message, "failure": failure})
+				rec.diagnostics.terminate("SERVER_PANIC", "服务端处理生成时发生未捕获异常", diagUser)
+				failure := &domain.AssistantFailure{Code: "INTERNAL_ERROR", Phase: "server", Message: "生成异常中断，请重试", Suggestion: "请携带诊断编号联系管理员排查服务端日志。"}
+				localized := localizeAssistantFailure(locale.FromContext(ctx), *failure)
+				sink("error", gin.H{"error": localized.Message, "failure": &localized})
 			}
 		}()
 		body, _ := json.Marshal(req)
 		chatCtx := context.WithValue(ctx, assistantGenerationSinkKey{}, sink)
+		chatCtx = context.WithValue(chatCtx, assistantCompleteActivityKey{}, activity)
 		chatCtx = context.WithValue(chatCtx, assistantControlScopeKey{}, assistantControlScope{RunID: req.RunID, SessionID: g.SessionID, GenerationID: g.ID, MessageIndex: len(req.Messages) - 1})
 		chatCtx = engine.WithConversationWorkspaceToken(chatCtx, req.workspaceToken, req.RunID)
 		if actor != nil {
@@ -431,7 +460,7 @@ func (h *assistantHandlers) executeGeneration(parent context.Context, req assist
 	workspaceWarning := ""
 	if req.workspaceToken != "" {
 		if result, err := h.engine.EndConversationWorkspaceUseAsync(ctx, req.RunID, req.workspaceToken); err != nil {
-			workspaceWarning = "Workspace save unfinished; deferring reclaim: " + err.Error()
+			workspaceWarning = locale.FromContext(ctx).Text("工作区保存未完成，暂缓回收：", "Workspace snapshot pending; reclamation is deferred: ") + err.Error()
 		} else {
 			trackAssistantWorkspaceSave(req.RunID, result)
 		}
@@ -454,27 +483,30 @@ func (h *assistantHandlers) executeGeneration(parent context.Context, req assist
 	} else {
 		g.Status = "failed"
 		if g.Error == "" {
-			g.Error = "Generation incomplete; please retry"
+			g.Error = "生成未完成，请重试"
 		}
 		if ctx.Err() != nil {
 			if term := rec.diagnostics.termination(); term != nil && term.Code == "WORKSPACE_LEASE_LOST" {
 				g.Status = "failed"
-				g.Error = "Session workspace lease renew failed; generation interrupted"
-				g.Failure = &domain.AssistantFailure{Code: "WORKSPACE_LEASE_LOST", Phase: "server", Message: g.Error, Suggestion: "Check executed operations and workspace state before retrying; download diagnostics to investigate."}
+				g.Error = "会话工作区续租失败，生成已中断"
+				g.Failure = &domain.AssistantFailure{Code: "WORKSPACE_LEASE_LOST", Phase: "server", Message: g.Error, Suggestion: "检查已执行操作及工作区状态后再重试；可下载诊断信息排查。"}
 			} else if ctx.Err() == context.DeadlineExceeded {
 				failure := classifyAssistantFailure(ctx, ctx.Err())
-				failure.Message = "generation timed out"
+				failure.Message = "生成超时"
 				g.Error, g.Failure = failure.Message, &failure
 				rec.diagnostics.terminate(failure.Code, failure.Message, diagUser)
 			} else {
 				g.Status = "cancelled"
-				g.Error = "Generation stopped"
+				g.Error = "生成已停止"
 				g.Failure = nil
 			}
 		}
 	}
 	if g.Status == "failed" && g.Failure == nil {
 		g.Failure = rec.diagnostics.failureForMessage(g.Error)
+	}
+	if locale.FromContext(ctx) == locale.English {
+		g = assistantGenerationInEnglish(g)
 	}
 	steer, finishErr := h.repo.CloseAssistantGenerationSteering(g.UserID, g.SessionID, g.ID)
 	if finishErr != nil {
@@ -485,7 +517,15 @@ func (h *assistantHandlers) executeGeneration(parent context.Context, req assist
 		// A stop or a mid-turn redirect keeps the paragraphs and tool rows
 		// written so far. The completed path already stored its own reply.
 		if g.Status != "completed" || steer != nil {
-			if err := h.commitTurnTranscript(g, steer, g.Status != "completed" && steer == nil); err != nil {
+			transcript := g
+			if g.Stream != nil && g.Status != "completed" {
+				if events := activity.snapshot(); len(events) > 0 {
+					stream := *g.Stream
+					stream.Activity = events
+					transcript.Stream = &stream
+				}
+			}
+			if err := h.commitTurnTranscript(transcript, steer, g.Status != "completed" && steer == nil); err != nil {
 				fmt.Printf("assistant transcript keep failed: %T\n", err)
 				steer = nil
 			}
@@ -512,7 +552,7 @@ func (h *assistantHandlers) executeGeneration(parent context.Context, req assist
 func (h *assistantHandlers) steerGeneration(c *gin.Context) {
 	current, ok := h.requestUser(c.Request, true)
 	if !ok {
-		c.JSON(401, gin.H{"error": "Please sign in first"})
+		c.JSON(401, gin.H{"error": "请先登录"})
 		return
 	}
 	var body struct {
@@ -524,7 +564,7 @@ func (h *assistantHandlers) steerGeneration(c *gin.Context) {
 	}
 	stored, ok := h.repo.User(current.ID)
 	if !ok {
-		c.JSON(400, gin.H{"error": "Current user unavailable"})
+		c.JSON(400, gin.H{"error": "当前用户不可用"})
 		return
 	}
 	ownerID, _, err := h.conversationScope(c, c.Param("id"), "", "", stored.ID)
@@ -534,24 +574,24 @@ func (h *assistantHandlers) steerGeneration(c *gin.Context) {
 	}
 	content := strings.TrimSpace(body.Content)
 	if content == "" && len(body.Attachments) == 0 {
-		c.JSON(400, gin.H{"error": "Please provide a user message"})
+		c.JSON(400, gin.H{"error": "请提供用户消息"})
 		return
 	}
 	if content == "" {
-		content = "Please read this turn's attachments and answer."
+		content = "请阅读本轮附件并回答。"
 	}
 	g, ok := h.readGeneration(ownerID, c.Param("id"))
 	if !ok || g.Status != "running" {
-		c.JSON(409, gin.H{"error": "No reply in progress"})
+		c.JSON(409, gin.H{"error": "当前没有进行中的回复"})
 		return
 	}
 	if id := strings.TrimSpace(c.Query("generationId")); id != "" && id != g.ID {
-		c.JSON(409, gin.H{"error": "This turn already ended; please send again"})
+		c.JSON(409, gin.H{"error": "这一轮已经结束，请重新发送"})
 		return
 	}
 	session, ok := h.repo.AssistantSession(ownerID, g.SessionID)
 	if !ok {
-		c.JSON(404, gin.H{"error": "Session not found"})
+		c.JSON(404, gin.H{"error": "会话不存在"})
 		return
 	}
 	target := session.Execution()
@@ -588,7 +628,7 @@ func (h *assistantHandlers) steerGeneration(c *gin.Context) {
 		return
 	}
 	if engine, id := assistantModelEngine(model); engine != assistantEngineCodeBuddy && !assistantValidEngineModel(id) {
-		c.JSON(400, gin.H{"error": "Invalid model ID"})
+		c.JSON(400, gin.H{"error": "模型 ID 无效"})
 		return
 	}
 	// A CodeBuddy model this instance has not listed yet refreshes the list
@@ -642,7 +682,7 @@ func (h *assistantHandlers) steerGeneration(c *gin.Context) {
 func (h *assistantHandlers) commitTurnTranscript(g domain.AssistantGeneration, steer *domain.AssistantSteer, stopped bool) error {
 	session, ok := h.repo.AssistantSession(g.UserID, g.SessionID)
 	if !ok {
-		return fmt.Errorf("Session not found")
+		return fmt.Errorf("会话不存在")
 	}
 	var trigger, triggerID string
 	if steer != nil {
@@ -663,7 +703,7 @@ func (h *assistantHandlers) commitTurnTranscript(g domain.AssistantGeneration, s
 	if steer != nil {
 		content := strings.TrimSpace(steer.Content)
 		if content == "" {
-			content = "Please read this turn's attachments and answer."
+			content = "请阅读本轮附件并回答。"
 		}
 		session.Messages = append(session.Messages, domain.AssistantMessage{
 			Role:        "user",

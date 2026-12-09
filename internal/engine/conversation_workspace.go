@@ -362,7 +362,7 @@ var ErrConversationWorkspaceBound = errors.New("Workspace is bound to another Lo
 // ErrConversationWorkspaceLost means the bound instance is gone and neither
 // the checkout nor a snapshot could be recovered. The workspace is already
 // bound to the current instance, so the next turn can start.
-var ErrConversationWorkspaceLost = errors.New("Original workspace instance is offline; unsaved changes cannot be recovered. The workspace moved to this instance; retry")
+var ErrConversationWorkspaceLost = errors.New("原工作区实例已下线，未保存的改动无法恢复。工作区已换到当前实例，请重试")
 
 // rebindOfflineConversationWorkspace moves a conversation workspace off an
 // instance that is no longer alive. A checkout still present under this

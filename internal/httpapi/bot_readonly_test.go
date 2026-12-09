@@ -19,7 +19,7 @@ func TestReadOnlyBotNeverExecutesDrafts(t *testing.T) {
 	}
 	before := len(s.Issues())
 	h.generate = func(ctx context.Context, prompt string, user domain.User) (string, error) {
-		if !strings.Contains(prompt, "read-only") {
+		if !strings.Contains(prompt, "只读模式") {
 			t.Fatal("read-only policy missing from prompt")
 		}
 		session := botTestToolSession(t, user.ID)
@@ -31,7 +31,7 @@ func TestReadOnlyBotNeverExecutesDrafts(t *testing.T) {
 		return "", nil
 	}
 	reply, err := h.generateBotReply(context.Background(), bot, domain.BotConversation{SessionID: "bot-session", ChatType: "single"}, nil, domain.BotInteraction{SenderID: "new-wecom-user", Content: "帮我建个需求"})
-	if err != nil || !strings.Contains(reply, "read-only") {
+	if err != nil || !strings.Contains(reply, "只读模式") {
 		t.Fatal(reply, err)
 	}
 	if len(s.Issues()) != before {
@@ -62,7 +62,7 @@ func TestBotRevocationAppliesToNextTurn(t *testing.T) {
 	if _, err := s.SetUserDisabled(43, true, "bot-owner"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.botExecutionUser(bot, "new-wecom-user"); err == nil || !strings.Contains(err.Error(), "has been disabled") {
+	if _, err := h.botExecutionUser(bot, "new-wecom-user"); err == nil || !strings.Contains(err.Error(), "已停用") {
 		t.Fatalf("disabled account kept execution rights: %v", err)
 	}
 	if _, err := s.SetUserDisabled(43, false, "bot-owner"); err != nil {
@@ -147,10 +147,10 @@ func TestBindingLinkRateLimits(t *testing.T) {
 	if reply := ask("项目状态"); !strings.Contains(reply, "/bot-bind.html#request=") {
 		t.Fatalf("first message = %s", reply)
 	}
-	if reply := ask("还在吗"); strings.Contains(reply, "/bot-bind.html") || !strings.Contains(reply, "previous message") {
+	if reply := ask("还在吗"); strings.Contains(reply, "/bot-bind.html") || !strings.Contains(reply, "上一条") {
 		t.Fatalf("second message issued a new link: %s", reply)
 	}
-	if reply := ask("绑定账号"); strings.Contains(reply, "/bot-bind.html") || !strings.Contains(reply, "too often") {
+	if reply := ask("绑定账号"); strings.Contains(reply, "/bot-bind.html") || !strings.Contains(reply, "频繁") {
 		t.Fatalf("explicit request within a minute: %s", reply)
 	}
 }

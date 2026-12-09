@@ -19,7 +19,7 @@ func TestHandoffPromptsAskForAShortAckInsteadOfSilence(t *testing.T) {
 	} {
 		// A phase with reasoning only (no text, no tool call) is replayed on
 		// resume and rejected by providers, so no prompt may ask for silence.
-		if strings.Contains(prompt, "静默") || strings.Contains(prompt, "不再输出说明") || !strings.Contains(prompt, "\""+assistantHandoffAck+"\"") {
+		if strings.Contains(prompt, "静默") || strings.Contains(prompt, "不再输出说明") || !strings.Contains(prompt, "「"+assistantHandoffAck+"」") {
 			t.Fatalf("%s prompt does not ask for the handoff ack: %s", name, prompt)
 		}
 	}
@@ -33,10 +33,10 @@ func TestFreshPhasePromptFollowsCurrentMode(t *testing.T) {
 	platform := h.freshPhasePrompt(req, t.TempDir(), 0)
 	req.workspaceMode = true
 	workspace := h.freshPhasePrompt(req, t.TempDir(), 1)
-	if !strings.Contains(platform, assistantPlatformExecutionReminder) || strings.Contains(platform, "Native file, patch, and command tools inside the workspace sandbox run directly") {
+	if !strings.Contains(platform, assistantPlatformExecutionReminder) || strings.Contains(platform, "工作区原生文件、补丁和命令直接执行") {
 		t.Fatal("platform phase prompt does not describe platform mode")
 	}
-	if strings.Contains(workspace, assistantPlatformExecutionReminder) || !strings.Contains(workspace, "Native file, patch, and command tools inside the workspace sandbox run directly") {
+	if strings.Contains(workspace, assistantPlatformExecutionReminder) || !strings.Contains(workspace, "工作区原生文件、补丁和命令直接执行") {
 		t.Fatal("workspace phase prompt still describes platform mode")
 	}
 	for _, prompt := range []string{platform, workspace} {
@@ -44,15 +44,15 @@ func TestFreshPhasePromptFollowsCurrentMode(t *testing.T) {
 			t.Fatal("fresh phase prompt lost the transcript")
 		}
 	}
-	if strings.Contains(platform, "Earlier phases this turn already ran operations") || !strings.Contains(workspace, "Earlier phases this turn already ran operations") {
+	if strings.Contains(platform, "本轮之前的阶段已执行过操作") || !strings.Contains(workspace, "本轮之前的阶段已执行过操作") {
 		t.Fatal("prior-phase note does not follow the handoff count")
 	}
 	// A fresh session after a switch must not switch again to redo it.
-	if !strings.Contains(workspace, "you are in the workspace now") || strings.Contains(platform, "you are in the workspace now") {
+	if !strings.Contains(workspace, "你现在就在工作区里") || strings.Contains(platform, "你现在就在工作区里") {
 		t.Fatal("fresh workspace phase does not say it already entered the workspace")
 	}
 	req.workspaceMode = false
-	if back := h.freshPhasePrompt(req, t.TempDir(), 2); !strings.Contains(back, "already back in platform mode") {
+	if back := h.freshPhasePrompt(req, t.TempDir(), 2); !strings.Contains(back, "本轮已经切回平台模式") {
 		t.Fatal("fresh platform phase after a switch does not say it is back in platform mode")
 	}
 }
@@ -131,7 +131,7 @@ func TestFitAssistantHistoryForPromptBoundsLongConversations(t *testing.T) {
 	if omitted != 0 || len(kept) != len(short) {
 		t.Fatalf("short history altered: omitted=%d len=%d", omitted, len(kept))
 	}
-	if formatted := formatAssistantHistoryForPrompt(short, assistantHistoryMaxRunes, assistantHistoryMessageMaxRunes); strings.Contains(formatted, "earlier history messages were omitted") {
+	if formatted := formatAssistantHistoryForPrompt(short, assistantHistoryMaxRunes, assistantHistoryMessageMaxRunes); strings.Contains(formatted, "已省略更早的") {
 		t.Fatalf("short history unexpectedly added omission notice: %s", formatted)
 	}
 
@@ -144,7 +144,7 @@ func TestFitAssistantHistoryForPromptBoundsLongConversations(t *testing.T) {
 		{Role: "user", Content: "合同编号和签约城市是什么？"},
 	}
 	kept, omitted = fitAssistantHistoryForPrompt(underBudget, assistantHistoryMaxRunes, assistantHistoryMessageMaxRunes)
-	if omitted != 0 || len(kept) != len(underBudget) || !strings.Contains(kept[0].Content, "HT-7788-ZX") || strings.Contains(kept[0].Content, "history message too long; truncated") {
+	if omitted != 0 || len(kept) != len(underBudget) || !strings.Contains(kept[0].Content, "HT-7788-ZX") || strings.Contains(kept[0].Content, "历史消息过长，已截断") {
 		t.Fatalf("single long message under total budget was truncated: omitted=%d len=%d", omitted, len(kept))
 	}
 
@@ -167,7 +167,7 @@ func TestFitAssistantHistoryForPromptBoundsLongConversations(t *testing.T) {
 	if !strings.Contains(full, "OLD-ALPHA-1") || !strings.Contains(full, "LATEST-QUESTION-MUST-SURVIVE") {
 		t.Fatal("default fresh phase prompt dropped history before any context limit")
 	}
-	if strings.Contains(full, "earlier history messages were omitted") {
+	if strings.Contains(full, "已省略更早的") {
 		t.Fatal("default fresh phase prompt unexpectedly compacted history")
 	}
 
@@ -203,7 +203,7 @@ func TestFitAssistantHistoryForPromptBoundsLongConversations(t *testing.T) {
 		if !strings.Contains(p, "LATEST-QUESTION-MUST-SURVIVE") {
 			t.Fatal("compacted prompt dropped the latest user message")
 		}
-		if !strings.Contains(p, "earlier history messages were omitted") || !strings.Contains(p, "original native session was compressed and rebuilt automatically") {
+		if !strings.Contains(p, "已省略更早的") || !strings.Contains(p, "原原生会话因上下文过长已自动压缩并重建") {
 			t.Fatalf("compacted prompt missing compaction notices: %.300s", p)
 		}
 	}
@@ -216,12 +216,24 @@ func TestContextLimitSuggestionDistinguishesCompactedTurns(t *testing.T) {
 	ctx := context.Background()
 	rawErr := errors.New("API Error: 400 prompt is too long")
 	plain := classifyAssistantFailure(ctx, rawErr)
-	if plain.Code != "CONTEXT_LIMIT_EXCEEDED" || strings.Contains(plain.Suggestion, "already compacted") {
+	if plain.Code != "CONTEXT_LIMIT_EXCEEDED" || strings.Contains(plain.Suggestion, "已尝试压缩") {
 		t.Fatalf("uncompacted context limit should not claim compaction: %+v", plain)
 	}
 	compacted := classifyAssistantFailure(ctx, assistantContextCompactedError{err: rawErr})
-	if compacted.Code != "CONTEXT_LIMIT_EXCEEDED" || !strings.Contains(compacted.Suggestion, "already compacted") {
+	if compacted.Code != "CONTEXT_LIMIT_EXCEEDED" || !strings.Contains(compacted.Suggestion, "已尝试压缩") {
 		t.Fatalf("compacted context limit should mention attempted compaction: %+v", compacted)
+	}
+}
+
+func TestHarnessContextLimitAllowsCompactingHistory(t *testing.T) {
+	for _, message := range []string{
+		"dsh: CONTEXT_WINDOW_EXCEEDED: 400",
+		`400: {"code":"1261","message":"Prompt exceeds max length"}`,
+	} {
+		err := errors.New(message)
+		if !assistantContextLimitExceeded(context.Background(), err) {
+			t.Errorf("expected context limit for %q", message)
+		}
 	}
 }
 

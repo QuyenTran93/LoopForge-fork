@@ -41,6 +41,42 @@ func TestPutAgentValidatesEffortLevel(t *testing.T) {
 	}
 }
 
+func TestPutAgentRequiresExplicitModelForFixedCLI(t *testing.T) {
+	s, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	h := New(s, engine.New(s, runtime.NewManager(filepath.Join(t.TempDir(), "workspaces"))), tracker.NewService(), "", "")
+	for _, executorID := range []string{"pi", "opencode", "kimi"} {
+		t.Run(executorID, func(t *testing.T) {
+			role := domain.AgentDefinition{ID: "role-" + executorID, Name: "Role", ProjectID: "platform", ExecutorID: executorID}
+			for _, model := range []string{"", "   ", " default "} {
+				role.Model = model
+				rejected := requestJSON[map[string]string](t, h, http.MethodPut, "/api/agents", role, http.StatusBadRequest)
+				if !strings.Contains(rejected["error"], "需要指定模型") {
+					t.Fatalf("model %q returned %q", model, rejected["error"])
+				}
+			}
+			if _, exists := s.Agent(role.ID); exists {
+				t.Fatal("an invalid role was stored")
+			}
+			role.Model = " example-model "
+			saved := requestJSON[domain.AgentDefinition](t, h, http.MethodPut, "/api/agents", role, http.StatusOK)
+			if saved.ExecutorID != executorID || saved.Model != "example-model" {
+				t.Fatalf("unexpected saved executor and model: %q / %q", saved.ExecutorID, saved.Model)
+			}
+		})
+	}
+
+	follow := requestJSON[domain.AgentDefinition](t, h, http.MethodPut, "/api/agents", domain.AgentDefinition{
+		ID: "follow-owner", Name: "Follow owner", ProjectID: "platform", Model: "default",
+	}, http.StatusOK)
+	if follow.ExecutorID != "" || follow.Model != "" {
+		t.Fatalf("following the responsible user's default stored %q / %q", follow.ExecutorID, follow.Model)
+	}
+}
+
 func TestExecutorModelsCatalogListsPerCLI(t *testing.T) {
 	t.Setenv("AGENTFLOW_ASSISTANT_MODEL", "")
 	t.Setenv("AGENTFLOW_ASSISTANT_MODELS", "fast-model,test-model")
@@ -296,7 +332,7 @@ func TestSharedWorkflowSharesDirectRolesAndBlocksRoleUnshare(t *testing.T) {
 	unshareAttempt := role
 	unshareAttempt.Shared = false
 	conflict := requestJSON[map[string]string](t, h, http.MethodPut, "/api/agents", unshareAttempt, http.StatusConflict)
-	if !strings.Contains(conflict["error"], "shared LOOPs") {
+	if !strings.Contains(conflict["error"], "共享 LOOP") {
 		t.Fatalf("unexpected conflict message: %+v", conflict)
 	}
 
@@ -306,7 +342,7 @@ func TestSharedWorkflowSharesDirectRolesAndBlocksRoleUnshare(t *testing.T) {
 		t.Fatal("expected pre-share agent revision to exist")
 	}
 	restoreConflict := requestJSON[map[string]string](t, h, http.MethodPost, "/api/agents/"+role.ID+"/revisions/"+revs[0].ID+"/restore", map[string]any{}, http.StatusConflict)
-	if !strings.Contains(restoreConflict["error"], "shared LOOPs") {
+	if !strings.Contains(restoreConflict["error"], "共享 LOOP") {
 		t.Fatalf("unexpected restore conflict message: %+v", restoreConflict)
 	}
 

@@ -428,12 +428,12 @@ func TestTurnContextOffersWorkspacesAndLinksIssue(t *testing.T) {
 	}
 
 	note := h.workspaceTurnContext(req, user)
-	for _, want := range []string{"Issue idle-issue \"idle-issue\": never ran a LOOP", "old-running-sop (running)", "new-done-sop (succeeded)", "sandboxProfileId", "git clone"} {
+	for _, want := range []string{"idle-issue「idle-issue」：没跑过 LOOP", "old-running-sop（running）", "new-done-sop（succeeded）", "sandboxProfileId", "git clone"} {
 		if !strings.Contains(note, want) {
 			t.Fatalf("turn context lacks %q: %s", want, note)
 		}
 	}
-	if strings.Contains(note, "Workspace currently bound") || strings.Contains(note, "issueId") {
+	if strings.Contains(note, "当前绑定") || strings.Contains(note, "issueId") {
 		t.Fatalf("an unbound conversation reported a workspace: %s", note)
 	}
 	own, err := gateway.bindConversationWorkspace(context.Background(), s, workspaceOpenChoice{SandboxID: "business"})
@@ -445,7 +445,7 @@ func TestTurnContextOffersWorkspacesAndLinksIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	note = h.workspaceTurnContext(&assistantRequest{ProjectID: "workbench", SessionID: "sandbox-chat", Messages: []assistantMessage{{Role: "user"}}}, user)
-	for _, want := range []string{"Workspace currently bound to this conversation: Conversation workspace " + second.Run.ID + " (runtime shared", own.Run.ID + " (runtime business", "new-done-sop"} {
+	for _, want := range []string{"当前绑定的工作区：对话工作区 " + second.Run.ID + "（运行环境 shared", own.Run.ID + "（运行环境 business", "new-done-sop"} {
 		if !strings.Contains(note, want) {
 			t.Fatalf("turn context lacks %q: %s", want, note)
 		}

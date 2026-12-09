@@ -37,8 +37,7 @@ func MergeWorkIntoSharedBranch(ctx context.Context, workspace, workBranch, targe
 	if _, err := C(ctx, workspace, "rev-parse", "--verify", "refs/heads/"+workBranch); err != nil {
 		return "", nil, fmt.Errorf("Local work branch %s does not exist", workBranch)
 	}
-	ref := "+refs/heads/" + targetBranch + ":refs/remotes/origin/" + targetBranch
-	if _, err := C(ctx, workspace, "fetch", "origin", ref); err != nil {
+	if err := FetchBranchHistory(ctx, workspace, targetBranch); err != nil {
 		return "", nil, fmt.Errorf("Failed to fetch shared branch %s (target branch must already exist and this account needs access): %w", targetBranch, err)
 	}
 	expected, ok := RevParse(ctx, workspace, "refs/remotes/origin/"+targetBranch)

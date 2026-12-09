@@ -554,7 +554,7 @@ func TestWeComNodeQuestionIsSentAsText(t *testing.T) {
 		t.Fatal(err)
 	}
 	ok, err := svc.ProcessOne(context.Background())
-	if err != nil || !ok || provider.sent != 1 || !strings.Contains(provider.content, "Question: 登录要不要支持邮箱？") || !strings.Contains(provider.content, "How to reply:") {
+	if err != nil || !ok || provider.sent != 1 || !strings.Contains(provider.content, "问题：登录要不要支持邮箱？") || !strings.Contains(provider.content, "回答方式：@我 发送「回答：你的答案」，或引用本条消息回复") {
 		t.Fatalf("binding %v %v sent=%d %q", ok, err, provider.sent, provider.content)
 	}
 	items, _ := svc.Store.NotificationDeliveries("p")
@@ -577,7 +577,7 @@ func TestWeComNodeQuestionIsSentAsText(t *testing.T) {
 	post, err := svc.Store.BotInteraction(repo.BotMessageID(bot.ID, "chat-post:"+origin.ID))
 	if err != nil || post.Action != botinteraction.ActionChatPost ||
 		!strings.HasPrefix(post.Content, botinteraction.WeComNodeQuestionRefPrefix+origin.ID+"\n") ||
-		!strings.Contains(post.Content, "Question: 登录要不要支持邮箱？") {
+		!strings.Contains(post.Content, "问题：登录要不要支持邮箱？") {
 		t.Fatalf("origin post = %+v %v", post, err)
 	}
 }

@@ -2,6 +2,7 @@ package botinteraction
 
 import (
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"context"
 	"encoding/json"
@@ -74,7 +75,7 @@ func TestGroupNotificationCardClickByAnyMember(t *testing.T) {
 	if err := store.CreateNotificationDelivery(delivery); err != nil {
 		t.Fatal(err)
 	}
-	for sender, want := range map[string]string{"ou_stranger": "bind your platform account", "ou_viewer": "execute permission", "ou_outsider": "execute permission"} {
+	for sender, want := range map[string]string{"ou_stranger": "绑定平台账号", "ou_viewer": "没有该项目的执行权限", "ou_outsider": "没有该项目的执行权限"} {
 		ack, err := svc.accept(context.Background(), bot, cardClick(sender, "retry", delivery.ID, "", "e-"+sender))
 		if err != nil || ack.Accepted || !strings.Contains(ack.Toast, want) || ack.Card != nil {
 			t.Fatalf("%s: %+v %v", sender, ack, err)
@@ -143,8 +144,8 @@ func clarifyFixtureSession(t *testing.T, store *repo.Store, bot domain.Notificat
 func TestClarifyCardButtonsAndPermissions(t *testing.T) {
 	store, svc, bot := groupChatFixture(t)
 	sess, post := clarifyFixtureSession(t, store, bot, "ou_owner", 42)
-	card := clarifyPostCard(post, post.Reply)
-	if card == nil || card.Tag != "Clarification conclusion" || card.Title != "LOOP-7「登录优化」 · 澄清结论" || len(card.Actions) != 3 || card.Actions[0].Key != ClarifyActionSave || card.Actions[0].Ref != post.ID {
+	card := clarifyPostCard(locale.Chinese, post, post.Reply)
+	if card == nil || card.Tag != "澄清结论" || card.Title != "LOOP-7「登录优化」 · 澄清结论" || len(card.Actions) != 3 || card.Actions[0].Key != ClarifyActionSave || card.Actions[0].Ref != post.ID {
 		t.Fatalf("card = %+v", card)
 	}
 	raw := string(feishuCardJSON(card))
@@ -166,20 +167,20 @@ func TestClarifyCardButtonsAndPermissions(t *testing.T) {
 	// starter) cannot save; a viewer cannot even act.
 	store.PutIssue(domain.Issue{ID: "iss-c", ProjectID: "p", Number: 7, Title: "登录优化", AssigneeUserID: 44})
 	ack, err := svc.accept(context.Background(), bot, cardClick("ou_member", ClarifyActionSave, sess.ID, post.ID, "c1"))
-	if err != nil || ack.Accepted || !strings.Contains(ack.Toast, "Only the issue owner") {
+	if err != nil || ack.Accepted || !strings.Contains(ack.Toast, "只有需求负责人") {
 		t.Fatalf("member save = %+v %v", ack, err)
 	}
-	if ack, _ := svc.accept(context.Background(), bot, cardClick("ou_viewer", ClarifyActionSave, sess.ID, post.ID, "c2")); ack.Accepted || !strings.Contains(ack.Toast, "execute permission") {
+	if ack, _ := svc.accept(context.Background(), bot, cardClick("ou_viewer", ClarifyActionSave, sess.ID, post.ID, "c2")); ack.Accepted || !strings.Contains(ack.Toast, "执行权限") {
 		t.Fatalf("viewer = %+v", ack)
 	}
 	// Moving to another round is open to members, but only while answers
 	// are collected.
-	if ack, _ := svc.accept(context.Background(), bot, cardClick("ou_member", ClarifyActionNext, sess.ID, post.ID, "c3")); ack.Accepted || !strings.Contains(ack.Toast, "collecting answers") {
+	if ack, _ := svc.accept(context.Background(), bot, cardClick("ou_member", ClarifyActionNext, sess.ID, post.ID, "c3")); ack.Accepted || !strings.Contains(ack.Toast, "收集回答") {
 		t.Fatalf("next while concluded = %+v", ack)
 	}
 	// The maintainer saves: queued in the group under the card, card locked.
 	ack, err = svc.accept(context.Background(), bot, cardClick("ou_maint", ClarifyActionSaveStart, sess.ID, post.ID, "c4"))
-	if err != nil || !ack.Accepted || ack.Card == nil || len(ack.Card.Actions) != 0 || !strings.Contains(ack.Card.Status, "用户maint selected \"Save and start LOOP\"") {
+	if err != nil || !ack.Accepted || ack.Card == nil || len(ack.Card.Actions) != 0 || !strings.Contains(ack.Card.Status, "用户maint 已选择「保存并启动 LOOP」") {
 		t.Fatalf("maintainer save = %+v %v", ack, err)
 	}
 	item, _ := store.BotInteraction(ack.InteractionID)
@@ -189,7 +190,7 @@ func TestClarifyCardButtonsAndPermissions(t *testing.T) {
 	}
 	// Once the session has ended the card says so.
 	store.UpdateBotClarifySession(sess.ID, func(s *domain.BotClarifySession) error { s.Status = domain.BotClarifyEnded; return nil })
-	if ack, _ := svc.accept(context.Background(), bot, cardClick("ou_owner", ClarifyActionSave, sess.ID, post.ID, "c5")); ack.Accepted || ack.Card == nil || ack.Card.Status != "This clarification has ended" {
+	if ack, _ := svc.accept(context.Background(), bot, cardClick("ou_owner", ClarifyActionSave, sess.ID, post.ID, "c5")); ack.Accepted || ack.Card == nil || ack.Card.Status != "这次澄清已结束" {
 		t.Fatalf("ended = %+v", ack)
 	}
 }
@@ -210,20 +211,20 @@ func TestClarifyConfirmCardOnlyForTheSpeaker(t *testing.T) {
 	})
 	stored.Reply = "用户member，这是对 Q2 的回答吗？"
 	card := svc.clarifyCardFor(stored)
-	if card == nil || card.Title != "Is this an answer to Q2?" || len(card.Actions) != 2 || card.Actions[0].Text != "Yes, record as Q2" || card.Actions[0].Ref != msg.ID {
+	if card == nil || card.Title != "这是对 Q2 的回答吗？" || len(card.Actions) != 2 || card.Actions[0].Text != "是，记为 Q2" || card.Actions[0].Ref != msg.ID {
 		t.Fatalf("confirm card = %+v", card)
 	}
 	if other := svc.clarifyCardFor(domain.BotInteraction{ID: "x", ConversationID: stored.ConversationID}); other != nil {
 		t.Fatalf("card on an unrelated reply: %+v", other)
 	}
-	if ack, _ := svc.accept(context.Background(), bot, cardClick("ou_owner", ClarifyActionYes, sess.ID, msg.ID, "y1")); ack.Accepted || !strings.Contains(ack.Toast, "Only the person who said this") {
+	if ack, _ := svc.accept(context.Background(), bot, cardClick("ou_owner", ClarifyActionYes, sess.ID, msg.ID, "y1")); ack.Accepted || !strings.Contains(ack.Toast, "只有说这句话的人") {
 		t.Fatalf("other speaker = %+v", ack)
 	}
 	ack, err := svc.accept(context.Background(), bot, cardClick("ou_member", ClarifyActionYes, sess.ID, msg.ID, "y2"))
-	if err != nil || !ack.Accepted || ack.Card == nil || !strings.Contains(ack.Card.Status, "selected \"Yes\"") {
+	if err != nil || !ack.Accepted || ack.Card == nil || !strings.Contains(ack.Card.Status, "已选择「是」") {
 		t.Fatalf("speaker = %+v %v", ack, err)
 	}
-	if ack, _ := svc.accept(context.Background(), bot, cardClick("ou_member", ClarifyActionNo, sess.ID, "gone", "y3")); ack.Accepted || !strings.Contains(ack.Toast, "already confirmed") {
+	if ack, _ := svc.accept(context.Background(), bot, cardClick("ou_member", ClarifyActionNo, sess.ID, "gone", "y3")); ack.Accepted || !strings.Contains(ack.Toast, "已经确认过") {
 		t.Fatalf("settled = %+v", ack)
 	}
 }

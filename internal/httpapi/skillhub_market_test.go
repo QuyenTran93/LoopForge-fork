@@ -692,7 +692,7 @@ func TestSkillhubSourcedSkillIsReadOnlyAndSourceTamperProof(t *testing.T) {
 	rec := requestMultipart(t, h, http.MethodPost, "/api/skills/pdf-tools/files", func(w *multipart.Writer) {
 		addFilePartWithPath(w, "SKILL.md", []byte("# hacked"))
 	})
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "read-only") {
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "只读") {
 		t.Fatalf("upload to sourced skill %d: %s", rec.Code, rec.Body.String())
 	}
 	rec = skillhubRequest(t, h, http.MethodDelete, "/api/skills/pdf-tools/files/SKILL.md", nil)
@@ -709,7 +709,7 @@ func TestSkillhubSourcedSkillIsReadOnlyAndSourceTamperProof(t *testing.T) {
 	rec = skillhubRequest(t, h, http.MethodPut, "/api/skills", map[string]any{
 		"id": "pdf-tools", "name": "改名", "description": "新描述", "projectId": "platform",
 	})
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "read-only") {
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "只读") {
 		t.Fatalf("renaming a sourced skill %d: %s", rec.Code, rec.Body.String())
 	}
 	rec = skillhubRequest(t, h, http.MethodPut, "/api/skills", map[string]any{

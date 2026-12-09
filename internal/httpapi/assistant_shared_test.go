@@ -146,7 +146,7 @@ func TestRoleAgentFile(t *testing.T) {
 		Rules:  []domain.RuleDefinition{{Name: "低优先", Content: "LOW", Priority: 1}, {Name: "高优先", Content: "HIGH", Priority: 9}},
 		Skills: []domain.SkillDefinition{{ID: "Unit_Test_Gen"}},
 	})
-	for _, want := range []string{"---\nname: role-unit-test\n", `description: "role \"单元测试工程师\": 生成增量单测: 只改测试"`, "skills:\n  - unittestgen\n---\n", "覆盖 (provided at runtime)", "## Rules"} {
+	for _, want := range []string{"---\nname: role-unit-test\n", `description: "角色「单元测试工程师」：生成增量单测: 只改测试"`, "skills:\n  - unittestgen\n---\n", "覆盖 （运行时提供）", "## Rules"} {
 		if !strings.Contains(file, want) {
 			t.Fatalf("missing %q in\n%s", want, file)
 		}

@@ -16,6 +16,7 @@ import (
 	"agentflow/internal/auth"
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"agentflow/internal/tracker"
@@ -54,7 +55,7 @@ func TestIssueDispatchCreatesTaskAndRun(t *testing.T) {
 	if !ok {
 		t.Fatal("dispatch did not create workflow run")
 	}
-	if !strings.Contains(run.Input, "Issue identity (platform authoritative; do not ignore)") || !strings.Contains(run.Input, "Platform work item: iss-audit") || !strings.Contains(run.Input, "Source: Local") || strings.Contains(run.Input, "回写") {
+	if !strings.Contains(run.Input, "需求身份（平台权威，禁止忽略）") || !strings.Contains(run.Input, "平台工作项：iss-audit") || !strings.Contains(run.Input, "来源：本地") || strings.Contains(run.Input, "回写") {
 		t.Fatalf("local issue identity missing from input: %s", run.Input)
 	}
 	deadline := time.Now().Add(2 * time.Second)
@@ -106,8 +107,8 @@ func TestDispatchTAPDIssuePutsStoryIdentityInInput(t *testing.T) {
 		t.Fatal("dispatch did not create run")
 	}
 	for _, want := range []string{
-		"Issue identity (platform authoritative; do not ignore)",
-		"External ID: 1010000000100001887",
+		"需求身份（平台权威，禁止忽略）",
+		"外部 ID：1010000000100001887",
 		"https://tapd.example.com/tapd_fe/10000000/story/detail/1010000000100001887",
 	} {
 		if !strings.Contains(run.Input, want) {
@@ -559,11 +560,15 @@ func TestAgentAPIOnlyAcceptsBuiltInCLIs(t *testing.T) {
 	h := New(s, engine.New(s, runtime.NewManager(filepath.Join(t.TempDir(), "workspaces"))), tracker.NewService(), "", "")
 
 	rejected := requestJSON[map[string]string](t, h, http.MethodPut, "/api/agents", map[string]any{"id": "custom-cli", "name": "Custom CLI", "projectId": "platform", "executorId": "custom"}, http.StatusBadRequest)
-	if !strings.Contains(rejected["error"], "Unsupported CLI") {
+	if !strings.Contains(rejected["error"], "不支持的 CLI") {
 		t.Fatalf("unknown CLI error = %q", rejected["error"])
 	}
 	for _, executor := range repo.BuiltInExecutors() {
-		created := requestJSON[domain.AgentDefinition](t, h, http.MethodPut, "/api/agents", map[string]any{"id": "agent-" + executor.ID, "name": executor.Name, "projectId": "platform", "executorId": executor.ID}, http.StatusOK)
+		role := domain.AgentDefinition{ID: "agent-" + executor.ID, Name: executor.Name, ProjectID: "platform", ExecutorID: executor.ID}
+		if runtime.AgentCLIRequiresExplicitModel(executor.Kind) {
+			role.Model = "example-model"
+		}
+		created := requestJSON[domain.AgentDefinition](t, h, http.MethodPut, "/api/agents", role, http.StatusOK)
 		if created.ExecutorID != executor.ID {
 			t.Fatalf("agent CLI = %q, want %q", created.ExecutorID, executor.ID)
 		}
@@ -1525,12 +1530,12 @@ func TestReadyClarificationCanDispatch(t *testing.T) {
 }
 
 func TestAppendClarificationDescriptionReplacesPreviousBlock(t *testing.T) {
-	got := appendClarificationDescription("原描述", "第一轮结论")
+	got := appendClarificationDescription(locale.Chinese, "原描述", "第一轮结论")
 	if !strings.Contains(got, "原描述") || !strings.Contains(got, "第一轮结论") {
 		t.Fatalf("got %q", got)
 	}
-	got = appendClarificationDescription(got, "第二轮结论")
-	if strings.Count(got, "## LoopForge Clarify conclusion") != 1 || strings.Contains(got, "第一轮结论") || !strings.Contains(got, "第二轮结论") {
+	got = appendClarificationDescription(locale.Chinese, got, "第二轮结论")
+	if strings.Count(got, "## LoopForge 澄清结论") != 1 || strings.Contains(got, "第一轮结论") || !strings.Contains(got, "第二轮结论") {
 		t.Fatalf("replace failed: %q", got)
 	}
 }
@@ -2192,9 +2197,9 @@ func TestCodeBuddyInternetEnvironmentIsNormalizedOrRejected(t *testing.T) {
 		t.Fatalf("internal status=%d", rec.Code)
 	}
 	// A typo would make the CLI quietly call the international edition, so nothing is saved.
-	for _, raw := range []string{"intranet", "selfhosted", "国内"} {
+	for _, raw := range []string{"intranet", "国内"} {
 		rec := put(raw)
-		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "network environment") {
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "网络环境") {
 			t.Fatalf("environment %q status=%d body=%s", raw, rec.Code, rec.Body.String())
 		}
 	}

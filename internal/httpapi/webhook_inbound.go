@@ -352,7 +352,7 @@ func (h *webhooksHandlers) inbound(c *gin.Context) {
 		task, derr := dispatchIssue(h.deps, dispatchRequest{
 			IssueID: issue.ID, WorkflowID: wf, TriggerOrigin: "webhook",
 			TriggerUserID: ch.AssigneeUserID,
-			ExtraInput:   inputExtra,
+			ExtraInput:    inputExtra,
 		})
 		// Keep a durable comment for operators / later manual dispatch context.
 		_ = h.repo.PutComment(domain.IssueComment{

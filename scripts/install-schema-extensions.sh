@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Apply starter catalog seed data after the platform is healthy.
 # Numbered SQL under migrations/*.sql (including observability generated
-# columns from 001, catalog graph updates from 033/038/043, and
-# run_artifacts.content MEDIUMTEXT from 042) is applied automatically at
-# platform boot via schema_migrations. This script only replays
-# migrations/seed/*.sql (INSERT IGNORE starter catalog / welcome project).
+# columns from 001, built-in catalog/LOOP updates such as the MR node,
+# MR Git credential instructions, LOOP terminology and the product LOOP
+# review rework target, and run_artifacts.content MEDIUMTEXT) is applied
+# automatically at platform boot via schema_migrations. This script only
+# replays migrations/seed/*.sql (INSERT IGNORE starter catalog / welcome project).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/docker-access.sh

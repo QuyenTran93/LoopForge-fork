@@ -46,7 +46,7 @@
       [t('发送者'), data.sender],
     ].filter(([, v]) => v);
     return rows.length
-      ? `<dl id="binding-meta">${rows.map(([k, v]) => `<dt>${escape(k)}</dt><dd>${escape(v)}</dd>`).join('')}</dl>`
+      ? `<dl id="binding-meta">${rows.map(([k, v]) => `<dt>${escape(k)}</dt><dd data-i18n-skip>${escape(v)}</dd>`).join('')}</dl>`
       : '';
   }
 
@@ -58,14 +58,14 @@
         + `<p>${escape(t('复制下面的确认码，回到 Discord 运行 /link，并将确认码填入 code 选项。'))}</p>`
         + `<code id="command">${escape(code)}</code>`
         + `<p><button id="copy">${escape(t('复制确认码'))}</button></p>`
-        + `<p>${escape(t('将关联到'))} <strong>${login}</strong>。${escape(t('请勿转发确认码。'))}</p>`
+        + `<p>${escape(t('将关联到'))} <strong data-i18n-skip>${login}</strong>${escape(t('。请勿转发确认码。'))}</p>`
         + `<small>${escape(t('等待聊天中的确认，页面会自动更新…'))}</small>`;
     }
     return `<p>${escape(t('最后一步：由原聊天发送者确认'))}</p>`
       + `<p>${escape(t('复制下面的指令，发回提供绑定链接的 Bot。群聊请 @Bot，也可以在同一 Bot 的单聊里发送。'))}</p>`
       + `<code id="command">${escape(result.command)}</code>`
       + `<p><button id="copy">${escape(t('复制确认指令'))}</button></p>`
-      + `<p>${escape(t('将关联到'))} <strong>${login}</strong>。${escape(t('请勿转发确认码。'))}</p>`
+      + `<p>${escape(t('将关联到'))} <strong data-i18n-skip>${login}</strong>${escape(t('。请勿转发确认码。'))}</p>`
       + `<small>${escape(t('等待聊天中的确认，页面会自动更新…'))}</small>`;
   }
 
@@ -104,7 +104,7 @@
     if (data.status === 'confirmed') { complete(data.loginName); return; }
     content.innerHTML = `${summary(data)}`
       + `<p>${escape(t('当前平台账号'))}</p>`
-      + `<p id="account">${escape(auth.user.chineseName)} · ${escape(data.loginName)}</p>`
+      + `<p id="account" data-i18n-skip>${escape(auth.user.chineseName)} · ${escape(data.loginName)}</p>`
       + `<p>${escape(t('绑定后，Bot 会使用此账号的个人凭据和项目权限执行你的指令。请确认这是你本人使用的账号。'))}</p>`
       + `<button id="claim">${escape(t('确认平台账号'))}</button>`
       + `<p><small>${escape(t('群里的其他人点击链接不会直接完成绑定。'))}</small></p>`;
@@ -126,7 +126,7 @@
   function complete(login) {
     sessionStorage.removeItem('wecomBindingToken');
     content.innerHTML = `<h2>${escape(t('已完成关联'))}</h2>`
-      + `<p>${escape(t('当前聊天账号已关联到'))} <strong>${escape(login)}</strong>。</p>`
+      + `<p>${escape(t('当前聊天账号已关联到'))} <strong data-i18n-skip>${escape(login)}</strong>。</p>`
       + `<p>${escape(t('请回到 Bot 重新发送刚才的请求。可在平台个人配置中解除绑定。'))}</p>`
       + `<a class="button" href="/#/settings">${escape(t('查看个人配置'))}</a>`;
   }

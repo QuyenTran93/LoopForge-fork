@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -112,6 +113,16 @@ func materializeInvocationForDriver(workspace, invocationID string, ex domain.Ex
 			return compiled, err
 		}
 	}
+	lang := locale.Language(options.Language)
+	if lang == locale.English && options.LocalizeBuiltinAssets {
+		a = a.LocalizedTemplateRole(lang)
+		assets.Rules = append([]domain.RuleDefinition(nil), assets.Rules...)
+		for i := range assets.Rules {
+			rule := &assets.Rules[i]
+			rule.Name = lang.Message(rule.Name)
+			rule.Content = lang.Message(rule.Content)
+		}
+	}
 	ruleLines, err := materializeAgentRules(workspace, bindingRoot, assets.Rules)
 	if err != nil {
 		return compiled, err
@@ -178,8 +189,8 @@ func materializeInvocationForDriver(workspace, invocationID string, ex domain.Ex
 		mergedMCP = append(mergedMCP, *options.BrowserMCP)
 	}
 	compiled.HasMCP = len(mergedMCP) > 0
-	if hint := mcpUsageHint(mergedMCP); hint != "" {
-		content = append(content, []byte("\n"+hint+browserUsageHint(mergedMCP))...)
+	if hint := mcpUsageHint(ex.Kind, mergedMCP, lang); hint != "" {
+		content = append(content, []byte("\n"+hint+browserUsageHint(mergedMCP, lang))...)
 		if err := os.WriteFile(agentSystemPath, content, 0o600); err != nil {
 			return compiled, err
 		}
@@ -506,7 +517,7 @@ func headerLookup(headers map[string]string, name string) (string, bool) {
 	return "", false
 }
 
-func mcpUsageHint(servers []domain.MCPServerDefinition) string {
+func mcpUsageHint(kind string, servers []domain.MCPServerDefinition, lang locale.Language) string {
 	var ids []string
 	hasGongfeng := false
 	for _, m := range servers {
@@ -524,12 +535,24 @@ func mcpUsageHint(servers []domain.MCPServerDefinition) string {
 	if len(ids) == 0 {
 		return ""
 	}
+	if lang == locale.English {
+		hint := "## MCP tools\n\nEnabled tools for this node: " + strings.Join(ids, ", ") + ". Alias: gongfeng-delivery=gongfeng.\n"
+		hint += "Find and call them in your CLI's native tool list. Availability depends on that list, not launch flags or environment variables. Do not call an HTTP MCP gateway with curl or expose its credentials.\n"
+		if hasGongfeng {
+			hint += `
+### Gongfeng MR checks
+Read mr-body.md for the project, IID, and head SHA. Use get_commit_combined_status for the actual HEAD and poll up to 20 times, 90 seconds apart, until required checks finish. For failed checks read search_merge_request_notes; get_review_intelligent_result supplies review feedback only. Use create_merge_request for a new MR, update_merge_request for the existing MR for this work, and create_merge_request_note for comments. Record automated review authentication errors without findings as SKIP_INFRA.
+`
+		}
+		return hint
+	}
 	var b strings.Builder
-	b.WriteString("## How to use MCP\n\n")
-	b.WriteString("This node's platform MCP config was injected strictly per the Agent allowlist: ")
-	b.WriteString(strings.Join(ids, ", "))
-	b.WriteString(". Alias: gongfeng-delivery=gongfeng.\n")
-	b.WriteString("These MCPs are written to `--mcp-config .agentflow/config/<agent>/mcp.json` and appear as native tools (often named mcp__<server>__*). Call the native tools directly. For HTTP MCP do not hit the gateway with curl and do not use Bash mcporter: JSON bodies are easy to drop and arguments can be silently truncated.\n")
+	b.WriteString("## MCP 怎么用\n\n")
+	b.WriteString("本节点的平台 MCP 配置已按 Agent allowlist 严格注入：")
+	b.WriteString(strings.Join(ids, "、"))
+	b.WriteString("。别名：gongfeng-delivery=gongfeng。\n")
+	b.WriteString(mcpDeliveryHint(kind))
+	b.WriteString("工具是否可用以当前工具列表为准，不要根据进程命令行有没有 `--mcp-config` 或环境变量推断（AGENTFLOW_MCP_CONFIG 只给 `agentflow mcp call` 用）。直接调原生工具。HTTP MCP 禁止用 curl 打网关，禁止 Bash mcporter：JSON body 容易丢，参数会被静默截断。\n")
 	if hasGongfeng {
 		b.WriteString("\n### Gongfeng: inspect MR / Checkers\n")
 		b.WriteString("The source of truth is commit status, not whether the review report is SUCCESS.\n")
@@ -540,6 +563,24 @@ func mcpUsageHint(servers []domain.MCPServerDefinition) string {
 		b.WriteString("If an automated code-review check fails with auth errors such as 401 / no permission and has no review conclusion, record SKIP_INFRA; do not reject it as a business defect.\n")
 	}
 	return b.String()
+}
+
+// mcpDeliveryHint tells the Agent where its CLI loads the MCP servers from.
+// Only Claude Code and CodeBuddy take --mcp-config.
+func mcpDeliveryHint(kind string) string {
+	switch {
+	case kind == "claude-code" || kind == "codebuddy":
+		return "这些 MCP 已写入 `--mcp-config .agentflow/config/<agent>/mcp.json`，会以原生工具出现（名称常为 mcp__<server>__*）。"
+	case kind == "codex":
+		return "这些 MCP 已通过 Codex 启动参数 `-c mcp_servers.<server>.*` 注入，会以原生工具出现。"
+	case kind == AgentCLICursor:
+		return "这些 MCP 已写入 Cursor CLI 自己读取的 `$HOME/" + agentCLIMCPPaths[kind] + "`（HOME 是平台为本 Agent 准备的私有目录）；Cursor CLI 没有 `--mcp-config` 参数，命令行里看不到属于正常情况。Cursor 按「服务 + 工具」调用 MCP，工具列表里名称形如 <server>-<tool>（例如 agentflow-gate-submit_gate_result）；没直接看到时先列出该服务的工具再调用。"
+	case IsAgentCLI(kind):
+		if rel := agentCLIMCPPaths[kind]; rel != "" {
+			return "这些 MCP 已写入 " + AgentCLILabel(kind) + " 自己读取的 `$HOME/" + rel + "`（HOME 是平台为本 Agent 准备的私有目录），该 CLI 不使用 `--mcp-config` 参数，会以原生工具出现。"
+		}
+	}
+	return "这些 MCP 已按当前执行器的原生方式注入，会以原生工具出现。"
 }
 
 var secretPlaceholder = regexp.MustCompile(`\$\{secret:([^}]+)\}`)

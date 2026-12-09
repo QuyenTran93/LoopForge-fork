@@ -283,7 +283,7 @@ func TestEvolutionSOPAutoBatchOptimizationTriggersAtBatchSize(t *testing.T) {
 
 	select {
 	case prompt := <-promptSeen:
-		if !strings.Contains(prompt, "reduce token") || !strings.Contains(prompt, "438500") {
+		if !strings.Contains(prompt, "减少 Token 消耗") || !strings.Contains(prompt, "438500") {
 			t.Fatalf("expected improver prompt to include token preference and batch token stats, got: %s", prompt)
 		}
 	case <-time.After(3 * time.Second):

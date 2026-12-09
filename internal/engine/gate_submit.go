@@ -78,7 +78,7 @@ func applyGateResult(result *domain.GateResult, rejectTarget string) (error, str
 
 func appendSubmitGateInstruction(prompt, rejectTarget string, retry bool) string {
 	if retry {
-		return "No valid node terminal state was received. Do not re-run the task or reply with text only; call submit_gate_result immediately with one of pass, rework, fail, or human plus a concrete reason. When choosing human you must also set actionRequired, stating clearly what needs human confirmation. Only a successful tool call completes this node."
+		return "No valid node terminal state was received. Do not re-run the task or reply with text only; call the submit_gate_result tool of the MCP server agentflow-gate immediately (some CLIs add a server prefix, e.g. mcp__agentflow-gate__submit_gate_result or agentflow-gate_submit_gate_result) with one of pass, rework, fail, or human plus a concrete reason. When choosing pass or human you may submit a routing label in route. When choosing human you must also set actionRequired, stating clearly what needs human confirmation. Only a successful tool call completes this node."
 	}
 	reworkInstruction := "- rework: there are issues the upstream node should fix; the platform will automatically send the work back to that node;"
 	if strings.TrimSpace(rejectTarget) == "" {
@@ -90,11 +90,11 @@ func appendSubmitGateInstruction(prompt, rejectTarget string, retry bool) string
 
 # Node terminal state is required
 
-When the task is done you must call the MCP tool submit_gate_result with exactly one terminal state:
-- pass: the task completed normally; the platform advances to downstream nodes;
+When the task is done you must call the submit_gate_result tool provided by the MCP server agentflow-gate (some CLIs add a server prefix, e.g. mcp__agentflow-gate__submit_gate_result or agentflow-gate_submit_gate_result; use the actual name in your current tool list) with exactly one terminal state:
+- pass: the task completed normally; the platform advances to downstream nodes automatically following route (if any);
 %s
 - fail: this node cannot complete or hit an unrecoverable error; the platform marks failure directly without rejecting upstream;
-- human: you cannot judge reliably, or a person must decide; the platform pauses and awaits human confirmation; actionRequired is required and must state clearly what the human must confirm or decide.
+- human: you cannot judge reliably, or a person must decide; the platform pauses and awaits human confirmation; actionRequired is required and must state clearly what the human must confirm or decide. You may also submit route; it is followed only after a human approves, and is discarded if the work is sent back upstream.
 
-Choose based on the real situation: do not treat fail as rework, and do not use human to hide a clear failure. reason must explain the factual basis for the terminal state; for rework, actionRequired may spell out the rework requirements; findings and evidence are optional. Do not replace the tool call with a report or final reply. Only a successful tool call completes this node.`, reworkInstruction)
+Choose based on the real situation: do not treat fail as rework, and do not use human to hide a clear failure. reason must explain the factual basis for the terminal state; for rework, actionRequired may spell out the rework requirements; findings and evidence are optional. Do not replace the tool call with a report or final reply. If the node has no custom deliverable file configured and the conclusion cites the knowledge base, output the complete conclusion containing the [[knowledge:<id>]] markers as the final reply; do not overwrite it with a short acknowledgement after submitting the terminal state. Only a successful tool call completes this node.`, reworkInstruction)
 }

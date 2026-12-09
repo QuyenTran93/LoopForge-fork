@@ -287,6 +287,97 @@ func (h *agentToolGateway) approveNativeTool(ctx context.Context, s *AgentToolSe
 	return nativeToolApprovalResult{Pending: true}
 }
 
+// approveKnowledgeWrite gates potentially mutating knowledge MCP tool calls in
+// interactive Chat turns using the same approval modes and NativeApprovalPanel
+// workflow as native external writes.
+func (h *agentToolGateway) approveKnowledgeWrite(ctx context.Context, s *AgentToolSession, toolName string, rawArgs json.RawMessage) (string, bool) {
+	if s == nil {
+		return "Missing session context; the knowledge base write was rejected", false
+	}
+	if s.ExecMode.AutoWrite && !s.ExecMode.ReviewWrites {
+		return "", true
+	}
+	var compact bytes.Buffer
+	if len(rawArgs) == 0 || string(bytes.TrimSpace(rawArgs)) == "null" {
+		compact.WriteString("{}")
+	} else if json.Compact(&compact, rawArgs) != nil {
+		compact.WriteString("{}")
+	}
+	input := compact.Bytes()
+
+	if s.ExecMode.ReviewWrites {
+		review := reviewAssistantAction(
+			withAssistantApprovalReviewer(ctx, s.approvalReviewer),
+			toolName,
+			"Knowledge base MCP write operation ("+toolName+")",
+			map[string]any{"tool": toolName, "arguments": json.RawMessage(input)},
+		)
+		if review.allows() {
+			return "", true
+		}
+		return nativeReviewRefusal(review), false
+	}
+
+	generation := ""
+	if s.ctx != nil {
+		generation = assistantControlScopeFrom(s.ctx).GenerationID
+	}
+	if h.repo == nil || s.ChatSessionID == "" || s.ChatOwnerID == 0 || generation == "" {
+		return "This operation may write to an external knowledge base, but there is no interactive approval context, so it was rejected; confirm with the user first and then retry", false
+	}
+	phase := nativeApprovalPhase(s.Token)
+	callID := fmt.Sprintf("kbw-%d", time.Now().UTC().UnixNano())
+	id := nativeApprovalPhase(s.Token + "/" + callID)
+	item := domain.AssistantNativeApproval{
+		ID:           id,
+		GenerationID: generation,
+		ActorID:      s.UserID,
+		Tool:         toolName,
+		Summary:      "Knowledge base write operation: " + toolName,
+		Input:        input,
+	}
+	if err := h.repo.CreateNativeApproval(s.ChatOwnerID, s.ChatSessionID, phase, item); err != nil {
+		return "Could not create the knowledge base write approval request; the operation was not executed", false
+	}
+	if !h.nativeToolTurnActive(ctx, s) {
+		_ = h.repo.ReleaseNativeApprovals(s.ChatOwnerID, s.ChatSessionID, generation, phase)
+		return "This turn has ended; the knowledge base write approval is no longer valid", false
+	}
+	if s.Notify != nil {
+		s.Notify("native_approval", map[string]string{"id": item.ID})
+	}
+
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.NewTimer(nativeApprovalWait)
+	defer deadline.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			_ = h.repo.DecideNativeApproval(s.ChatOwnerID, s.UserID, s.ChatSessionID, item.ID, "deny")
+			return "The session was cancelled; the knowledge base write was not executed", false
+		case <-deadline.C:
+			_ = h.repo.DecideNativeApproval(s.ChatOwnerID, s.UserID, s.ChatSessionID, item.ID, "deny")
+			return "Timed out waiting for the user to approve the knowledge base write; the operation was not executed; tell the user what needs confirmation", false
+		case <-ticker.C:
+			if !h.nativeToolTurnActive(ctx, s) {
+				_ = h.repo.DecideNativeApproval(s.ChatOwnerID, s.UserID, s.ChatSessionID, item.ID, "deny")
+				return "This turn has ended; the knowledge base write was not executed", false
+			}
+			cur, ok := h.repo.NativeApproval(s.ChatOwnerID, s.ChatSessionID, item.ID)
+			if !ok {
+				return "The approval record is no longer valid; the knowledge base write was not executed", false
+			}
+			switch cur.Decision {
+			case "allow":
+				return "", true
+			case "deny":
+				return "The user rejected this knowledge base write; do not retry another way; ask the user how to proceed", false
+			}
+		}
+	}
+}
+
 // nativeReviewRefusal tells the agent why assisted mode declined a command.
 // The reviewer's own texts for an unavailable review still mention a manual
 // confirmation used by platform drafts; native commands have none.

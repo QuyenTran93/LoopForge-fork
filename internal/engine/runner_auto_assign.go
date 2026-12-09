@@ -136,7 +136,7 @@ func (e *Engine) candidateSupportsSandbox(c autoAssignCandidate, driver string) 
 	return c.runner.SupportsNativeSandbox(driver)
 }
 
-func (e *Engine) prepareAutoAssign(ctx context.Context, wf domain.WorkflowDefinition, ec domain.TelemetryContext, repositories []domain.RepositoryContext, input string) ([]autoAssignCandidate, domain.SandboxProfile, string, error) {
+func (e *Engine) prepareAutoAssign(ctx context.Context, wf domain.WorkflowDefinition, ec domain.TelemetryContext, repositories []domain.RepositoryContext, input string, preflight bool) ([]autoAssignCandidate, domain.SandboxProfile, string, error) {
 	var profile domain.SandboxProfile
 	if !wf.AutoSelectSandbox {
 		var ok bool
@@ -161,20 +161,22 @@ func (e *Engine) prepareAutoAssign(ctx context.Context, wf domain.WorkflowDefini
 		}
 		return nil, profile, "", fmt.Errorf("Project has no available online executor machine; start a platform executor or share an online machine")
 	}
-	if err := e.assignSOPWorkBranches(ctx, ec, repositories, input, time.Now().UTC(), candidates); err != nil {
-		return nil, profile, "", err
-	}
-	// Repository naming can add a strict branch creation requirement.
-	var branchIncompatible error
-	candidates = slices.DeleteFunc(candidates, func(candidate autoAssignCandidate) bool {
-		if err := autoAssignRunnerCapabilities(candidate.runner, wf, ec, repositories); err != nil {
-			branchIncompatible = err
-			return true
+	if !preflight {
+		if err := e.assignSOPWorkBranches(ctx, ec, repositories, input, time.Now().UTC(), candidates); err != nil {
+			return nil, profile, "", err
 		}
-		return false
-	})
-	if len(candidates) == 0 {
-		return nil, profile, "", fmt.Errorf("No online executor machine can run this LOOP: %w", branchIncompatible)
+		// Repository naming can add a strict branch creation requirement.
+		var branchIncompatible error
+		candidates = slices.DeleteFunc(candidates, func(candidate autoAssignCandidate) bool {
+			if err := autoAssignRunnerCapabilities(candidate.runner, wf, ec, repositories); err != nil {
+				branchIncompatible = err
+				return true
+			}
+			return false
+		})
+		if len(candidates) == 0 {
+			return nil, profile, "", fmt.Errorf("No online executor machine can run this LOOP: %w", branchIncompatible)
+		}
 	}
 	var selection string
 	if wf.AutoSelectSandbox {
@@ -190,7 +192,7 @@ func (e *Engine) prepareAutoAssign(ctx context.Context, wf domain.WorkflowDefini
 		var err error
 		profile, selection, err = e.selectSOPSandboxForTargets(ctx, wf, selectorEC, repositories, input, "", func(profile domain.SandboxProfile) bool {
 			return slices.ContainsFunc(candidates, func(c autoAssignCandidate) bool { return e.candidateSupportsSandbox(c, profile.Driver) })
-		}, nil)
+		}, nil, preflight)
 		if err != nil {
 			return nil, profile, "", err
 		}

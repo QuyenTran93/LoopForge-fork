@@ -251,7 +251,7 @@ func (h *catalogHandlers) executorModels(c *gin.Context) {
 			id = "claude"
 		}
 		catalog := catalogs[id]
-		key, _ := assistantEngineCredential(user, engineID)
+		key, baseURL := assistantEngineCredential(user, engineID)
 		status := statuses[engineID]
 		catalog.Configured = status.Configured
 		catalog.Personal = key != ""
@@ -263,6 +263,10 @@ func (h *catalogHandlers) executorModels(c *gin.Context) {
 		catalogs[id] = catalog
 		models, _ := assistantDiscoveredModelsFor(c.Request.Context(), user, engineID)
 		if len(models) == 0 {
+			if engineID != assistantEngineCodeBuddy && !assistantUsesBuiltinModels(user, engineID) {
+				catalog.Models = []executorModelInfo{}
+				catalogs[id] = catalog
+			}
 			continue
 		}
 		// Discovered personal catalogs keep source=personal even when a runner
@@ -286,7 +290,7 @@ func (h *catalogHandlers) executorModels(c *gin.Context) {
 				ID:      model.ID,
 				Name:    name,
 				Family:  assistantModelFamily(model.ID, engineID),
-				Efforts: effortOptions(assistantModelEffortsForBaseURL(modelID, personal, kimiBaseURL)),
+				Efforts: effortOptions(assistantModelEffortsForBaseURL(modelID, personal, baseURL)),
 			})
 		}
 		if len(catalog.Models) > 0 {

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -8,7 +9,6 @@ import (
 
 	"agentflow/internal/apperr"
 	"agentflow/internal/domain"
-	"agentflow/internal/repo"
 )
 
 // assignWorkBranches gives every repository without a branch the first
@@ -63,6 +63,9 @@ func (e *Engine) StartWithRepositories(ctx context.Context, workflowID, input st
 	wf, ok := e.repo.Workflow(workflowID)
 	if !ok {
 		return domain.Run{}, fmt.Errorf("workflow not found")
+	}
+	if wf.Status == "archived" {
+		return domain.Run{}, apperr.New(apperr.Conflict, "This LOOP is archived; restore it or choose another one first")
 	}
 	if executionContext.SharedScheduleID != "" {
 		version, err := e.repo.SharedScheduleVersion(executionContext.SharedScheduleID, executionContext.SharedScheduleVersion)
@@ -139,16 +142,8 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 			return domain.Run{}, apperr.New(apperr.Forbidden, "Private LOOPs can only run in their own project")
 		}
 	}
-	wf = defaultWorkflowSandboxProfile(wf)
-	wf, err := configureBaselineAlignCLI(wf)
+	wf, err := e.prepareWorkflowForRun(wf)
 	if err != nil {
-		return domain.Run{}, err
-	}
-	wf, err = domain.AttachPreviewBuild(wf)
-	if err != nil {
-		return domain.Run{}, err
-	}
-	if err := validate(wf); err != nil {
 		return domain.Run{}, err
 	}
 	var workspaceSandboxID string
@@ -170,35 +165,33 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 		}
 	}
 	if !workspace && executionContext.ParentRunID == "" && executionContext.WorkspaceRunID != "" {
-		owner, err := e.sopConversationWorkspace(executionContext)
+		workspaceSandboxID, err = e.bindSOPConversationWorkspace(&executionContext, repositories)
 		if err != nil {
 			return domain.Run{}, err
 		}
-		if domain.TerminalRunStatus(owner.Status) || owner.CancelRequested {
-			return domain.Run{}, fmt.Errorf("Conversation workspace ended")
-		}
-		workspaceSandboxID = owner.WorkflowSnapshot.SandboxProfileID
-		executionContext.ExecutionRunnerID = e.defaultExecutionRunner(owner)
-		if executionContext.ExecutionRunnerID != "" {
-			runner, ok := e.repo.Runner(executionContext.ExecutionRunnerID)
-			if !ok || !runner.SupportsWorkspaceOwnerPreparation() || owner.ExecutionContext.RunnerWorkspaceLayout != domain.RunnerWorkspaceLayoutShared {
-				return domain.Run{}, fmt.Errorf("Original executor machine or workspace does not support shared checkout directories; update the executor and reopen the workspace")
-			}
-			if runner.OwnerUserID > 0 && !e.repo.CanUseRunner(runner, executionContext.ProjectID, executionContext.ResponsibleUserID) {
-				return domain.Run{}, apperr.New(apperr.Forbidden, repo.ErrRunnerProjectDenied.Error())
-			}
-			if len(repositories) > 0 && !runner.SupportsConversationSOPWorkspace() {
-				return domain.Run{}, fmt.Errorf("Reusing a conversation repository checkout requires executor machine version %s", domain.RunnerVersionConversationSOPWorkspace)
-			}
-		}
-		executionContext.ExecutionPinned = true
-		executionContext.ExecutionPool = ""
 	}
 	autoAssign := e.selectSOPExecutionTarget(&executionContext, !workspace)
+	routed := false
+	if !workspace && !autoAssign {
+		if executionContext.ParentRunID == "" && executionContext.WorkspaceRunID == "" && !executionContext.ExecutionPinned {
+			for _, ignored := range e.repo.IgnoredRunnerPreferences(executionContext.ResponsibleUserID, executionContext.ProjectID) {
+				executionContext.ExecutionIgnoredPreference = append(executionContext.ExecutionIgnoredPreference,
+					fmt.Sprintf("Ignored %s default machine %s: %s", ignored.Scope, cmp.Or(ignored.RunnerName, ignored.RunnerID), ignored.Reason))
+			}
+			if len(executionContext.ExecutionIgnoredPreference) > 0 && executionContext.ExecutionTargetReason == "" {
+				executionContext.ExecutionTargetReason = strings.Join(executionContext.ExecutionIgnoredPreference, "; ")
+			}
+		}
+		before := executionContext.ExecutionRunnerID
+		if err := e.preflightSOPExecution(&executionContext, wf); err != nil {
+			return domain.Run{}, err
+		}
+		routed = executionContext.ExecutionRunnerID != before
+	}
 	// When the resolved default machine cannot run a required CLI but another
 	// usable online runner can, fall through to project auto-assign ranking.
 	// Pinned conversation workspaces and explicit auto mode are unchanged.
-	if !workspace && !autoAssign && !executionContext.ExecutionPinned &&
+	if !workspace && !autoAssign && !routed && !executionContext.ExecutionPinned &&
 		executionContext.ParentRunID == "" && executionContext.WorkspaceRunID == "" &&
 		e.rerouteSOPToExecutorCapableRunner(&executionContext, wf) {
 		autoAssign = true
@@ -215,9 +208,9 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 	case workspace:
 		profile, err = e.repo.ConversationSandbox(executionContext.ProjectID, wf.SandboxProfileID)
 	case autoAssign:
-		candidates, profile, sandboxSelection, err = e.prepareAutoAssign(ctx, wf, executionContext, repositories, input)
+		candidates, profile, sandboxSelection, err = e.prepareAutoAssign(ctx, wf, executionContext, repositories, input, false)
 	case wf.AutoSelectSandbox:
-		profile, sandboxSelection, err = e.selectSOPSandbox(ctx, wf, &executionContext, repositories, input, workspaceSandboxID)
+		profile, sandboxSelection, err = e.selectSOPSandbox(ctx, wf, &executionContext, repositories, input, workspaceSandboxID, false)
 	default:
 		var ok bool
 		if profile, ok = e.repo.Sandbox(wf.SandboxProfileID); !ok {
@@ -279,6 +272,7 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 	}
 	executionContext.RunID, executionContext.TraceID, executionContext.WorkflowID, executionContext.WorkflowVersion = id, id, workflowID, wf.Version
 	wf.SandboxSnapshot = sandbox
+	wf.RoutingRoleFingerprints = captureRoutingRoleFingerprints(e.repo, wf)
 	var canaryNames []string
 	if !workspace {
 		executionContext.EvolutionCanaryIDs, canaryNames = e.assignEvolutionCanaries(id, wf, executionContext)
@@ -307,6 +301,12 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 		e.event(&r, "", "workspace.created", "Conversation workspace created")
 	} else {
 		e.event(&r, "", "run.started", "Pipeline started")
+		for _, note := range executionContext.ExecutionIgnoredPreference {
+			e.event(&r, "", domain.RunEventPreferenceIgnored, note)
+		}
+		if routed {
+			e.event(&r, "", domain.RunEventAutoRouted, executionContext.ExecutionTargetReason)
+		}
 		if sandboxSelection != "" {
 			e.event(&r, "", domain.RunEventSandboxSelected, sandboxSelection)
 		}

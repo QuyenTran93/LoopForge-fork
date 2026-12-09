@@ -110,6 +110,9 @@ func (s *Service) chatMember(bot domain.NotificationBot, sender string) (domain.
 	if !ok {
 		return user, "The bound platform account is unavailable"
 	}
+	if user.Disabled() {
+		return user, "绑定的平台账号已停用"
+	}
 	project, ok := s.Store.Project(bot.ProjectID)
 	if !ok {
 		return user, "The bot's project does not exist"

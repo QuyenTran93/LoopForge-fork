@@ -78,7 +78,7 @@ func TestSelectSOPSandboxSkipsDockerWhenRunnerLacksIt(t *testing.T) {
 	wf := domain.WorkflowDefinition{ProjectID: "platform", AutoSelectSandbox: true}
 	ec := domain.TelemetryContext{ProjectID: "platform", ExecutionRunnerID: runner.ID, ExecutionPinned: true}
 	e.SelectSOPSandbox = func(context.Context, SOPSandboxSelection) string { return repo.TestNativeSandboxID }
-	profile, _, err := e.selectSOPSandbox(context.Background(), wf, &ec, nil, "", "")
+	profile, _, err := e.selectSOPSandbox(context.Background(), wf, &ec, nil, "", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,12 +1,14 @@
 ---
 id: 2026-12-08-runner-agent-done-finish
 title: "Runner: kết thúc bước khi agent đã nộp kết quả cuối, không để dev server nền làm treo LOOP"
-status: active
+status: done
 parent_issue: issue-1796315744909848892
 plan_run: run-1796717608926609172
 supersedes:
 ---
 # Runner: kết thúc bước khi agent đã nộp kết quả cuối, không để dev server nền làm treo LOOP
+
+> **Cập nhật 2026-12-09 — done.** D1, D2, D3, D6, D7 merge qua fork PR #2–#5, #9; D8, D9, D10 merge qua upstream `puma2k/LoopForge#36` (`b8e62a8`); D4, D5 bị thay bằng cơ chế drain `SOPDrainDeadline` của upstream (không làm). Không còn hạng mục mở.
 
 > Plan cũ (run `run-1796316046764320689`) không lưu được `fix-plan.md` ra ngoài workspace. Bản này viết lại toàn bộ dựa trên code `origin/main@a2a5620` (2026-12-08). D1, D2, D6, D7 đã merge; không tạo lại issue cho chúng.
 

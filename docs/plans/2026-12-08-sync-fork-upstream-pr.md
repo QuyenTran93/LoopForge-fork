@@ -1,12 +1,14 @@
 ---
 id: 2026-12-08-sync-fork-upstream-pr
 title: "Đồng bộ hai chiều QuyenTran93/LoopForge-fork ↔ puma2k/LoopForge (main) bằng PR"
-status: active
+status: done
 parent_issue: issue-1796742623749640884
 plan_run: run-1796742626587963481
 supersedes:
 ---
 # Đồng bộ hai chiều QuyenTran93/LoopForge-fork ↔ puma2k/LoopForge (main) bằng PR
+
+> **Cập nhật 2026-12-09 — done.** D1 xong qua fork PR #11; PR #12 đóng không merge; D2 xong qua `puma2k/LoopForge#34`–`#36`. Không còn hạng mục mở.
 
 ## Bối cảnh & phân tích
 

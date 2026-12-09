@@ -1,7 +1,7 @@
 ---
 id: 2026-12-08-issue-dependencies
 title: "Dependency giữa các issue để tác vụ định kỳ chọn đúng yêu cầu xử lý"
-status: active
+status: superseded
 parent_issue: issue-1796316522328876151 (#2)
 plan_run: run-1796724723413055981
 supersedes:
@@ -9,6 +9,14 @@ supersedes:
 # Dependency giữa các issue để tác vụ định kỳ chọn đúng yêu cầu xử lý
 
 > Phân tích dựa trên code `origin/main@ce2f3f4` (2026-12-08). Yêu cầu này chỉ tạo requirement + plan, **chưa dispatch**.
+
+> **Superseded** bởi [`2026-12-09-issue-dependencies-finish`](2026-12-09-issue-dependencies-finish.md).
+
+## Cập nhật 2026-12-09
+- **D1 đã merge** qua fork PR #8 (`b153af3`), nhưng sau đó không chỗ nào gọi: luật và shape `DependencyStatus` của D1 bị thay bởi thiết kế upstream. Code D1 sẽ được gỡ (D5 của plan mới).
+- **D2–D4 phần lớn do upstream Tencent `7dc29d5` (#1932, "需求拆解与依赖编排") làm**, vào fork qua PR #11 và sync `puma2k/LoopForge#34`–`#35`, theo thiết kế riêng: field `dependsOn` (không phải `dependsOnIssueIds`) kèm `parentId` và `autoDispatch`; luật `UnmetIssuePrerequisites` ("đã xong" = done/closed; cancelled vẫn chặn; bị xoá thì không chặn); validate `ValidateIssueRelations` trả 400; `null` giữ giá trị cũ; sync tracker giữ field; đổi dependency ghi lịch sử; tác vụ định kỳ bỏ qua issue chưa đủ điều kiện; drawer/danh sách hiện lý do chờ (tính ở client); tài liệu tiếng Trung `docs/api/collaboration.md`.
+- **Phần còn thiếu chuyển sang plan mới**: trường `unmetPrerequisites` trong API + mô tả MCP; blocker dependency của tác vụ định kỳ (job vẫn `success`); UI bảng tác vụ định kỳ + bản dịch tiếng Việt còn thiếu; openapi + tài liệu EN/VI + hướng dẫn `plan-issue-creator`; gỡ code chết của D1. D5 cũ (tài liệu) gộp vào D4 của plan mới.
+- Các quyết định dưới đây về `dependsOnIssueIds`, luật MR-merged và `DependencyStatus` **không còn hiệu lực**; giữ lại để tra cứu.
 
 ## Bối cảnh & phân tích
 

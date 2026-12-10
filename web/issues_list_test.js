@@ -99,4 +99,19 @@ assert.strictEqual(ctx.issueKeyColumnWidth([{ key: 'AF-1036' }]), '96px');
 assert.strictEqual(ctx.issueKeyColumnWidth([{ key: '1010000000100012345' }]), '120px');
 assert.strictEqual(ctx.issueKeyColumnWidth([{ key: '10100000001000123456789012' }]), '120px');
 
+// 前置 chip：未完成数取自服务端 unmetPrerequisites（relation=dependency），客户端不再自己算。
+ctx.lfT = zh => zh;
+ctx.issueStatusLabel = s => s;
+ctx.state = { data: { issues: [
+  { id: 'a', projectId: 'p1', key: 'AF-1', number: 1, title: 'A', status: 'in_progress' },
+  { id: 'b', projectId: 'p1', key: 'AF-2', number: 2, title: 'B', status: 'backlog', dependsOn: ['a'] },
+] } };
+vm.runInContext(slice('function issueStatusCompleted(', 'function closedTrackerHint('), ctx);
+vm.runInContext(slice('function issueRelationChips(', 'function issueListProgress('), ctx);
+const depIssue = ctx.state.data.issues[1];
+let relChip = ctx.issueRelationChips({ ...depIssue, unmetPrerequisites: [{ id: 'a', number: 1, title: 'A', status: 'in_progress', relation: 'dependency' }] });
+assert.ok(relChip.includes('tone-warn') && relChip.includes('>前置 0/1<'), relChip);
+relChip = ctx.issueRelationChips(depIssue);
+assert.ok(relChip.includes('tone-neutral') && relChip.includes('>前置 1/1<'), relChip);
+
 console.log('issues list markup ok');

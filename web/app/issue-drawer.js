@@ -802,7 +802,7 @@ function issueBreakdownSection(issue){
   const reason=issuePrerequisiteBlockReason(issue);
   const note=reason?`<p class="issue-breakdown-note is-blocked">${escapeHTML(reason)}${issue.autoDispatch?escapeHTML(lfT('。全部完成后自动启动 LOOP','. The LOOP starts automatically once they finish')):''}</p>`
     :(children.length||deps.length)?`<p class="issue-breakdown-note">${escapeHTML(issue.autoDispatch&&!latestIssueTask(issue)?lfT('前置需求已全部完成，平台会自动启动 LOOP','All prerequisites finished; the platform starts the LOOP automatically'):lfT('前置需求已全部完成，可以启动 LOOP','All prerequisites finished; the LOOP can start'))}</p>`:'';
-  return `<h3 class="issue-breakdown-head">${lfT('需求拆解','Requirement breakdown')}</h3><div class="issue-breakdown">${parent?group(lfT('父需求','Parent requirement'),[parent]):''}${group(lfT(`子需求（已完成 ${finished}/${children.length}）`,`Child requirements (${finished}/${children.length} finished)`),children)}${group(lfT('前置需求（必须先完成）','Prerequisites (must finish first)'),deps)}${note}</div>`;
+  return `<h3 class="issue-breakdown-head">${lfT('需求拆解','Requirement breakdown')}</h3><div class="issue-breakdown">${parent?group(lfT('父需求','Parent requirement'),[parent]):''}${group(lfT(`子需求（已完成 ${finished}/${children.length}）`,`Child requirements (${finished}/${children.length} finished)`,`Yêu cầu con (đã hoàn tất ${finished}/${children.length})`),children)}${group(lfT('前置需求（必须先完成）','Prerequisites (must finish first)'),deps)}${note}</div>`;
 }
 function clarifyHistoryHTML(c){
   const rows=[];

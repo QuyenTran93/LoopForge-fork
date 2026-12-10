@@ -691,38 +691,35 @@ esac
                 self.assertEqual(env.read_text(), configured)
 
     def test_start_pull_reapplies_schema_extensions_after_containers_are_up(self):
+        # Numbered migrations (001 generated columns, 033/038/043/044 catalog
+        # updates) are applied by the platform at boot via schema_migrations;
+        # see docs/deployment.md. After the containers are up, the pull only
+        # replays the INSERT IGNORE seed, so an upgraded catalog is not rewritten
+        # a second time by the installer.
         self.assert_success(self.install())
         (self.root / 'docker.log').unlink()
+        (self.root / 'mysql.log').unlink(missing_ok=True)
         result = subprocess.run([self.shell(), 'start.sh', 'pull'], cwd=self.root, env=dict(self.environ, MOCK_COLUMN_COUNT='0'), text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         log = (self.root / 'docker.log').read_text()
         sql = (self.root / 'mysql.log').read_text()
-        self.assertIn('Installed: run_telemetry.adapter', result.stdout)
-        self.assertIn('Installed: run_logs.level', result.stdout)
-        self.assertIn('ALTER TABLE run_telemetry', sql)
-        self.assertIn('ALTER TABLE run_logs', sql)
         self.assertIn('INSERT IGNORE', sql)
         self.assertNotIn('DROP TABLE IF EXISTS dockerfiles', sql)
-        # The Open MR node of the code delivery LOOPs is replayed too, instead
-        # of waiting for an operator to run migration 033 by hand.
-        self.assertIn('JSON_ARRAY_APPEND', sql)
-        self.assertIn('git credential fill', sql)
-        self.assertLess(sql.index('JSON_ARRAY_APPEND'), sql.index('SET @new_mr_auth'))
-        self.assertLess(sql.index('SET @new_mr_auth'), sql.index('-- Align shipped template names'))
-        # An upgraded catalog also gets the product review's rework target;
-        # the INSERT IGNORE seed cannot change the existing template row.
-        self.assertLess(sql.index('-- Align shipped template names'), sql.index("'$.Workflow.nodes[2].rejectTo', 'design'"))
-        # Recreated containers come first; the old volume then gets the columns.
+        for replayed_by_boot in ('ALTER TABLE run_telemetry', 'ALTER TABLE run_logs', 'JSON_ARRAY_APPEND', 'SET @new_mr_auth', '-- Align shipped template names'):
+            self.assertNotIn(replayed_by_boot, sql)
+        # Recreated containers come first; the old volume then gets the seed.
         self.assertLess(log.index('up -d --no-build --wait'), log.index('exec -T mysql'))
 
     def test_live_install_fixture_copies_every_replayed_migration(self):
         # test-install-live.sh runs install.sh from a trimmed copy of the repo,
-        # so each migration the installer replays has to be in its copy list.
+        # so each SQL file the installer replays has to be in its copy list.
+        extensions = (ROOT / 'scripts/install-schema-extensions.sh').read_text()
+        self.assertIn('migrations/seed/*.sql', extensions)
         replayed = set()
         for name in ('install-schema-extensions.sh', 'install-observability-schema.sh'):
             replayed.update(re.findall(r'migrations/(\d{3}_[\w-]+\.sql)', (ROOT / 'scripts' / name).read_text()))
-        self.assertIn('043_loop_terminology.sql', replayed)
         live = (ROOT / 'scripts/test-install-live.sh').read_text()
+        self.assertIn('cp migrations/seed/*.sql "$fixture/migrations/seed/"', live)
         copy = re.search(r'^\s*cp (migrations/\d{3}_.*?)"\$fixture/migrations/"', live, re.M | re.S)
         self.assertIsNotNone(copy, 'test-install-live.sh no longer copies migrations into the fixture')
         copied = set(re.findall(r'migrations/(\d{3}_[\w-]+\.sql)', copy.group(1)))
@@ -826,11 +823,19 @@ esac
         self.assertEqual((self.root / 'mysql.log').read_text(), migration.read_text())
 
     def test_start_pull_names_the_migration_when_columns_cannot_be_checked(self):
+        # Boot owns migration 001; the optional column check fails and names
+        # the migration whenever the generated columns cannot be confirmed.
         self.assert_success(self.install())
-        result = subprocess.run([self.shell(), 'start.sh', 'pull'], cwd=self.root, env=dict(self.environ, MOCK_COLUMN_COUNT='?'), text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=15)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Could not inspect run_telemetry.adapter', result.stderr)
-        self.assertIn('migrations/001_run_obs_generated_columns.sql', result.stderr)
+        for count in ('?', '0'):
+            with self.subTest(column_count=count):
+                result = subprocess.run([self.shell(), 'scripts/install-observability-schema.sh'], cwd=self.root, env=dict(self.environ, MOCK_COLUMN_COUNT=count), text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=15)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Missing: run_telemetry.adapter', result.stderr)
+                self.assertIn('migrations/001_run_obs_generated_columns.sql', result.stderr)
+        result = subprocess.run([self.shell(), 'scripts/install-observability-schema.sh'], cwd=self.root, env=self.environ, text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Already installed: run_telemetry.adapter', result.stdout)
+        self.assertIn('Already installed: run_logs.level', result.stdout)
 
     def test_start_pull_with_nju_mirror_does_not_contact_ghcr_for_platform(self):
         self.assert_success(self.install())

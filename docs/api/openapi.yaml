@@ -6376,13 +6376,13 @@ components:
         externalRef:
           $ref: "#/components/schemas/ExternalRef"
         parentId:
-          type: string
+          type: [string, "null"]
           description: >-
             Parent requirement id in the same project (a LoopForge issue id such as issue-123…, never a display number like
             #12). The parent waits for its unfinished, non-cancelled children. On update, omitting the field or sending null keeps the
             stored value; "" clears it. Placing a requirement under itself or one of its own descendants is rejected with 400.
         dependsOn:
-          type: array
+          type: [array, "null"]
           maxItems: 50
           items:
             type: string
@@ -6393,7 +6393,7 @@ components:
             projects, more than 50 entries and waiting cycles are rejected with 400. On update, omitting the field or sending null
             keeps the stored list; [] clears it.
         autoDispatch:
-          type: boolean
+          type: [boolean, "null"]
           description: >-
             When true and the requirement declares at least one prerequisite (dependsOn or children), the platform checks
             every 30 seconds and starts the bound LOOP once every prerequisite has completed (task triggerOrigin dependency). On

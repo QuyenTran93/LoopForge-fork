@@ -52,9 +52,27 @@ type Run struct {
 	ArtifactCount     int                 `json:"artifactCount,omitempty"`
 	HumanContext      string              `json:"humanContext,omitempty"`
 	Timing            *RunTiming          `json:"timing,omitempty"`
-	CreatedAt         time.Time           `json:"createdAt"`
-	UpdatedAt         time.Time           `json:"updatedAt"`
-	Revision          int                 `json:"revision"`
+	// Deferral is set only when a node submitted a valid "defer" decision and
+	// the run ended cancelled to wait for other requirements.
+	Deferral  *RunDeferral `json:"deferral,omitempty"`
+	CreatedAt time.Time    `json:"createdAt"`
+	UpdatedAt time.Time    `json:"updatedAt"`
+	Revision  int          `json:"revision"`
+}
+
+// RunDeferral records why a LOOP run ended early to wait for other
+// requirements of its project. The run itself ends cancelled; this record is
+// what distinguishes a deferral from a manual cancel or a failure.
+type RunDeferral struct {
+	// NodeID is the node that submitted the defer decision.
+	NodeID string    `json:"nodeId"`
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
+	// WaitFor holds the resolved issue ids the run waits for.
+	WaitFor []string `json:"waitFor"`
+	// WorkBranches maps repository id to the work branch that already exists
+	// on the remote, so the rerun continues it instead of creating a new one.
+	WorkBranches map[string]string `json:"workBranches,omitempty"`
 }
 
 const RunKindWorkspace = "workspace"
@@ -251,6 +269,10 @@ type GateResult struct {
 	Summary        string        `json:"summary,omitempty"`
 	Findings       []GateFinding `json:"findings,omitempty"`
 	Route          RouteValues   `json:"route,omitempty"`
+	// WaitFor lists the requirements (issue ids or #numbers in the run's
+	// project) a "defer" decision waits for. It is required for defer and
+	// rejected for every other decision.
+	WaitFor []string `json:"waitFor,omitempty"`
 }
 
 // RouteValues accepts either a single label or a list from an agent or script.

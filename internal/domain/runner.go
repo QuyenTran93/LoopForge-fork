@@ -316,6 +316,19 @@ const RunnerVersionExistingWorkBranch = "0.7.0"
 // branch out instead.
 const RunnerVersionCreateNewWorkBranch = "0.9.1"
 
+// RunnerVersionGateDefer is the first runner whose gate MCP server
+// (cmd/agentflow-gate-mcp, shipped with the runner) accepts the "defer"
+// decision with waitFor. It is the runner release that ships D2 of the
+// prerequisite promotion plan (docs/plans/2026-12-10-schedule-prerequisite-
+// promotion-rerun.md): the next release after 0.13.6. Older gate servers reject
+// "defer", so the engine only offers it to runners at or above this version.
+const RunnerVersionGateDefer = "0.13.7"
+
+// SupportsGateDefer reports whether the runner's gate MCP accepts "defer".
+func (r Runner) SupportsGateDefer() bool {
+	return versionAtLeast(r.RunnerVersion, RunnerVersionGateDefer)
+}
+
 type Runner struct {
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`

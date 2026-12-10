@@ -122,11 +122,11 @@ Base the decision on what actually happened. Provide a factual reason in English
 `, tool, rework, deferLine)
 	}
 	if retry {
-		deferNote := ""
+		decisions, deferNote := "pass、rework、fail 或 human", ""
 		if allowDefer {
-			deferNote = "本次运行也可以提交 defer：" + strings.TrimPrefix(gateDeferInstructionZH, "defer：")
+			decisions, deferNote = "pass、rework、fail、human 或 defer", "选择 "+gateDeferInstructionZH
 		}
-		return "刚才没有收到有效的节点终态。不要重复执行任务，也不要只输出文字；请立刻调用 MCP 服务 agentflow-gate 的工具 submit_gate_result（不同 CLI 中可能带服务前缀，如 mcp__agentflow-gate__submit_gate_result、agentflow-gate_submit_gate_result 或 Cursor 中的 agentflow-gate-submit_gate_result），提交 pass、rework、fail 或 human 之一以及具体 reason。选择 pass 或 human 时可在 route 中提交路由标签。选择 human 时还必须填写 actionRequired，明确需要人工确认什么。工具列表里没直接看到时，先列出 MCP 服务 agentflow-gate 的工具再调用；不要根据进程命令行有没有 --mcp-config 判断工具是否存在，部分 CLI 从 HOME 下的配置文件加载 MCP。只有工具调用成功才算完成本节点。" + deferNote
+		return "刚才没有收到有效的节点终态。不要重复执行任务，也不要只输出文字；请立刻调用 MCP 服务 agentflow-gate 的工具 submit_gate_result（不同 CLI 中可能带服务前缀，如 mcp__agentflow-gate__submit_gate_result、agentflow-gate_submit_gate_result 或 Cursor 中的 agentflow-gate-submit_gate_result），提交 " + decisions + " 之一以及具体 reason。选择 pass 或 human 时可在 route 中提交路由标签。选择 human 时还必须填写 actionRequired，明确需要人工确认什么。工具列表里没直接看到时，先列出 MCP 服务 agentflow-gate 的工具再调用；不要根据进程命令行有没有 --mcp-config 判断工具是否存在，部分 CLI 从 HOME 下的配置文件加载 MCP。只有工具调用成功才算完成本节点。" + deferNote
 	}
 	deferLine := ""
 	if allowDefer {

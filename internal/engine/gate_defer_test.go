@@ -261,6 +261,20 @@ func TestGateDeferInstructionRequiresIssueAndRunnerSupport(t *testing.T) {
 			}
 		}
 	}
+	for _, tc := range []struct {
+		lang       locale.Language
+		allowDefer bool
+		want       string
+	}{
+		{locale.English, false, "pass, rework, fail, or human"},
+		{locale.English, true, "pass, rework, fail, human, or defer"},
+		{locale.Chinese, false, "pass、rework、fail 或 human 之一"},
+		{locale.Chinese, true, "pass、rework、fail、human 或 defer 之一"},
+	} {
+		if retry := appendSubmitGateInstruction(tc.lang, "task", "", true, tc.allowDefer); !strings.Contains(retry, tc.want) {
+			t.Fatalf("lang=%s allowDefer=%v retry decisions miss %q:\n%s", tc.lang, tc.allowDefer, tc.want, retry)
+		}
+	}
 	if with := appendSubmitGateInstruction(locale.English, "task", "", false, true); !strings.Contains(with, "- "+gateDeferInstructionEN) {
 		t.Fatalf("English instruction misses the exact defer line:\n%s", with)
 	}
@@ -342,3 +356,62 @@ var errTestProbe = &probeError{}
 type probeError struct{}
 
 func (*probeError) Error() string { return "probe failed" }
+
+// A run write that fails after the dependency was recorded takes back exactly
+// what the defer added, so the issue never keeps a dependency whose run did
+// not end.
+func TestRevertGateDeferRemovesOnlyTheDeferPatch(t *testing.T) {
+	t.Parallel()
+	e, s, _ := deferTestEngine(t, "", false)
+	if _, err := s.PatchIssue("issue-a", func(issue *domain.Issue) error {
+		issue.DependsOn = []string{"issue-d"}
+		issue.AppendOperation(domain.IssueOperation{Actor: "alice", Action: "edit", Detail: "before"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	result := &domain.GateResult{Decision: "defer", Reason: "needs #2", WaitFor: []string{"#2", "issue-d"}}
+	patch, waited, err := e.recordGateDefer("issue-a", result, time.Now().UTC(), locale.English)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(waited) != 1 || waited[0].ID != "issue-b" || strings.Join(patch.added, ",") != "issue-b" {
+		t.Fatalf("waited=%v patch=%+v", waited, patch)
+	}
+	recorded, _ := s.Issue("issue-a")
+	if strings.Join(recorded.DependsOn, ",") != "issue-d,issue-b" || recorded.Operations[len(recorded.Operations)-1].Action != "defer" {
+		t.Fatalf("recorded = %v %+v", recorded.DependsOn, recorded.Operations)
+	}
+	// A person edits the issue between the defer and the failed run write.
+	if _, err := s.PatchIssue("issue-a", func(issue *domain.Issue) error {
+		issue.DependsOn = append(issue.DependsOn, "issue-c")
+		issue.AppendOperation(domain.IssueOperation{Actor: "bob", Action: "edit", Detail: "after"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.revertGateDefer("issue-a", patch); err != nil {
+		t.Fatal(err)
+	}
+	reverted, _ := s.Issue("issue-a")
+	if strings.Join(reverted.DependsOn, ",") != "issue-d,issue-c" {
+		t.Fatalf("dependsOn after revert = %v", reverted.DependsOn)
+	}
+	var actions []string
+	for _, op := range reverted.Operations {
+		actions = append(actions, op.Actor+":"+op.Action)
+	}
+	if got := strings.Join(actions, ","); got != "alice:edit,bob:edit" {
+		t.Fatalf("operations after revert = %s", got)
+	}
+}
+
+func TestRevertGateDeferPatchKeepsHistoryNonEmpty(t *testing.T) {
+	t.Parallel()
+	op := domain.IssueOperation{At: time.Now().UTC(), Actor: "LoopForge", Action: "defer", Detail: "Deferred, waiting for #2: x"}
+	issue := domain.Issue{DependsOn: []string{"issue-b"}, Operations: []domain.IssueOperation{op}}
+	revertGateDeferPatch(&issue, gateDeferPatch{added: []string{"issue-b"}, operation: op})
+	if len(issue.DependsOn) != 0 || len(issue.Operations) != 1 || issue.Operations[0].Action != "defer_reverted" {
+		t.Fatalf("issue = %+v", issue)
+	}
+}

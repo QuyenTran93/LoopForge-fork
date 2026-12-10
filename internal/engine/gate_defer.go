@@ -90,38 +90,36 @@ func (e *Engine) applyGateDefer(runID string, node domain.WorkflowNode, generati
 		return false, downgradeGateDefer(lang, result, err.Error())
 	}
 	workBranches := deferWorkBranches(run.RepositoryContexts(), probe)
-	var waited []domain.Issue
-	_, err := e.repo.PatchIssue(issueID, func(stored *domain.Issue) error {
-		dependsOn, unmet, err := planGateDefer(*stored, e.repo.ProjectIssues(stored.ProjectID), result.WaitFor, lang)
-		if err != nil {
-			return err
-		}
-		stored.DependsOn, waited = dependsOn, unmet
-		stored.AppendOperation(domain.IssueOperation{Actor: "LoopForge", Action: "defer", Detail: fmt.Sprintf(lang.Text("推迟，等待 %s：%s", "Deferred, waiting for %s: %s"), issueNumberLabels(unmet), result.Reason)})
-		return nil
-	})
-	if err != nil {
-		var rejection gateDeferRejection
-		if !errors.As(err, &rejection) {
-			err = fmt.Errorf(lang.Text("记录前置需求失败：%v", "Could not record the prerequisites: %v"), err)
-		}
-		return false, downgradeGateDefer(lang, result, err.Error())
-	}
-	waitIDs := make([]string, 0, len(waited))
-	for _, dep := range waited {
-		waitIDs = append(waitIDs, dep.ID)
-	}
-	message := "Deferred: waiting for " + issueNumberLabels(waited)
 	now := time.Now().UTC()
-	committed := false
-	var others map[string]bool
-	var children []string
+	var (
+		waited    []domain.Issue
+		patch     gateDeferPatch
+		patchErr  error
+		committed bool
+		message   string
+		waitIDs   []string
+		others    map[string]bool
+		children  []string
+	)
+	// The dependency and the run's end are one decision: the issue is patched
+	// inside the run write, while this run's state lock is held and only once
+	// the node still owns its outcome, and the patch is undone below if the
+	// run write fails. Neither is ever stored without the other.
 	writeErr := e.updateRunErr(runID, func(r *domain.Run) {
 		nr := r.Nodes[node.ID]
 		if !shouldCommitNodeOutcome(*r, nr, generation, attempt, false) {
 			return
 		}
+		patch, waited, patchErr = e.recordGateDefer(issueID, result, now, lang)
+		if patchErr != nil {
+			return
+		}
 		committed = true
+		waitIDs = make([]string, 0, len(waited))
+		for _, dep := range waited {
+			waitIDs = append(waitIDs, dep.ID)
+		}
+		message = "Deferred: waiting for " + issueNumberLabels(waited)
 		copy := *result
 		nr.GateResult = &copy
 		nr.Status, nr.Error, nr.Activity, nr.FinishedAt = "cancelled", "", message, now
@@ -136,13 +134,22 @@ func (e *Engine) applyGateDefer(runID string, node domain.WorkflowNode, generati
 		children = childRunIDs(*r)
 		e.event(r, node.ID, "run.deferred", message)
 	})
-	if writeErr != nil || !committed {
-		// The dependency is already recorded; it stays valid on its own. The
-		// node outcome itself belongs to whoever owns the run now.
-		if writeErr != nil {
-			log.Printf("defer run %s: dependency recorded on %s but the run could not be updated: %v", runID, issueID, writeErr)
+	if patchErr != nil {
+		var rejection gateDeferRejection
+		if !errors.As(patchErr, &rejection) {
+			patchErr = fmt.Errorf(lang.Text("记录前置需求失败：%v", "Could not record the prerequisites: %v"), patchErr)
 		}
+		return false, downgradeGateDefer(lang, result, patchErr.Error())
+	}
+	if !committed {
+		// Another attempt or instance owns the node outcome; nothing was recorded.
 		return true, nil
+	}
+	if writeErr != nil {
+		if err := e.revertGateDefer(issueID, patch); err != nil {
+			log.Printf("defer run %s: run write failed (%v) and the dependency recorded on %s could not be removed: %v", runID, writeErr, issueID, err)
+		}
+		return false, downgradeGateDefer(lang, result, fmt.Sprintf(lang.Text("无法结束本次运行，已撤销记录的前置需求：%v", "The run could not be ended, so the recorded prerequisites were removed again: %v"), writeErr))
 	}
 	e.observe(runID, node.ID, domain.TelemetryEvent{Category: "verification", Name: "gate.defer.accepted", Phase: "finish", Message: message, Attributes: map[string]any{"waitFor": waitIDs, "reason": result.Reason}})
 	e.cancelNodeExecutions(runID, others)
@@ -152,6 +159,84 @@ func (e *Engine) applyGateDefer(runID string, node domain.WorkflowNode, generati
 	e.cancelLiveChildRuns(children)
 	e.finishAt(runID, generation, "cancelled", message)
 	return true, nil
+}
+
+// gateDeferPatch is what recordGateDefer added to an issue, so a failed run
+// write can take exactly that back out again.
+type gateDeferPatch struct {
+	added     []string
+	operation domain.IssueOperation
+}
+
+// recordGateDefer merges the resolved waitFor into the issue's DependsOn and
+// appends the defer operation, revalidating against the current graph. It
+// returns what it added and the requirements still to be delivered.
+func (e *Engine) recordGateDefer(issueID string, result *domain.GateResult, now time.Time, lang locale.Language) (gateDeferPatch, []domain.Issue, error) {
+	var patch gateDeferPatch
+	var waited []domain.Issue
+	_, err := e.repo.PatchIssue(issueID, func(stored *domain.Issue) error {
+		dependsOn, unmet, err := planGateDefer(*stored, e.repo.ProjectIssues(stored.ProjectID), result.WaitFor, lang)
+		if err != nil {
+			return err
+		}
+		prior := map[string]bool{}
+		for _, id := range stored.DependsOn {
+			prior[strings.TrimSpace(id)] = true
+		}
+		patch.added = nil
+		for _, id := range dependsOn {
+			if !prior[id] {
+				patch.added = append(patch.added, id)
+			}
+		}
+		patch.operation = domain.IssueOperation{At: now, Actor: "LoopForge", Action: "defer", Detail: fmt.Sprintf(lang.Text("推迟，等待 %s：%s", "Deferred, waiting for %s: %s"), issueNumberLabels(unmet), result.Reason)}
+		stored.DependsOn, waited = dependsOn, unmet
+		stored.AppendOperation(patch.operation)
+		return nil
+	})
+	if err != nil {
+		return gateDeferPatch{}, nil, err
+	}
+	return patch, waited, nil
+}
+
+// revertGateDefer removes what recordGateDefer added: the new DependsOn
+// entries and the defer operation. Edits made since then are kept.
+func (e *Engine) revertGateDefer(issueID string, patch gateDeferPatch) error {
+	if len(patch.added) == 0 && patch.operation.Action == "" {
+		return nil
+	}
+	_, err := e.repo.PatchIssue(issueID, func(stored *domain.Issue) error {
+		revertGateDeferPatch(stored, patch)
+		return nil
+	})
+	return err
+}
+
+func revertGateDeferPatch(issue *domain.Issue, patch gateDeferPatch) {
+	added := map[string]bool{}
+	for _, id := range patch.added {
+		added[id] = true
+	}
+	kept := issue.DependsOn[:0:0]
+	for _, id := range issue.DependsOn {
+		if !added[strings.TrimSpace(id)] {
+			kept = append(kept, id)
+		}
+	}
+	issue.DependsOn = kept
+	for i := len(issue.Operations) - 1; i >= 0; i-- {
+		op := issue.Operations[i]
+		if op.Actor == patch.operation.Actor && op.Action == patch.operation.Action && op.Detail == patch.operation.Detail && op.At.Equal(patch.operation.At) {
+			issue.Operations = append(issue.Operations[:i:i], issue.Operations[i+1:]...)
+			break
+		}
+	}
+	if len(issue.Operations) == 0 {
+		// The store keeps the previous history when a write carries none, which
+		// would bring the defer operation back; record the undo instead.
+		issue.AppendOperation(domain.IssueOperation{Actor: patch.operation.Actor, Action: "defer_reverted", Detail: patch.operation.Detail})
+	}
 }
 
 // planGateDefer resolves waitFor against the requirement's project and returns

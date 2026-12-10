@@ -106,7 +106,7 @@ func (r *IssuesRepo) DeferredRerunReady(issue domain.Issue) (domain.Task, bool) 
 		return domain.Task{}, false
 	}
 	tasks := payloadList[domain.Task](r.DB, "tasks", "issue_id = ?", issue.ID)
-	deferred, count := DeferredTaskStreak(tasks, r.settledTaskStatus)
+	deferred, count := DeferredTaskStreak(tasks, r.SettledTaskStatus(tasks))
 	if count == 0 || count >= domain.MaxIssueDeferrals {
 		return domain.Task{}, false
 	}
@@ -145,30 +145,59 @@ func DeferredTaskStreak(tasks []domain.Task, status func(domain.Task) string) (l
 	return ordered[0], count
 }
 
-// settledTaskStatus is the task's status with its settled run applied: a task
-// still stored as active or cancelled whose run ended deferred reads as
-// deferred. Runs with an active node, or that no longer exist, keep the stored
-// status.
-func (r *IssuesRepo) settledTaskStatus(task domain.Task) string {
+// SettledTaskStatus returns the status reader DeferredRerunReady uses: a
+// task still stored as active or cancelled whose run already ended deferred
+// reads as deferred, so callers agree with the rule before task
+// reconciliation stored that status. Runs with an active node, or that no
+// longer exist, keep the stored status. The runs of all listed tasks are read
+// in one batch, so views can pass every task of a page at once.
+func (r *IssuesRepo) SettledTaskStatus(tasks []domain.Task) func(domain.Task) string {
+	var runIDs []string
+	for _, task := range tasks {
+		if settlesFromRun(task) {
+			runIDs = append(runIDs, task.RunID)
+		}
+	}
+	runIDs = uniqueTrimmedIDs(runIDs)
+	settled := make(map[string]string, len(runIDs))
+	const batch = 500
+	for start := 0; start < len(runIDs); start += batch {
+		ids := runIDs[start:min(start+batch, len(runIDs))]
+		var rows []runRow
+		if err := r.DB.Select("id", "status", "deferral").Where("id IN ?", ids).Find(&rows).Error; err != nil {
+			continue
+		}
+		var active []string
+		if err := r.DB.Table("run_nodes").Distinct("run_id").Where("run_id IN ? AND status IN ?", ids, []string{"running", "pending_input"}).Pluck("run_id", &active).Error; err != nil {
+			continue
+		}
+		busy := make(map[string]bool, len(active))
+		for _, id := range active {
+			busy[id] = true
+		}
+		for _, row := range rows {
+			if busy[row.ID] {
+				continue
+			}
+			if status := domain.TaskStatusFromRun(row.Status, runDeferralFromJSON(row.Deferral) != nil); status != "" {
+				settled[row.ID] = status
+			}
+		}
+	}
+	return func(task domain.Task) string {
+		if settlesFromRun(task) {
+			if status, ok := settled[strings.TrimSpace(task.RunID)]; ok {
+				return status
+			}
+		}
+		return task.Status
+	}
+}
+
+func settlesFromRun(task domain.Task) bool {
 	switch task.Status {
 	case "queued", "dispatched", "running", "cancelled":
-	default:
-		return task.Status
+		return strings.TrimSpace(task.RunID) != ""
 	}
-	runID := strings.TrimSpace(task.RunID)
-	if runID == "" {
-		return task.Status
-	}
-	var row runRow
-	if err := r.DB.Select("id", "status", "deferral").Where("id = ?", runID).Take(&row).Error; err != nil {
-		return task.Status
-	}
-	var active int64
-	if err := r.DB.Table("run_nodes").Where("run_id = ? AND status IN ?", runID, []string{"running", "pending_input"}).Count(&active).Error; err != nil || active > 0 {
-		return task.Status
-	}
-	if status := domain.TaskStatusFromRun(row.Status, runDeferralFromJSON(row.Deferral) != nil); status != "" {
-		return status
-	}
-	return task.Status
+	return false
 }

@@ -79,13 +79,17 @@ func (h issuesHandlers) issueDeferralViews(issues []domain.Issue, projectIssues 
 		ids = append(ids, issue.ID)
 	}
 	byIssue := map[string][]domain.Task{}
-	for _, task := range h.repo.TasksForIssues(ids) {
+	all := h.repo.TasksForIssues(ids)
+	// Read statuses as DeferredRerunReady does, so the view never disagrees
+	// with the rerun rule while reconciliation has not caught up yet.
+	settled := h.repo.SettledTaskStatus(all)
+	for _, task := range all {
 		byIssue[task.IssueID] = append(byIssue[task.IssueID], task)
 	}
 	views := map[string]*issueDeferralView{}
 	var runIDs []string
 	for id, tasks := range byIssue {
-		latest, count := repo.DeferredTaskStreak(tasks, nil)
+		latest, count := repo.DeferredTaskStreak(tasks, settled)
 		if count == 0 {
 			continue
 		}

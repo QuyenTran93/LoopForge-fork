@@ -114,8 +114,13 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 	}
 	project, _ := d.repo.Project(issue.ProjectID)
 	workflowID := strings.TrimSpace(req.WorkflowID)
-	if workflowID == "" && deferredTask != nil {
-		workflowID = strings.TrimSpace(deferredTask.WorkflowID)
+	// The rerun continues the deferred LOOP on its pushed work branches, so it
+	// runs that LOOP even when the caller (e.g. a schedule job) resolves
+	// another one for the issue.
+	if deferredTask != nil {
+		if pinned := strings.TrimSpace(deferredTask.WorkflowID); pinned != "" {
+			workflowID = pinned
+		}
 	}
 	if workflowID == "" {
 		workflowID = issue.WorkflowID

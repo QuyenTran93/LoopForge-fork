@@ -138,9 +138,9 @@ func (h *tasksHandlers) syncTasks() {
 	h.syncTasksAt = time.Now()
 
 	statuses := h.repo.RunStatuses()
-	deferredRuns := h.repo.DeferredRunIDs()
 	activeRuns := h.repo.RunsWithActiveNodes()
 	tasks := h.repo.Tasks()
+	deferredRuns := h.repo.DeferredRunIDs(cancelledRunsToSettle(tasks, statuses))
 	for i, task := range tasks {
 		runStatus, ok := statuses[task.RunID]
 		if !ok {
@@ -157,7 +157,7 @@ func (h *tasksHandlers) syncTasks() {
 		}
 		// A cancelled run carrying a deferral settles the task as deferred,
 		// also when the tasks are reconciled again after a restart.
-		status := domain.TaskStatusFromRun(runStatus, deferredRuns[task.RunID])
+		status := domain.TaskStatusFromRun(runStatus, deferredRuns[task.RunID] || (task.Status == domain.TaskStatusDeferred && runStatus == "cancelled"))
 		if activeRuns[task.RunID] && (status == "failed" || status == "cancelled" || status == domain.TaskStatusDeferred) {
 			status = "running"
 		}
@@ -168,6 +168,20 @@ func (h *tasksHandlers) syncTasks() {
 		tasks[i].Status = status
 	}
 	h.syncIssuesToLatestTask(latestTaskByIssue(tasks))
+}
+
+// cancelledRunsToSettle lists the runs whose deferral decides how their task
+// settles: cancelled runs of tasks not already stored as deferred (a deferral
+// is never removed from a run, so a deferred task stays deferred).
+func cancelledRunsToSettle(tasks []domain.Task, statuses map[string]string) []string {
+	var runIDs []string
+	for _, task := range tasks {
+		if task.Status == domain.TaskStatusDeferred || statuses[task.RunID] != "cancelled" {
+			continue
+		}
+		runIDs = append(runIDs, task.RunID)
+	}
+	return runIDs
 }
 
 // latestTaskByIssue picks each issue's newest task: the later CreatedAt wins,

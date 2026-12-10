@@ -77,8 +77,11 @@ func TestRunDeferralIsPersisted(t *testing.T) {
 	if plain, _ := f.s.RunState("run-t-cancelled"); plain.Deferral != nil {
 		t.Fatalf("a manual cancel read back a deferral: %+v", plain.Deferral)
 	}
-	ids := f.s.DeferredRunIDs()
+	ids := f.s.DeferredRunIDs([]string{"run-t-deferred", "run-t-cancelled", "missing", " ", "run-t-deferred"})
 	if !ids["run-t-deferred"] || ids["run-t-cancelled"] || len(ids) != 1 {
+		t.Fatalf("deferred run ids = %v", ids)
+	}
+	if ids := f.s.DeferredRunIDs([]string{"run-t-cancelled"}); len(ids) != 0 {
 		t.Fatalf("deferred run ids = %v", ids)
 	}
 	deferrals := f.s.RunDeferrals([]string{"run-t-deferred", "run-t-cancelled", "missing", ""})

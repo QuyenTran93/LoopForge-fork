@@ -260,13 +260,14 @@ func TestScheduledDispatchRerunsReadyDeferral(t *testing.T) {
 	env.finishB()
 	sched := &scheduleHandlers{deps: env.issues.deps}
 	issue, _ := env.st.Issue(env.a.ID)
-	runID, err := sched.dispatchScheduledRun(domain.ScheduleJob{ID: "job-1", WorkflowID: deferralFlow}, issue, "manual_run")
+	// The job resolves another LOOP; the rerun still continues the deferred one.
+	runID, err := sched.dispatchScheduledRun(domain.ScheduleJob{ID: "job-1", WorkflowID: "other-flow"}, issue, "manual_run")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = env.e.Cancel(runID) })
 	task, ok := env.st.Task("task-rerun-" + deferred.ID)
-	if !ok || task.RunID != runID || task.DispatchMode != "rerun" || task.ScheduleJobID != "job-1" || task.TriggerOrigin != "manual_run" {
+	if !ok || task.RunID != runID || task.DispatchMode != "rerun" || task.ScheduleJobID != "job-1" || task.TriggerOrigin != "manual_run" || task.WorkflowID != deferralFlow {
 		t.Fatalf("scheduled rerun task = %+v (found %v)", task, ok)
 	}
 	if again := env.issues.dispatchReadyDependents(map[string]string{}); len(again) != 0 {
@@ -377,5 +378,48 @@ func TestDispatchWithoutDeferralIsUnchanged(t *testing.T) {
 	}
 	if view := env.view(env.a.ID); view.Deferral != nil {
 		t.Fatalf("a requirement that was never deferred has no deferral: %+v", view.Deferral)
+	}
+}
+
+// The view reads task statuses as DeferredRerunReady does: a task still
+// stored as running whose run ended deferred already shows its deferral.
+func TestDeferralViewBeforeReconciliation(t *testing.T) {
+	env := newDeferralEnv(t)
+	task := env.deferredTask("task-a-1")
+	if stored, _ := env.st.Task(task.ID); stored.Status != "running" {
+		t.Fatalf("fixture task must be unreconciled, got %q", stored.Status)
+	}
+	a, _ := env.st.Issue(env.a.ID)
+	views := env.issues.issueDeferralViews([]domain.Issue{a}, map[string][]domain.Issue{a.ProjectID: env.st.ProjectIssues(a.ProjectID)})
+	if d := views[a.ID]; d == nil || d.TaskID != task.ID || d.Count != 1 || len(d.WaitFor) != 1 || d.WaitFor[0].ID != env.b.ID {
+		t.Fatalf("deferral view before reconciliation = %+v", d)
+	}
+	env.finishB()
+	a, _ = env.st.Issue(env.a.ID)
+	if _, ok := env.st.DeferredRerunReady(a); !ok {
+		t.Fatal("the rerun rule and the view must agree on the unreconciled deferred task")
+	}
+}
+
+// Reconciliation keeps a stored deferred task deferred and settles a
+// cancelled task whose run carries a deferral, e.g. after a restart.
+func TestSyncTasksSettlesOnlyCancelledRuns(t *testing.T) {
+	env := newDeferralEnv(t)
+	task := env.deferredTask("task-a-1")
+	stale := task
+	stale.Status = "cancelled"
+	if err := env.st.PutTask(stale); err != nil {
+		t.Fatal(err)
+	}
+	requestJSON[[]domain.Task](t, env.h, http.MethodGet, "/api/tasks", nil, http.StatusOK)
+	if stored, _ := env.st.Task(task.ID); stored.Status != domain.TaskStatusDeferred {
+		t.Fatalf("cancelled task of a deferred run = %q, want deferred", stored.Status)
+	}
+	if runs := cancelledRunsToSettle([]domain.Task{
+		{RunID: "r-deferred", Status: domain.TaskStatusDeferred},
+		{RunID: "r-cancelled", Status: "running"},
+		{RunID: "r-done", Status: "running"},
+	}, map[string]string{"r-deferred": "cancelled", "r-cancelled": "cancelled", "r-done": "succeeded"}); len(runs) != 1 || runs[0] != "r-cancelled" {
+		t.Fatalf("runs to settle = %v", runs)
 	}
 }

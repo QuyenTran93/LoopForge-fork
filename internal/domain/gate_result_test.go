@@ -85,3 +85,55 @@ func TestParseGateResultInvalidFinding(t *testing.T) {
 		t.Fatalf("valid finding rejected: %+v err=%v", result, err)
 	}
 }
+
+func TestParseGateResultDefer(t *testing.T) {
+	t.Parallel()
+	eleven := `"1","2","3","4","5","6","7","8","9","10","11"`
+	cases := []struct {
+		name    string
+		raw     string
+		want    []string
+		wantErr bool
+	}{
+		{name: "valid trims and dedupes", raw: `{"decision":" DEFER ","reason":"needs #3","waitFor":[" issue-3 ","#4","issue-3"]}`, want: []string{"issue-3", "#4"}},
+		{name: "ten entries", raw: `{"decision":"defer","reason":"x","waitFor":["1","2","3","4","5","6","7","8","9","10"]}`, want: []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}},
+		{name: "repeats count once", raw: `{"decision":"defer","reason":"x","waitFor":["1","1","2"]}`, want: []string{"1", "2"}},
+		{name: "missing reason", raw: `{"decision":"defer","waitFor":["#3"]}`, wantErr: true},
+		{name: "missing waitFor", raw: `{"decision":"defer","reason":"x"}`, wantErr: true},
+		{name: "empty waitFor", raw: `{"decision":"defer","reason":"x","waitFor":[]}`, wantErr: true},
+		{name: "blank entry", raw: `{"decision":"defer","reason":"x","waitFor":["#3","  "]}`, wantErr: true},
+		{name: "too many", raw: `{"decision":"defer","reason":"x","waitFor":[` + eleven + `]}`, wantErr: true},
+		{name: "route forbidden", raw: `{"decision":"defer","reason":"x","waitFor":["#3"],"route":"next"}`, wantErr: true},
+		{name: "waitFor not array", raw: `{"decision":"defer","reason":"x","waitFor":"#3"}`, wantErr: true},
+		{name: "pass with waitFor", raw: `{"decision":"pass","reason":"x","waitFor":["#3"]}`, wantErr: true},
+		{name: "rework with waitFor", raw: `{"decision":"rework","reason":"x","waitFor":["#3"]}`, wantErr: true},
+		{name: "fail with waitFor", raw: `{"decision":"fail","reason":"x","waitFor":["#3"]}`, wantErr: true},
+		{name: "human with waitFor", raw: `{"decision":"human","reason":"x","actionRequired":"y","waitFor":["#3"]}`, wantErr: true},
+		{name: "pass with empty waitFor", raw: `{"decision":"pass","reason":"x","waitFor":[]}`},
+		{name: "pass unchanged", raw: `{"decision":"pass","reason":"x","route":"next"}`},
+		{name: "rework unchanged", raw: `{"decision":"rework","reason":"x"}`},
+		{name: "fail unchanged", raw: `{"decision":"fail","reason":"x"}`},
+		{name: "human unchanged", raw: `{"decision":"human","reason":"x","actionRequired":"y","route":["a","b"]}`},
+		{name: "rework route still forbidden", raw: `{"decision":"rework","reason":"x","route":"next"}`, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := ParseGateResult([]byte(tc.raw))
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got %+v", result)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(tc.want) > 0 && strings.Join(result.WaitFor, ",") != strings.Join(tc.want, ",") {
+				t.Fatalf("waitFor=%v want %v", result.WaitFor, tc.want)
+			}
+			if len(tc.want) == 0 && len(result.WaitFor) != 0 {
+				t.Fatalf("waitFor=%v want empty", result.WaitFor)
+			}
+		})
+	}
+}

@@ -6375,6 +6375,39 @@ components:
           enum: [local, gongfeng, tapd]
         externalRef:
           $ref: "#/components/schemas/ExternalRef"
+        parentId:
+          type: string
+          description: >-
+            Parent requirement id in the same project (a LoopForge issue id such as issue-123…, never a display number like
+            #12). The parent waits for its unfinished, non-cancelled children. On update, omitting the field or sending null keeps the
+            stored value; "" clears it. Placing a requirement under itself or one of its own descendants is rejected with 400.
+        dependsOn:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+          description: >-
+            Ids of same-project requirements that must complete (status done or closed) before this one may start a LOOP.
+            Always LoopForge issue ids (issue-123…), never #n display numbers or plan item labels. Blank and repeated entries are
+            dropped. A cancelled prerequisite still blocks; a deleted one no longer blocks. Self references, unknown ids, other
+            projects, more than 50 entries and waiting cycles are rejected with 400. On update, omitting the field or sending null
+            keeps the stored list; [] clears it.
+        autoDispatch:
+          type: boolean
+          description: >-
+            When true and the requirement declares at least one prerequisite (dependsOn or children), the platform checks
+            every 30 seconds and starts the bound LOOP once every prerequisite has completed (task triggerOrigin dependency). On
+            update, omitting the field or sending null keeps the stored value; false turns it off.
+        unmetPrerequisites:
+          type: array
+          readOnly: true
+          description: >-
+            Computed on every issue response (list, detail, save); never stored and ignored on input. Lists what the
+            requirement still waits for: unfinished dependsOn entries first in their listed order, then unfinished non-cancelled
+            children by number. Omitted when nothing is unmet. While non-empty, manual dispatch returns 409 with the waiting reason,
+            trigger jobs skip the requirement and autoDispatch does not start it.
+          items:
+            $ref: "#/components/schemas/IssuePrerequisite"
         createdAt:
           type: string
           format: date-time
@@ -6383,6 +6416,27 @@ components:
           type: string
           format: date-time
           readOnly: true
+    IssuePrerequisite:
+      type: object
+      readOnly: true
+      description: One unfinished requirement another requirement waits for.
+      required: [id, number, title, status, relation]
+      properties:
+        id:
+          type: string
+          description: LoopForge issue id of the prerequisite.
+        number:
+          type: integer
+          description: Display number of the prerequisite within its project.
+        title:
+          type: string
+        status:
+          type: string
+          description: Current status of the prerequisite (anything except done or closed, e.g. backlog, todo, in_progress, cancelled).
+        relation:
+          type: string
+          enum: [dependency, child]
+          description: dependency when listed in dependsOn of the waiting requirement; child when the waiting requirement is its parent.
     ClarificationAssessment:
       type: object
       description: Optional AI clarification state. It carries no score and never gates LOOP dispatch.
@@ -7205,6 +7259,22 @@ components:
         useIssueWorkflow:
           type: boolean
           description: When true, prefer the issue's bound LOOP and fall back to workflowId.
+        issueStatuses:
+          type: array
+          items:
+            type: string
+            enum: [backlog, todo, in_progress, in_review, blocked]
+          description: >-
+            Trigger jobs only. Issue statuses the job scans. Omitted or empty saves the default [backlog, todo]. Cleared on
+            AI jobs. To run only requirements that are ready to go (for example issues created from a plan), send [todo].
+        maxDispatch:
+          type: integer
+          minimum: 0
+          maximum: 10
+          description: >-
+            Trigger jobs only. Successful LOOP dispatches per execution; omitted or 0 means 10. Issues skipped because they
+            already have a task, wait for a baseline blocker or still have unmetPrerequisites do not use up the limit; they are
+            picked up by a later execution.
         skipDispatch:
           type: boolean
           description: "When true, this is an AI scheduled job: run assistantPrompt only. When false, this is a trigger job that scans issues and dispatches LOOP. The two kinds are exclusive."

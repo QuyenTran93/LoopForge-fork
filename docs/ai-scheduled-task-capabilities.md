@@ -30,3 +30,5 @@
 - `TestScheduledAssistantNativeGatewayKeepsWorkspaceAndTerminalReply`：模拟 CLI 通过本地回环网关提交最终回复，验证执行前会话、租约控制器初始化、绑定和附件留存。
 
 触发配置仍可用于按状态扫描需求、执行基线门禁后自动派发 LOOP；AI 定时任务也可以按其提示词主动调用 LOOP。执行权限调整不依赖数据库迁移或实际环境变更。
+
+触发配置会跳过仍有未完成前置需求或子需求（`unmetPrerequisites` 非空）的需求：不派发、不占 `maxDispatch` 名额、不记 blocker，任务也不会因此进入 `waiting`；前置需求变为 `done`/`closed` 后，下一次执行自然会派发它。因此无依赖的需求先跑，依赖它们的需求在后续执行中依次跑。按计划拆分的需求建议把 `issueStatuses` 设为 `["todo"]`（默认包含 `backlog`），详见 [issue-dependencies.md](issue-dependencies.md)。

@@ -128,6 +128,8 @@ curl -u "$AGENTFLOW_USER:$AGENTFLOW_PASS" -X POST \
 
 不能把需求挂到自己或自己的子孙下面，不能依赖自己或不存在的需求，也不能形成循环等待，否则返回 `400`，例如 `依赖会形成循环等待：#2 → #4 → #2`。更新时省略这三个字段保留原值，显式 `""`、`[]`、`false` 清空。外部同步覆盖需求时保留这三个字段。定时 LOOP 跳过仍有前置未完成的需求。
 
+- `unmetPrerequisites`（只读，`IssuePrerequisite[]`：`id`、`number`、`title`、`status`、`relation`=`dependency|child`）：列表、详情和保存响应都会实时计算需求仍在等待的前置/子需求，无等待时省略；非空时手动派发返回 `409` 并说明等待原因。完整说明、示例与按依赖顺序自动执行的用法见 [issue-dependencies.md](../issue-dependencies.md)。
+
 新 Issue 必须绑定外部 tracker：若请求未带有效 `source/externalRef`，`syncTarget` 必须为 `gongfeng` 或 `tapd`，服务会同步创建后保存；工蜂还要求仓库。更新时多个空字段会继承原值。成功 `200` 返回 Issue；校验/同步错误通常为 `400`。
 
 ### `GET /api/issues/{issueId}`

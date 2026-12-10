@@ -1,0 +1,120 @@
+# Dependency giữa các issue
+
+[English](issue-dependencies.md)
+
+Một yêu cầu (issue) có thể chờ các yêu cầu khác trong cùng project xong rồi LOOP của nó mới chạy. Trang này giải thích các trường, quy tắc "đã xong", cách để cả bộ issue tự chạy theo thứ tự dependency bằng trigger job (aiSchedules), và quy ước tạo issue từ plan.
+
+Contract là schema `Issue` và `IssuePrerequisite` trong [`docs/api/openapi.yaml`](api/openapi.yaml) (server phục vụ file này). Chi tiết trường của `PUT /api/issues` xem [`docs/api/collaboration.md`](api/collaboration.md#需求拆解与依赖).
+
+## Khái niệm
+
+| Trường | Ý nghĩa |
+| --- | --- |
+| `parentId` | Yêu cầu cha (cùng project). Cha chờ mọi con chưa xong, hợp để gắn LOOP tích hợp/nghiệm thu. Con bị cancelled đã ra khỏi phạm vi của cha nên không chặn cha nữa. |
+| `dependsOn` | Danh sách id các yêu cầu cùng project phải xong trước khi yêu cầu này được chạy LOOP. Bỏ trùng, tối đa 50 phần tử. |
+| `autoDispatch` | `true` = khi yêu cầu có ít nhất một prerequisite (`dependsOn` hoặc con), nền tảng kiểm tra mỗi 30 giây và tự chạy LOOP đã gắn ngay khi mọi prerequisite xong. Task có `triggerOrigin` là `dependency`; mỗi lần chạy hay lỗi đều ghi vào nhật ký thao tác của issue (lỗi lặp lại chỉ ghi một lần). |
+| `unmetPrerequisites` | Chỉ đọc, tính lại ở mọi response của issue (list, chi tiết, lưu), không lưu xuống. Liệt kê những gì yêu cầu còn chờ: các mục `dependsOn` chưa xong theo thứ tự khai báo, rồi các con chưa xong theo số. Không có trường này khi không còn gì chờ. Mỗi phần tử là `IssuePrerequisite`: `id`, `number`, `title`, `status`, `relation` (`dependency` hoặc `child`). |
+
+Quy tắc:
+
+- **"Đã xong" = status `done` hoặc `closed`.** Nền tảng đặt `done` khi LOOP của yêu cầu chạy thành công và ghi nhận bàn giao, hoặc khi MR được merge; người dùng cũng có thể tự đặt `done`/`closed`. Mọi trạng thái khác (`backlog`, `todo`, `in_progress`, `in_review`, `blocked`, `cancelled`) đều là chưa xong.
+- **Dependency bị cancelled vẫn chặn.** Yêu cầu phía sau đã mất một đầu vào; cần người thay thế (sửa `dependsOn`) hoặc làm cho xong.
+- **Dependency bị xoá thì không chặn nữa.** Id không còn tồn tại bị bỏ qua khi tính `unmetPrerequisites`.
+- **Con bị cancelled không chặn cha** (xem `parentId`).
+- Id là id LoopForge của issue (`issue-…`), không phải số hiển thị (`#12`) hay nhãn mục plan (`D3`).
+- Kiểm tra hợp lệ (`400`): yêu cầu liên quan phải tồn tại trong cùng project; không được phụ thuộc chính mình, làm cha của chính mình, hay nằm dưới con cháu của chính mình; quan hệ không được tạo vòng chờ (ví dụ `The dependencies would wait on each other: #2 → #4 → #2`); `dependsOn` tối đa 50 phần tử.
+- Khi cập nhật, bỏ trống `parentId`/`dependsOn`/`autoDispatch` (hoặc gửi `null`) thì giữ giá trị đã lưu; `""`, `[]`, `false` thì xoá. Đồng bộ tracker (Gongfeng/TAPD) giữ nguyên ba trường này.
+
+### Ví dụ
+
+Tạo yêu cầu phụ thuộc (prerequisite `issue-1001` = `#11` đã có và đang `in_progress`):
+
+```bash
+curl -u "$AGENTFLOW_USER:$AGENTFLOW_PASS" -X PUT \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "projectId": "platform",
+    "title": "[D3] UI: hiển thị prerequisite đang chờ",
+    "description": "Deps: D1 (#11, `issue-1001`)",
+    "status": "todo",
+    "dependsOn": ["issue-1001"],
+    "syncTarget": "gongfeng"
+  }' \
+  "$AGENTFLOW_URL/api/issues"
+```
+
+Response `200` (rút gọn):
+
+```json
+{
+  "id": "issue-1003",
+  "number": 13,
+  "projectId": "platform",
+  "title": "[D3] UI: hiển thị prerequisite đang chờ",
+  "status": "todo",
+  "dependsOn": ["issue-1001"],
+  "unmetPrerequisites": [
+    {"id": "issue-1001", "number": 11, "title": "[D1] API: quan hệ issue", "status": "in_progress", "relation": "dependency"}
+  ]
+}
+```
+
+Khi `unmetPrerequisites` còn phần tử:
+
+- `POST /api/issues/{issueId}/dispatch` (và tool `issues_dispatch`) trả `409` kèm lý do chờ, ví dụ `Prerequisites not completed: #11 [D1] API: quan hệ issue (In progress)` (thông điệp server chỉ có tiếng Trung/Anh).
+- Trigger job bỏ qua yêu cầu (xem bên dưới).
+- `autoDispatch` không chạy nó.
+
+Khi `#11` thành `done`, `GET /api/issues/issue-1003` không còn trường `unmetPrerequisites` và yêu cầu được phép chạy.
+
+## Chạy tự động theo thứ tự bằng aiSchedules
+
+Cách nên dùng để cả bộ issue tự chạy là tạo một **trigger job** cho project (Studio → tác vụ định kỳ, hoặc `PUT /api/schedule-jobs` / tool `schedule_jobs_save`):
+
+```json
+{
+  "name": "Chạy các issue sẵn sàng",
+  "projectId": "platform",
+  "enabled": true,
+  "skipDispatch": false,
+  "workflowId": "wf-dev",
+  "useIssueWorkflow": true,
+  "issueStatuses": ["todo"],
+  "maxDispatch": 3,
+  "cron": "*/10 * * * *"
+}
+```
+
+- `skipDispatch: false` là trigger job (quét issue rồi chạy LOOP); bắt buộc có `workflowId`, `useIssueWorkflow: true` thì ưu tiên LOOP gắn trên issue.
+- `issueStatuses` phải có `todo`. Nên gửi đúng `["todo"]` để các mục `backlog` (đang chờ người quyết) không bao giờ bị chạy. **Nếu bỏ trống, job lưu mặc định `["backlog","todo"]`** — phải bỏ `backlog` ra một cách tường minh.
+- `maxDispatch` (1–10, mặc định 10) giới hạn số lần chạy thành công mỗi lần thực thi.
+- Lịch chạy dùng `intervalSec` (ví dụ `600`) hoặc `cron` 5 trường (giờ Asia/Shanghai).
+
+Thứ tự hình thành thế nào: mỗi lần thực thi, job quét các issue khớp điều kiện và **bỏ qua issue không có LOOP, đã có task, bị khoá/đóng/đã xong/bị automation bỏ qua, hoặc còn `unmetPrerequisites`**. Issue bị bỏ qua không tốn suất `maxDispatch`, không bị ghi thành blocker và không làm job chuyển sang `waiting`. Khi prerequisite của nó thành `done`/`closed`, lần chạy sau sẽ nhận nó. Kết quả là issue không có dependency chạy trước, issue phụ thuộc chạy ở các lần sau, lần lượt theo từng đợt, không cần ai dispatch tay.
+
+So sánh:
+
+| | Trigger job (aiSchedules) | `autoDispatch` | Dispatch tay |
+| --- | --- | --- | --- |
+| Phạm vi | Mọi issue khớp điều kiện của project | Từng issue (bật bằng trường) | Một issue |
+| Khi nào kiểm tra | Theo lịch của job | Mỗi 30 giây | Khi người bấm / gọi `issues_dispatch` |
+| Issue còn prerequisite chưa xong | Bỏ qua, không báo; lần chạy sau nhận | Chờ, chạy khi tất cả xong | Bị từ chối `409` kèm lý do chờ |
+| Issue không có prerequisite | Được chạy | `autoDispatch` không chạy (cần ít nhất một prerequisite) | Được chạy |
+| Giới hạn | `issueStatuses`, `maxDispatch`, cổng baseline | chỉ luật prerequisite | — |
+
+Dùng trigger job cho một bộ issue theo plan. `autoDispatch` hợp với một yêu cầu cần chạy ngay khi prerequisite xong (không đợi lịch kế tiếp). Không nên dựa vào cả hai cho cùng một issue trừ khi chấp nhận bên nào kiểm tra trước thì chạy trước (cơ chế giữ chỗ task ngăn chạy hai lần).
+
+## Quy ước tạo issue từ plan
+
+Dành cho LOOP `plan-issue-creator` và người tạo issue bằng tay từ plan trong `docs/plans/`:
+
+1. **Tạo theo thứ tự dependency.** Tạo các mục không có dependency trước, rồi tới từng đợt có prerequisite đã tồn tại. Giữ lại id LoopForge mà mỗi lần `issues_save` trả về (`id`, ví dụ `issue-1796…`) — các mục sau cần nó.
+2. **Status theo bảng Checklist của plan.**
+   - `todo` = được chạy tự động, **kể cả khi có dependency** (trigger job sẽ tự chờ).
+   - `backlog` = cần người quyết hoặc để sau; ghi lý do trong mô tả (ví dụ `Backlog: chờ product quyết về X`).
+   - Plan không ghi status Checklist cho một mục thì dùng `todo`, trừ khi plan nói mục đó cần người quyết.
+3. **Trigger job của project chỉ quét `todo`** (`"issueStatuses": ["todo"]`). Job mặc định gồm cả `backlog` — phải bỏ ra, nếu không các mục để sau cũng bị chạy.
+4. **`dependsOn` chứa id LoopForge** (`issue-…`) của prerequisite, không phải `#n` hay `Dn`. Chỉ dùng `parentId` nếu muốn yêu cầu gốc chờ các con (ví dụ LOOP tích hợp trên issue cha).
+5. **Vẫn giữ dòng `Deps:` trong mô tả** cho người đọc, ví dụ ``Deps: D1 (#11, `issue-1001`)``. Dòng này chỉ để đọc; nền tảng dùng `dependsOn`.
+6. **Không tự đánh dấu dependency là xong** (`done`/`closed`) để mở chặn cho mục khác. Prerequisite xong qua LOOP/MR của chính nó hoặc do người quyết.
+7. **Xử lý `400`.** Đọc thông điệp lỗi: id không tồn tại thường là prerequisite chưa được tạo hoặc thuộc project khác (tạo nó trước, dùng id từ response); vòng chờ nghĩa là đồ thị dependency của plan sai — dừng và báo lại, không tự bỏ cạnh; quá 50 phần tử — tách mục. Không gửi lại y nguyên request cũ.

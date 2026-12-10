@@ -537,14 +537,14 @@ function issueRelationChips(i){
   const chips=[],children=issueChildren(i);
   if(children.length){
     const done=children.filter(c=>issueStatusCompleted(c)||c.status==='cancelled').length;
-    chips.push(`<span class="issue-title-tag issue-relation-tag tone-accent" title="${escapeHTML(lfT('父需求：子需求全部完成后才能做集成验收','Parent: integration acceptance starts once every child finishes'))}">${escapeHTML(lfT(`子需求 ${done}/${children.length}`,`Children ${done}/${children.length}`))}</span>`);
+    chips.push(`<span class="issue-title-tag issue-relation-tag tone-accent" title="${escapeHTML(lfT('父需求：子需求全部完成后才能做集成验收','Parent: integration acceptance starts once every child finishes'))}">${escapeHTML(lfT(`子需求 ${done}/${children.length}`,`Children ${done}/${children.length}`,`Yêu cầu con ${done}/${children.length}`))}</span>`);
   }
   const parent=i.parentId&&(state.data.issues||[]).find(x=>x.id===i.parentId&&x.projectId===i.projectId);
-  if(parent)chips.push(`<span class="issue-title-tag issue-relation-tag tone-neutral" title="${escapeHTML(lfT('父需求：','Parent: ')+(parent.title||''))}">${escapeHTML(lfT(`属于 ${issueKeyLabel(parent)}`,`Part of ${issueKeyLabel(parent)}`))}</span>`);
+  if(parent)chips.push(`<span class="issue-title-tag issue-relation-tag tone-neutral" title="${escapeHTML(lfT('父需求：','Parent: ')+(parent.title||''))}">${escapeHTML(lfT(`属于 ${issueKeyLabel(parent)}`,`Part of ${issueKeyLabel(parent)}`,`Thuộc ${issueKeyLabel(parent)}`))}</span>`);
   const deps=(i.dependsOn||[]).filter(id=>(state.data.issues||[]).some(x=>x.id===id));
   if(deps.length){
-    const unmet=issueUnmetPrerequisites(i).filter(p=>p.relation==='dependency').length;
-    chips.push(`<span class="issue-title-tag issue-relation-tag tone-${unmet?'warn':'neutral'}" title="${escapeHTML(unmet?issuePrerequisiteBlockReason(i):lfT('前置需求均已完成','All prerequisites finished'))}">${escapeHTML(lfT(`前置 ${deps.length-unmet}/${deps.length}`,`Prerequisites ${deps.length-unmet}/${deps.length}`))}</span>`);
+    const unmet=Math.min(deps.length,issueServerPrerequisites(i).filter(p=>p.relation==='dependency').length);
+    chips.push(`<span class="issue-title-tag issue-relation-tag tone-${unmet?'warn':'neutral'}" title="${escapeHTML(unmet?issuePrerequisiteBlockReason(i):lfT('前置需求均已完成','All prerequisites finished'))}">${escapeHTML(lfT(`前置 ${deps.length-unmet}/${deps.length}`,`Prerequisites ${deps.length-unmet}/${deps.length}`,`Tiên quyết ${deps.length-unmet}/${deps.length}`))}</span>`);
   }
   return chips.length?`<span class="issue-relation-tags">${chips.join('')}</span>`:'';
 }

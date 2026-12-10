@@ -470,27 +470,30 @@ function issueExecutionBlocked(i){
   if(blocked)return blocked;
   return'';
 }
-// Mirrors domain.UnmetIssuePrerequisites: a requirement waits for the
-// requirements it lists in dependsOn, and a parent for its children. A
-// cancelled child left the parent's scope; a deleted prerequisite no longer blocks.
+// Whether a requirement still waits is decided by the server
+// (domain.UnmetIssuePrerequisites) and arrives as issue.unmetPrerequisites:
+// [{id,number,title,status,relation:'dependency'|'child'}]. The client only
+// renders it; an issue without the field is not waiting.
 function issueStatusCompleted(i){return ['done','closed','completed'].includes(String(i?.status||'').trim().toLowerCase())}
 function issueChildren(issue){
   if(!issue?.id)return[];
   return (state.data.issues||[]).filter(x=>x.id!==issue.id&&x.projectId===issue.projectId&&x.parentId===issue.id).sort((a,b)=>(a.number||0)-(b.number||0));
 }
-function issueUnmetPrerequisites(issue){
-  if(!issue?.id)return[];
-  const byId=new Map((state.data.issues||[]).filter(x=>x.projectId===issue.projectId).map(x=>[x.id,x]));
-  const deps=(issue.dependsOn||[]).map(id=>byId.get(id)).filter(dep=>dep&&dep.id!==issue.id&&!issueStatusCompleted(dep)).map(dep=>({issue:dep,relation:'dependency'}));
-  const children=issueChildren(issue).filter(child=>!issueStatusCompleted(child)&&child.status!=='cancelled').map(child=>({issue:child,relation:'child'}));
-  return [...deps,...children];
+function issueServerPrerequisites(issue){
+  return Array.isArray(issue?.unmetPrerequisites)?issue.unmetPrerequisites.filter(p=>p&&p.id):[];
+}
+// The prerequisite as an issue for labelling: the loaded issue when the list
+// has it (so keys follow the source), else the server snapshot.
+function issuePrerequisiteIssue(owner,p){
+  const known=(state.data.issues||[]).find(x=>x.id===p.id);
+  return known?{...known,status:p.status||known.status}:{id:p.id,number:p.number,title:p.title,status:p.status,projectId:owner?.projectId};
 }
 function issuePrerequisiteLabel(issue){return `${issueKeyLabel(issue)} ${issue.title||''}（${issueStatusLabel(issue.status||'backlog')}）`}
 function issuePrerequisiteBlockReason(issue){
-  const unmet=issueUnmetPrerequisites(issue);
+  const unmet=issueServerPrerequisites(issue);
   if(!unmet.length)return'';
-  const deps=unmet.filter(p=>p.relation==='dependency').map(p=>issuePrerequisiteLabel(p.issue));
-  const children=unmet.filter(p=>p.relation==='child').map(p=>issuePrerequisiteLabel(p.issue));
+  const deps=unmet.filter(p=>p.relation==='dependency').map(p=>issuePrerequisiteLabel(issuePrerequisiteIssue(issue,p)));
+  const children=unmet.filter(p=>p.relation==='child').map(p=>issuePrerequisiteLabel(issuePrerequisiteIssue(issue,p)));
   return [deps.length?lfT('前置需求未完成：','Prerequisites not completed: ')+deps.join(lfT('、',', ')):'',children.length?lfT('子需求未完成：','Child requirements not completed: ')+children.join(lfT('、',', ')):''].filter(Boolean).join(lfT('；','; '));
 }
 function prerequisiteWaitHint(issue){

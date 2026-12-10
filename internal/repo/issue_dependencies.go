@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"sort"
 	"strings"
 
 	"agentflow/internal/domain"
@@ -84,4 +85,90 @@ func (r *IssuesRepo) issueHasChildren(issue domain.Issue) bool {
 		Where("project_id = ? AND "+r.sqlPayloadJSONText("parentId")+" = ?", issue.ProjectID, issue.ID).
 		Count(&count).Error
 	return err != nil || count > 0
+}
+
+// DeferredRerunReady is the one rule deciding whether a requirement whose
+// LOOP was deferred to wait for other requirements may run again now. It
+// returns the deferred task the rerun continues when:
+//   - the newest task of the issue is deferred,
+//   - the issue is not finished, cancelled, blocked, ignored by automation,
+//     without LOOP, or otherwise blocked from execution,
+//   - no prerequisite is still unfinished, and
+//   - fewer than domain.MaxIssueDeferrals tasks in a row were deferred.
+//
+// A task whose run already ended deferred counts as deferred even before task
+// reconciliation stored that status, so background callers do not depend on
+// someone listing tasks first. Every caller (dispatch, automatic start,
+// scheduler, issue view) must use this instead of repeating the conditions.
+func (r *IssuesRepo) DeferredRerunReady(issue domain.Issue) (domain.Task, bool) {
+	if strings.TrimSpace(issue.ID) == "" || issue.Completed() || issue.Status == "cancelled" || issue.Status == "blocked" ||
+		issue.AutomationState == "ignored" || issue.WithoutSOP() || issue.ExecutionBlockedReason() != "" {
+		return domain.Task{}, false
+	}
+	tasks := payloadList[domain.Task](r.DB, "tasks", "issue_id = ?", issue.ID)
+	deferred, count := DeferredTaskStreak(tasks, r.settledTaskStatus)
+	if count == 0 || count >= domain.MaxIssueDeferrals {
+		return domain.Task{}, false
+	}
+	if len(r.UnmetIssuePrerequisites(issue)) > 0 {
+		return domain.Task{}, false
+	}
+	deferred.Status = domain.TaskStatusDeferred
+	return deferred, true
+}
+
+// DeferredTaskStreak orders one issue's tasks newest first (later CreatedAt,
+// then larger ID, as task reconciliation picks the latest task) and returns
+// the newest task with the number of consecutive deferred tasks it starts.
+// count is 0 when the newest task is not deferred. status reads a task's
+// status; nil uses the stored one.
+func DeferredTaskStreak(tasks []domain.Task, status func(domain.Task) string) (latest domain.Task, count int) {
+	if len(tasks) == 0 {
+		return domain.Task{}, 0
+	}
+	if status == nil {
+		status = func(task domain.Task) string { return task.Status }
+	}
+	ordered := append([]domain.Task(nil), tasks...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		if !ordered[i].CreatedAt.Equal(ordered[j].CreatedAt) {
+			return ordered[i].CreatedAt.After(ordered[j].CreatedAt)
+		}
+		return ordered[i].ID > ordered[j].ID
+	})
+	for _, task := range ordered {
+		if status(task) != domain.TaskStatusDeferred {
+			break
+		}
+		count++
+	}
+	return ordered[0], count
+}
+
+// settledTaskStatus is the task's status with its settled run applied: a task
+// still stored as active or cancelled whose run ended deferred reads as
+// deferred. Runs with an active node, or that no longer exist, keep the stored
+// status.
+func (r *IssuesRepo) settledTaskStatus(task domain.Task) string {
+	switch task.Status {
+	case "queued", "dispatched", "running", "cancelled":
+	default:
+		return task.Status
+	}
+	runID := strings.TrimSpace(task.RunID)
+	if runID == "" {
+		return task.Status
+	}
+	var row runRow
+	if err := r.DB.Select("id", "status", "deferral").Where("id = ?", runID).Take(&row).Error; err != nil {
+		return task.Status
+	}
+	var active int64
+	if err := r.DB.Table("run_nodes").Where("run_id = ? AND status IN ?", runID, []string{"running", "pending_input"}).Count(&active).Error; err != nil || active > 0 {
+		return task.Status
+	}
+	if status := domain.TaskStatusFromRun(row.Status, runDeferralFromJSON(row.Deferral) != nil); status != "" {
+		return status
+	}
+	return task.Status
 }

@@ -26,3 +26,14 @@ const TaskStatusDeferred = "deferred"
 // deferral that would reach it is downgraded to a human decision, so a LOOP can
 // never defer and rerun forever.
 const MaxIssueDeferrals = 3
+
+// TaskStatusFromRun maps a run status onto the status of the task that
+// started it. deferred reports whether the run carries a Run.Deferral: a
+// cancelled run with one is a deferral, not a cancel. Unknown run statuses map
+// to "" so callers keep the task as it is.
+func TaskStatusFromRun(runStatus string, deferred bool) string {
+	if runStatus == "cancelled" && deferred {
+		return TaskStatusDeferred
+	}
+	return map[string]string{"queued": "queued", "running": "running", "waiting": "running", "succeeded": "completed", "failed": "failed", "cancelled": "cancelled"}[runStatus]
+}

@@ -120,8 +120,8 @@ func (h *tasksHandlers) settleIssueTasks(issueID string) {
 		if !ok || run.HasActiveNode() {
 			continue
 		}
-		status := taskStatusFromRun(run.Status)
-		if (status != "completed" && status != "failed" && status != "cancelled") || status == task.Status {
+		status := domain.TaskStatusFromRun(run.Status, run.Deferral != nil)
+		if (status != "completed" && status != "failed" && status != "cancelled" && status != domain.TaskStatusDeferred) || status == task.Status {
 			continue
 		}
 		_ = h.repo.UpdateTaskStatus(task, status)
@@ -138,6 +138,7 @@ func (h *tasksHandlers) syncTasks() {
 	h.syncTasksAt = time.Now()
 
 	statuses := h.repo.RunStatuses()
+	deferredRuns := h.repo.DeferredRunIDs()
 	activeRuns := h.repo.RunsWithActiveNodes()
 	tasks := h.repo.Tasks()
 	for i, task := range tasks {
@@ -154,8 +155,10 @@ func (h *tasksHandlers) syncTasks() {
 			}
 			continue
 		}
-		status := taskStatusFromRun(runStatus)
-		if activeRuns[task.RunID] && (status == "failed" || status == "cancelled") {
+		// A cancelled run carrying a deferral settles the task as deferred,
+		// also when the tasks are reconciled again after a restart.
+		status := domain.TaskStatusFromRun(runStatus, deferredRuns[task.RunID])
+		if activeRuns[task.RunID] && (status == "failed" || status == "cancelled" || status == domain.TaskStatusDeferred) {
 			status = "running"
 		}
 		if status == "" || status == task.Status {
@@ -227,8 +230,10 @@ func rejectBlockedIssueRun(d *deps, c *gin.Context, runID string) bool {
 	return true
 }
 
+// taskStatusFromRun maps the status of a run that has no deferral (for
+// example one that just started) onto its task.
 func taskStatusFromRun(runStatus string) string {
-	return map[string]string{"queued": "queued", "running": "running", "waiting": "running", "succeeded": "completed", "failed": "failed", "cancelled": "cancelled"}[runStatus]
+	return domain.TaskStatusFromRun(runStatus, false)
 }
 
 func issueStatusFromLatestTask(issue domain.Issue, taskStatus string) string {
@@ -256,6 +261,14 @@ func issueStatusFromLatestTask(issue domain.Issue, taskStatus string) string {
 			return "done"
 		}
 		return "cancelled"
+	case domain.TaskStatusDeferred:
+		// A deferred LOOP waits for other requirements and reruns once they
+		// are done, so the requirement is back to do, not cancelled: a
+		// cancelled requirement would stop everything that depends on it.
+		if issue.Status == "done" {
+			return "done"
+		}
+		return "todo"
 	default:
 		return issue.Status
 	}

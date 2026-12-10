@@ -62,8 +62,11 @@ func (h *issuesHandlers) startDependencyDispatcher(ctx context.Context) {
 }
 
 // dispatchReadyDependents starts every requirement whose prerequisites are
-// met and returns the started tasks. reported holds the last failure per
-// requirement so a start that keeps failing is recorded once, not every sweep.
+// met and reruns every deferred LOOP that may run again
+// (repo.DeferredRerunReady), and returns the started tasks. Both only apply to
+// requirements that opted into AutoDispatch. reported holds the last failure
+// per requirement so a start that keeps failing is recorded once, not every
+// sweep.
 func (h issuesHandlers) dispatchReadyDependents(reported map[string]string) []domain.Task {
 	byProject := map[string][]domain.Issue{}
 	for _, issue := range h.repo.Issues() {
@@ -72,21 +75,39 @@ func (h issuesHandlers) dispatchReadyDependents(reported map[string]string) []do
 	var started []domain.Task
 	for _, issues := range byProject {
 		for _, issue := range issues {
-			if !autoDispatchReady(issue, issues) || h.repo.IssueHasTask(issue.ID) {
+			if !issue.AutoDispatch {
 				continue
 			}
-			task, err := dispatchIssue(h.deps, dispatchRequest{IssueID: issue.ID, TriggerOrigin: issueDependencyTriggerOrigin})
+			rerun, expectedTaskID := false, ""
+			if h.repo.IssueHasTask(issue.ID) {
+				deferred, ok := h.repo.DeferredRerunReady(issue)
+				if !ok {
+					continue
+				}
+				rerun, expectedTaskID = true, deferredRerunTaskID(deferred.ID)
+			} else if !autoDispatchReady(issue, issues) {
+				continue
+			}
+			task, err := dispatchIssue(h.deps, dispatchRequest{IssueID: issue.ID, TriggerOrigin: issueDependencyTriggerOrigin, AfterDeferral: rerun})
 			if err != nil {
-				if h.startedElsewhere(issue.ID) || reported[issue.ID] == err.Error() {
+				if h.startedElsewhere(issue.ID, expectedTaskID) || reported[issue.ID] == err.Error() {
 					continue
 				}
 				reported[issue.ID] = err.Error()
-				log.Printf("issue %s: automatic start after prerequisites failed: %v", issue.ID, err)
-				h.recordDependencyOperation(issue.ID, "自动触发 LOOP 失败："+err.Error())
+				log.Printf("issue %s: automatic start after prerequisites failed (rerun=%t): %v", issue.ID, rerun, err)
+				if rerun {
+					h.recordDependencyOperation(issue.ID, "自动重新运行 LOOP 失败："+err.Error())
+				} else {
+					h.recordDependencyOperation(issue.ID, "自动触发 LOOP 失败："+err.Error())
+				}
 				continue
 			}
 			delete(reported, issue.ID)
-			h.recordDependencyOperation(issue.ID, "前置需求全部完成，自动触发 LOOP")
+			if rerun {
+				h.recordDependencyOperation(issue.ID, "前置需求已完成，自动重新运行 LOOP")
+			} else {
+				h.recordDependencyOperation(issue.ID, "前置需求全部完成，自动触发 LOOP")
+			}
 			started = append(started, task)
 		}
 	}
@@ -113,10 +134,12 @@ func autoDispatchReady(issue domain.Issue, projectIssues []domain.Issue) bool {
 
 // startedElsewhere reports whether a failed start lost the reservation to
 // another instance. A start whose run never began leaves a failed task and a
-// blocked requirement, and that failure must still be recorded.
-func (h issuesHandlers) startedElsewhere(issueID string) bool {
+// blocked requirement, and that failure must still be recorded. taskID is the
+// task the start would have created when it is known in advance (the rerun of
+// a deferred LOOP); the deferred task itself does not count as a start.
+func (h issuesHandlers) startedElsewhere(issueID, taskID string) bool {
 	current, ok := h.repo.Issue(issueID)
-	if !ok || current.LatestTaskID == "" {
+	if !ok || current.LatestTaskID == "" || (taskID != "" && current.LatestTaskID != taskID) {
 		return false
 	}
 	task, ok := h.repo.Task(current.LatestTaskID)

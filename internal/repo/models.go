@@ -367,6 +367,7 @@ type runRow struct {
 	Snapshot           []byte     `gorm:"column:snapshot;type:json"`
 	ExecutionContext   []byte     `gorm:"column:execution_context;type:json"`
 	UsageJSON          []byte     `gorm:"column:usage_json;type:json"`
+	Deferral           []byte     `gorm:"column:deferral;type:json"` // domain.Run.Deferral; NULL unless the run ended deferred
 	ToolCalls          int        `gorm:"column:tool_calls"`
 	TelemetrySequence  int64      `gorm:"column:telemetry_sequence"`
 	LogSequence        int64      `gorm:"column:log_sequence"`

@@ -20,7 +20,12 @@ type dispatchRequest struct {
 	IssueID, WorkflowID, ScheduleJobID, TriggerOrigin string
 	WorkspaceRunID                                    string
 	Rerun                                             bool
-	TriggerUserID                                     int64
+	// AfterDeferral asks for the automatic rerun of a LOOP that was deferred
+	// to wait for other requirements (repo.DeferredRerunReady). A scheduled
+	// dispatch of an issue that already has a task takes this path too. It
+	// never applies to an issue without a task, which dispatches as usual.
+	AfterDeferral bool
+	TriggerUserID int64
 	// ExtraInput is appended to the engine Start input before the run begins
 	// (e.g. webhook.payload / webhook.headers blocks). Prefer this over
 	// patching the run after Start.
@@ -51,6 +56,8 @@ type issueDispatchPlan struct {
 	workflowID   string
 	repositories []domain.RepositoryContext
 	execution    domain.TelemetryContext
+	// deferredTask is the deferred task this dispatch reruns; nil otherwise.
+	deferredTask *domain.Task
 }
 
 func loadIssueForDispatch(d *deps, issueID string, afterReopen bool, lang locale.Language) (domain.Issue, int64, error) {
@@ -88,8 +95,28 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 			return issueDispatchPlan{}, HTTPError{http.StatusBadRequest, "This requirement does not use LOOP, please select the LOOP to run first"}
 		}
 	}
+	// A schedule only picks up untouched issues and an automatic start never
+	// repeats a LOOP, except to rerun one that was deferred and is ready.
+	var deferredTask *domain.Task
+	var deferral *domain.RunDeferral
+	if (scheduled || req.AfterDeferral) && !req.Rerun && d.repo.IssueHasTask(issue.ID) {
+		task, ok := d.repo.DeferredRerunReady(issue)
+		if !ok {
+			if scheduled {
+				return issueDispatchPlan{}, HTTPError{http.StatusConflict, "The requirement has already gone through LOOP"}
+			}
+			return issueDispatchPlan{}, HTTPError{http.StatusConflict, "The requirement is not waiting to rerun a deferred LOOP"}
+		}
+		deferredTask = &task
+		if found, ok := d.repo.RunDeferrals([]string{task.RunID})[task.RunID]; ok {
+			deferral = &found
+		}
+	}
 	project, _ := d.repo.Project(issue.ProjectID)
 	workflowID := strings.TrimSpace(req.WorkflowID)
+	if workflowID == "" && deferredTask != nil {
+		workflowID = strings.TrimSpace(deferredTask.WorkflowID)
+	}
 	if workflowID == "" {
 		workflowID = issue.WorkflowID
 	}
@@ -128,11 +155,8 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 		}
 	}
 	hasSameSOP := d.repo.IssueHasTaskForWorkflow(issue.ID, workflowID)
-	// A schedule only picks up untouched issues; another LOOP lane is a human decision.
-	if scheduled && d.repo.IssueHasTask(issue.ID) {
-		return issueDispatchPlan{}, HTTPError{http.StatusConflict, "The requirement has already gone through LOOP"}
-	}
-	if !scheduled && !req.Rerun && hasSameSOP {
+	// Another LOOP lane is a human decision; the deferred rerun was settled above.
+	if !scheduled && !req.Rerun && deferredTask == nil && hasSameSOP {
 		return issueDispatchPlan{}, HTTPError{http.StatusConflict, "This required LOOP has already been run. If you need to re-execute it, please explicitly choose to re-run it."}
 	}
 	if req.Rerun && !hasSameSOP {
@@ -164,6 +188,13 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 			rc.WorkBranch = selectedWorkBranch
 			rc.RequireExistingWorkBranch = true
 		}
+		// The deferred run already pushed this work branch: continue it.
+		if deferral != nil {
+			if branch := strings.TrimSpace(deferral.WorkBranches[repo.ID]); branch != "" {
+				rc.WorkBranch = branch
+				rc.RequireExistingWorkBranch = true
+			}
+		}
 		if scheduled && !rc.RequireExistingWorkBranch {
 			if integ := domain.NormalizeIntegrateBranch(repo.IntegrateBranch); integ != "" {
 				rc.IntegrateBranch = integ
@@ -180,6 +211,7 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 	}
 	return issueDispatchPlan{
 		project: project, workflowID: workflowID, repositories: repositories, execution: execution,
+		deferredTask: deferredTask,
 	}, nil
 }
 
@@ -303,6 +335,12 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 	if req.Rerun {
 		taskID, dispatchMode = fmt.Sprintf("task-%d", time.Now().UnixNano()), "rerun"
 	}
+	if plan.deferredTask != nil {
+		// One rerun per deferral: the deterministic id lets the task
+		// reservation reject a second start from a schedule, the automatic
+		// start or another instance.
+		taskID, dispatchMode = deferredRerunTaskID(plan.deferredTask.ID), "rerun"
+	}
 	triggerOrigin := strings.TrimSpace(req.TriggerOrigin)
 	if triggerOrigin == "" {
 		if scheduled {
@@ -324,6 +362,9 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 		return domain.Task{}, err
 	}
 	if !created {
+		if plan.deferredTask != nil {
+			return domain.Task{}, HTTPError{http.StatusConflict, "The deferred LOOP of this requirement has already been rerun"}
+		}
 		if scheduled {
 			return domain.Task{}, HTTPError{http.StatusConflict, "The required LOOP has already been run"}
 		}
@@ -414,6 +455,11 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 	}
 	stored, _ = d.repo.Task(task.ID)
 	return stored, nil
+}
+
+// deferredRerunTaskID is the task id of the one rerun a deferred task gets.
+func deferredRerunTaskID(deferredTaskID string) string {
+	return "task-rerun-" + strings.TrimSpace(deferredTaskID)
 }
 
 func primaryTaskID(issueID, workflowID string) string {

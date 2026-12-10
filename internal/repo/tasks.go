@@ -23,6 +23,18 @@ func (r *TasksRepo) Task(id string) (domain.Task, bool) {
 	return payloadOne[domain.Task](r.DB, "tasks", id)
 }
 
+// TasksForIssues returns the tasks of the listed issues, in one query per
+// batch of ids.
+func (r *TasksRepo) TasksForIssues(issueIDs []string) []domain.Task {
+	const batch = 500
+	var out []domain.Task
+	for start := 0; start < len(issueIDs); start += batch {
+		end := min(start+batch, len(issueIDs))
+		out = append(out, payloadList[domain.Task](r.DB, "tasks", "issue_id IN ?", issueIDs[start:end])...)
+	}
+	return out
+}
+
 // ReleaseTaskReservation removes an unstarted dispatch so it can be retried.
 func (r *TasksRepo) ReleaseTaskReservation(id string) error {
 	return r.DB.Where("id = ? AND status = ? AND COALESCE(run_id, '') = ''", id, "queued").Delete(&taskRow{}).Error

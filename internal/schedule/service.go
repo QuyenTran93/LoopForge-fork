@@ -11,6 +11,7 @@ import (
 
 	"agentflow/internal/cronexpr"
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"agentflow/internal/tracker"
 )
@@ -384,6 +385,7 @@ func (s *Service) executeJob(job domain.ScheduleJob, triggerOrigin string, exec 
 			job.LastError = prepErr.Error()
 			job.LastPulled = 0
 			job.Blockers = nil
+			job.DependencyWaitingTotal = 0
 			return finish(job, prepErr)
 		}
 	}
@@ -393,13 +395,15 @@ func (s *Service) executeJob(job domain.ScheduleJob, triggerOrigin string, exec 
 		job.LastStatus = "success"
 		job.LastError = ""
 		job.Blockers = nil
+		job.DependencyWaitingTotal = 0
 		return finish(job, nil)
 	}
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
 	matched := s.matchingIssues(job)
 	job.LastPulled = len(matched)
-	eligible := s.eligibleIssues(job, matched)
+	eligible, waiting := s.eligibleIssues(job, matched)
+	dependencyBlockers := capDependencyBlockers(waiting)
 	blocked := map[string]domain.ScheduleJobBlocker{}
 	if s.guard != nil && len(eligible) > 0 {
 		var guardErr error
@@ -409,6 +413,7 @@ func (s *Service) executeJob(job domain.ScheduleJob, triggerOrigin string, exec 
 			job.LastError = guardErr.Error()
 			job.LastDispatched = 0
 			job.Blockers = nil
+			job.DependencyWaitingTotal = 0
 			return finish(job, guardErr)
 		}
 	}
@@ -430,6 +435,7 @@ func (s *Service) executeJob(job domain.ScheduleJob, triggerOrigin string, exec 
 			job.LastError = err.Error()
 			job.LastDispatched = dispatched
 			job.Blockers = nil
+			job.DependencyWaitingTotal = 0
 			return finish(job, err)
 		}
 		if exec != nil {
@@ -438,15 +444,22 @@ func (s *Service) executeJob(job domain.ScheduleJob, triggerOrigin string, exec 
 		dispatched++
 	}
 	job.LastDispatched = dispatched
+	job.DependencyWaitingTotal = len(waiting)
+	// Waiting for unfinished prerequisites is normal: only baseline blockers
+	// make the job wait, and only they explain LastError.
 	if len(blocked) > 0 {
 		job.LastStatus = "waiting"
 		job.LastError = joinBlockReasons(blocked)
-		job.Blockers = mergeBlockers(job.Blockers, blocked, time.Now().UTC())
+		job.Blockers = mergeBlockers(job.Blockers, blocked, time.Now().UTC(), dependencyBlockers...)
 		return finish(job, nil)
 	}
 	job.LastStatus = "success"
 	job.LastError = ""
-	job.Blockers = nil
+	if len(dependencyBlockers) > 0 {
+		job.Blockers = mergeBlockers(job.Blockers, nil, time.Now().UTC(), dependencyBlockers...)
+	} else {
+		job.Blockers = nil
+	}
 	return finish(job, nil)
 }
 
@@ -532,6 +545,8 @@ func (s *Service) finishExecution(exec *domain.ScheduleJobExecution, result doma
 	exec.Dispatched = result.LastDispatched
 	exec.AssistantMessage = result.LastAssistantMessage
 	exec.SessionID = result.LastSessionID
+	exec.Blockers = result.Blockers
+	exec.DependencyWaitingTotal = result.DependencyWaitingTotal
 	exec.FinishedAt = &finished
 	if !exec.StartedAt.IsZero() {
 		exec.DurationMs = finished.Sub(exec.StartedAt).Milliseconds()
@@ -544,9 +559,9 @@ func (s *Service) finishExecution(exec *domain.ScheduleJobExecution, result doma
 // eligibleIssues keeps the matched issues the job may dispatch: a workflow
 // resolves for them, they have no task yet, and they are neither locked,
 // closed, finished nor ignored by automation, and no prerequisite is still
-// unfinished.
-func (s *Service) eligibleIssues(job domain.ScheduleJob, matched []domain.Issue) []domain.Issue {
-	var eligible []domain.Issue
+// unfinished. waiting holds a dependency blocker for every issue that passed
+// the other checks but still waits for unfinished prerequisites.
+func (s *Service) eligibleIssues(job domain.ScheduleJob, matched []domain.Issue) (eligible []domain.Issue, waiting []domain.ScheduleJobBlocker) {
 	for _, issue := range matched {
 		if job.ResolveWorkflow(issue) == "" {
 			continue
@@ -554,12 +569,40 @@ func (s *Service) eligibleIssues(job domain.ScheduleJob, matched []domain.Issue)
 		if s.repo.IssueHasTask(issue.ID) || issue.DeliveryLocked() || issue.GongfengClosed() || issue.Status == "done" || issue.Status == "closed" || issue.Status == "cancelled" || issue.AutomationState == "ignored" {
 			continue
 		}
-		if len(s.repo.UnmetIssuePrerequisites(issue)) > 0 {
+		if unmet := s.repo.UnmetIssuePrerequisites(issue); len(unmet) > 0 {
+			waiting = append(waiting, dependencyBlocker(job, issue, unmet))
 			continue
 		}
 		eligible = append(eligible, issue)
 	}
-	return eligible
+	return eligible, waiting
+}
+
+func dependencyBlocker(job domain.ScheduleJob, issue domain.Issue, unmet []domain.IssuePrerequisite) domain.ScheduleJobBlocker {
+	return domain.ScheduleJobBlocker{
+		Kind:          domain.ScheduleBlockerDependency,
+		IssueID:       issue.ID,
+		IssueNumber:   issue.Number,
+		IssueTitle:    issue.Title,
+		Prerequisites: unmet,
+		Reason:        domain.IssuePrerequisitesBlockedReason(unmet, locale.Language(job.Language)),
+	}
+}
+
+// capDependencyBlockers orders dependency blockers by issue number and keeps
+// at most domain.MaxScheduleDependencyBlockers so the job payload stays small.
+func capDependencyBlockers(waiting []domain.ScheduleJobBlocker) []domain.ScheduleJobBlocker {
+	out := append([]domain.ScheduleJobBlocker(nil), waiting...)
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].IssueNumber != out[j].IssueNumber {
+			return out[i].IssueNumber < out[j].IssueNumber
+		}
+		return out[i].IssueID < out[j].IssueID
+	})
+	if len(out) > domain.MaxScheduleDependencyBlockers {
+		out = out[:domain.MaxScheduleDependencyBlockers]
+	}
+	return out
 }
 
 // issueBlocked reports whether the issue must wait: a multi-repository issue
@@ -601,31 +644,57 @@ func joinBlockReasons(blocked map[string]domain.ScheduleJobBlocker) string {
 	return strings.Join(parts, "; ")
 }
 
-// mergeBlockers merges freshly reported blockers into the job's blocker list.
-// Repositories that were already blocked keep their original Since timestamp
-// so the UI can show how long automatic dispatch has been paused.
-func mergeBlockers(prev []domain.ScheduleJobBlocker, blocked map[string]domain.ScheduleJobBlocker, now time.Time) []domain.ScheduleJobBlocker {
+// mergeBlockers merges freshly reported blockers into the job's blocker list:
+// baseline blockers keyed by repository, sorted by repository, then the
+// dependency blockers in the given order keyed by issue. Blockers that were
+// already reported keep their original Since timestamp so the UI can show how
+// long automatic dispatch has been paused.
+func mergeBlockers(prev []domain.ScheduleJobBlocker, blocked map[string]domain.ScheduleJobBlocker, now time.Time, dependencies ...domain.ScheduleJobBlocker) []domain.ScheduleJobBlocker {
 	since := map[string]time.Time{}
 	for _, b := range prev {
-		if b.RepositoryID != "" && !b.Since.IsZero() {
-			since[b.RepositoryID] = b.Since
+		if key := blockerKey(b); key != "" && !b.Since.IsZero() {
+			since[key] = b.Since
 		}
 	}
-	out := make([]domain.ScheduleJobBlocker, 0, len(blocked))
-	for repoID, b := range blocked {
-		if b.RepositoryID == "" {
-			b.RepositoryID = repoID
-		}
-		if t, ok := since[b.RepositoryID]; ok {
+	stamp := func(b domain.ScheduleJobBlocker) domain.ScheduleJobBlocker {
+		if t, ok := since[blockerKey(b)]; ok {
 			b.Since = t
 		} else {
 			b.Since = now
 		}
-		out = append(out, b)
+		return b
+	}
+	out := make([]domain.ScheduleJobBlocker, 0, len(blocked)+len(dependencies))
+	for repoID, b := range blocked {
+		if b.RepositoryID == "" {
+			b.RepositoryID = repoID
+		}
+		out = append(out, stamp(b))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].RepositoryID < out[j].RepositoryID })
+	for _, b := range dependencies {
+		b.Kind = domain.ScheduleBlockerDependency
+		out = append(out, stamp(b))
+	}
 	return out
 }
+
+// blockerKey identifies a blocker across executions: kind plus repository for
+// baseline blockers (an empty kind is baseline), kind plus issue for
+// dependency blockers.
+func blockerKey(b domain.ScheduleJobBlocker) string {
+	if b.IsDependency() {
+		if b.IssueID == "" {
+			return ""
+		}
+		return domain.ScheduleBlockerDependency + ":" + b.IssueID
+	}
+	if b.RepositoryID == "" {
+		return ""
+	}
+	return domain.ScheduleBlockerBaseline + ":" + b.RepositoryID
+}
+
 func (s *Service) matchingIssues(job domain.ScheduleJob) []domain.Issue {
 	var out []domain.Issue
 	for _, issue := range s.repo.Issues() {

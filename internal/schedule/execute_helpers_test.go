@@ -32,7 +32,8 @@ func TestEligibleIssuesFiltersUndispatchable(t *testing.T) {
 	}
 	got := func(job domain.ScheduleJob) []string {
 		var ids []string
-		for _, issue := range svc.eligibleIssues(job, matched) {
+		eligible, _ := svc.eligibleIssues(job, matched)
+		for _, issue := range eligible {
 			ids = append(ids, issue.ID)
 		}
 		return ids

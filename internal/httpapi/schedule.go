@@ -193,6 +193,7 @@ func (h *scheduleHandlers) scheduleJobs(c *gin.Context) {
 			}
 			if job.Blockers == nil {
 				job.Blockers = existing.Blockers
+				job.DependencyWaitingTotal = existing.DependencyWaitingTotal
 			}
 		}
 		if job.Cron == "" && job.IntervalSec < 30 {

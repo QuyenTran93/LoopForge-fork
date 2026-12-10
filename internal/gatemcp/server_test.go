@@ -152,3 +152,70 @@ func strconvQuote(s string) string {
 	raw, _ := json.Marshal(s)
 	return string(raw)
 }
+
+func TestDecodeDeferPayloads(t *testing.T) {
+	accepted := []string{
+		`{"decision":"defer","reason":"needs #12 on main","waitFor":["#12"]}`,
+		`{"decision":"defer","reason":"needs two","waitFor":["issue-1"," 12 ","issue-1"]}`,
+	}
+	for _, raw := range accepted {
+		result, problem := decodeResult([]byte(raw))
+		if problem != "" || result.Decision != "defer" || len(result.WaitFor) == 0 {
+			t.Fatalf("decode %s: result=%+v problem=%q", raw, result, problem)
+		}
+	}
+	if result, _ := decodeResult([]byte(accepted[1])); strings.Join(result.WaitFor, ",") != "issue-1,12" {
+		t.Fatalf("waitFor must be normalized by domain.ParseGateResult: %q", result.WaitFor)
+	}
+	tooMany := make([]string, 11)
+	for i := range tooMany {
+		tooMany[i] = strconvQuote("#" + string(rune('a'+i)))
+	}
+	rejected := map[string]string{
+		`{"decision":"defer","reason":"x"}`:                                                "waitFor is required",
+		`{"decision":"defer","reason":"x","waitFor":[]}`:                                   "waitFor is required",
+		`{"decision":"defer","reason":"x","waitFor":[" "]}`:                                "invalid entry",
+		`{"decision":"defer","reason":"","waitFor":["#1"]}`:                                "reason is required",
+		`{"decision":"defer","reason":"x","waitFor":["#1"],"route":"small"}`:               "route is only valid",
+		`{"decision":"pass","reason":"x","waitFor":["#1"]}`:                                "waitFor is only valid with defer",
+		`{"decision":"human","reason":"x","actionRequired":"y","waitFor":["#1"]}`:          "waitFor is only valid with defer",
+		`{"decision":"defer","reason":"x","waitFor":"#1"}`:                                 "schema",
+		`{"decision":"defer","reason":"x","waitFor":[` + strings.Join(tooMany, ",") + `]}`: "at most 10",
+	}
+	for raw, want := range rejected {
+		if _, problem := decodeResult([]byte(raw)); !strings.Contains(problem, want) {
+			t.Fatalf("decode %s: problem=%q, want %q", raw, problem, want)
+		}
+	}
+}
+
+func TestToolSchemaOffersDeferWithWaitFor(t *testing.T) {
+	properties := inputSchema["properties"].(map[string]any)
+	decisions := properties["decision"].(map[string]any)["enum"].([]string)
+	if !strings.Contains(strings.Join(decisions, ","), "defer") {
+		t.Fatalf("decision enum = %v", decisions)
+	}
+	waitFor, ok := properties["waitFor"].(map[string]any)
+	if !ok || waitFor["type"] != "array" || waitFor["description"] != "LoopForge issue ids (issue-…) or #numbers in the same project that must be delivered first" {
+		t.Fatalf("waitFor schema = %#v", properties["waitFor"])
+	}
+}
+
+func TestRunWritesDeferResult(t *testing.T) {
+	resultPath := filepath.Join(t.TempDir(), "result.json")
+	input := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"submit_gate_result","arguments":{"decision":"defer","reason":"base lacks #7","waitFor":["#7"]}}}` + "\n"
+	var output bytes.Buffer
+	if err := Run(strings.NewReader(input), &output, resultPath); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "Gate result submitted") {
+		t.Fatalf("output = %s", output.String())
+	}
+	raw, err := os.ReadFile(resultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"waitFor":["#7"]`) || !strings.Contains(string(raw), `"decision":"defer"`) {
+		t.Fatalf("result = %s", raw)
+	}
+}

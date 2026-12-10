@@ -202,6 +202,11 @@ Wave (không hai hạng mục cùng file trong một wave):
 - **Architecture fit**: contract cho client ngoài; openapi là spec duy nhất server phục vụ.
 - **Ngoài phạm vi**: sửa skill trên nền tảng (người vận hành dán hướng dẫn sau khi merge).
 
+## Cập nhật tiến độ (2026-12-10)
+- Đã merge: D1 (PR #14, `a5fea825`), D3 phần issue/danh sách/drawer (`0c17dc76`), D4 (PR #18, `bb34819d`), D5 (PR #17, `2baa0201`).
+- Chưa merge: D2 (branch `feature/requirement-12-20261209-2353`, `314d21e`). Phần UI bảng tác vụ định kỳ của D3 (mục "Đang chờ dependency") chưa làm — chuyển sang D6 của `2026-12-10-schedule-prerequisite-promotion-rerun`.
+- Quyết định 7 ("thứ tự dispatch không đổi") được thay bởi Quyết định 9 của `2026-12-10-schedule-prerequisite-promotion-rerun` (đẩy prerequisite, opt-in theo job).
+
 ## Rủi ro & nợ kỹ thuật
 - Luật "đã xong" = done/closed, không kiểm MR vào default branch — chấp nhận theo upstream; nếu cần siết thì sửa một chỗ trong `UnmetIssuePrerequisites`.
 - Thông điệp lỗi server chỉ zh/en (vi thấy tiếng Trung) — nợ chung của `internal/locale`.

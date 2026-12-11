@@ -46,6 +46,12 @@ func runFromRow(row runRow) domain.Run {
 	_ = json.Unmarshal(row.Snapshot, &run.WorkflowSnapshot)
 	_ = json.Unmarshal(row.ExecutionContext, &run.ExecutionContext)
 	_ = json.Unmarshal(row.UsageJSON, &run.Usage)
+	if len(row.Deferral) > 0 && string(row.Deferral) != "null" {
+		var deferral domain.RunDeferral
+		if json.Unmarshal(row.Deferral, &deferral) == nil {
+			run.Deferral = &deferral
+		}
+	}
 	if row.Created != nil {
 		run.CreatedAt = *row.Created
 	}
@@ -79,6 +85,7 @@ func runRowValues(run domain.Run) map[string]any {
 		// master repositoriesJSON: write SQL NULL for an empty set instead of '[]'.
 		"repositories": repositoriesJSONValue(run.Repositories), "snapshot": jsonBytes(run.WorkflowSnapshot),
 		"execution_context": jsonBytes(run.ExecutionContext), "usage_json": jsonBytes(run.Usage),
+		"deferral":   runDeferralJSONValue(run.Deferral),
 		"tool_calls": run.ToolCalls, "telemetry_sequence": run.TelemetrySequence, "log_sequence": run.LogSequence,
 		"owner_instance_id": run.OwnerInstanceID, "lease_until": timePtr(run.LeaseUntil),
 		"execution_generation": run.Generation, "workspace_host": run.WorkspaceHost, "workspace_root": run.WorkspaceRoot,
@@ -187,7 +194,7 @@ func (r *RunsRepo) runSummariesFor(filter domain.AnalyticsFilter, issueID string
 			'collaborationMode', JSON_UNQUOTE(JSON_EXTRACT(snapshot, '$.collaborationMode')), 'status', JSON_UNQUOTE(JSON_EXTRACT(snapshot, '$.status')),
 			'version', JSON_EXTRACT(snapshot, '$.version'), 'publishedRevision', JSON_EXTRACT(snapshot, '$.publishedRevision')) AS snapshot`
 	}
-	if err := q.Select("id", "kind", "workflow_id", "status", "admission_state", "queue_entered_at", "quota_exempt", "cancel_requested", "pause_requested", "human_context", "revision", "SUBSTR(input, 1, 500) AS input", "repository", "repositories", snapshotExpr, "execution_context", "usage_json", "tool_calls", "telemetry_sequence", "log_sequence", "owner_instance_id", "lease_until", "execution_generation", "workspace_host", "workspace_root", "workspace_cleaned_at", "created_at", "updated_at").
+	if err := q.Select("id", "kind", "workflow_id", "status", "admission_state", "queue_entered_at", "quota_exempt", "cancel_requested", "pause_requested", "human_context", "revision", "SUBSTR(input, 1, 500) AS input", "repository", "repositories", snapshotExpr, "execution_context", "usage_json", "deferral", "tool_calls", "telemetry_sequence", "log_sequence", "owner_instance_id", "lease_until", "execution_generation", "workspace_host", "workspace_root", "workspace_cleaned_at", "created_at", "updated_at").
 		Order("created_at DESC, id DESC").
 		Find(&rows).Error; err != nil {
 		return nil, nil, err
@@ -1270,7 +1277,7 @@ func (r *RunsRepo) persistRun(tx *gorm.DB, run domain.Run, current runRow) error
 	} else {
 		err = upsertColumns(tx, "runs", runRowValues(run), []string{
 			"kind", "workflow_id", "status", "revision", "input", "human_context", "sandbox_id", "repository", "repositories", "snapshot",
-			"execution_context", "usage_json", "tool_calls", "telemetry_sequence",
+			"execution_context", "usage_json", "deferral", "tool_calls", "telemetry_sequence",
 			"log_sequence", "workspace_cleaned_at", "updated_at", "admission_state", "queue_entered_at", "quota_project_id", "quota_parent_run_id", "quota_exempt", "quota_bucket",
 		})
 	}
@@ -1908,6 +1915,15 @@ func queryAnalyticsWorkflowSnapshots(db *gorm.DB, runIDs []string) (map[string]d
 		}
 	}
 	return out, nil
+}
+
+// runDeferralJSONValue stores a run's deferral, or SQL NULL when the run was
+// not deferred.
+func runDeferralJSONValue(deferral *domain.RunDeferral) any {
+	if deferral == nil {
+		return nil
+	}
+	return jsonBytes(deferral)
 }
 
 // repositoriesJSONValue matches master's repositoriesJSON: write SQL

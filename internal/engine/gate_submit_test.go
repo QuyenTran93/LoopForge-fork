@@ -47,13 +47,13 @@ func TestApplyGateResultDegradesReworkWithoutTarget(t *testing.T) {
 
 func TestSubmitGateInstructionExplainsReworkAvailability(t *testing.T) {
 	t.Parallel()
-	withTarget := appendSubmitGateInstruction(locale.Chinese, "task", "implement", false)
+	withTarget := appendSubmitGateInstruction(locale.Chinese, "task", "implement", false, false)
 	for _, want := range []string{"pass", "rework", "fail", "human", "implement"} {
 		if !strings.Contains(withTarget, want) {
 			t.Fatalf("instruction missing %q:\n%s", want, withTarget)
 		}
 	}
-	withoutTarget := appendSubmitGateInstruction(locale.Chinese, "task", "", false)
+	withoutTarget := appendSubmitGateInstruction(locale.Chinese, "task", "", false, false)
 	if !strings.Contains(withoutTarget, "rework：本节点没有配置返工目标，不可选择") {
 		t.Fatalf("missing no-target warning:\n%s", withoutTarget)
 	}
@@ -61,13 +61,13 @@ func TestSubmitGateInstructionExplainsReworkAvailability(t *testing.T) {
 
 func TestSubmitGateRetryInstructionCoversCursor(t *testing.T) {
 	t.Parallel()
-	retry := appendSubmitGateInstruction(locale.Chinese, "请从刚才中断的位置继续执行。", "", true)
+	retry := appendSubmitGateInstruction(locale.Chinese, "请从刚才中断的位置继续执行。", "", true, false)
 	for _, want := range []string{"agentflow-gate-submit_gate_result", "不要根据进程命令行有没有 --mcp-config 判断工具是否存在"} {
 		if !strings.Contains(retry, want) {
 			t.Fatalf("retry instruction missing %q:\n%s", want, retry)
 		}
 	}
-	if first := appendSubmitGateInstruction(locale.Chinese, "task", "", false); !strings.Contains(first, "agentflow-gate-submit_gate_result") {
+	if first := appendSubmitGateInstruction(locale.Chinese, "task", "", false, false); !strings.Contains(first, "agentflow-gate-submit_gate_result") {
 		t.Fatalf("instruction missing the Cursor tool name:\n%s", first)
 	}
 }
@@ -79,7 +79,7 @@ func TestSubmitGateInstructionAsksToStopBackgroundProcesses(t *testing.T) {
 		locale.Chinese: "先关闭自己启动的开发服务器和所有后台进程",
 	}
 	for lang, want := range cases {
-		if prompt := appendSubmitGateInstruction(lang, "task", "", false); !strings.Contains(prompt, want) {
+		if prompt := appendSubmitGateInstruction(lang, "task", "", false, false); !strings.Contains(prompt, want) {
 			t.Fatalf("%v instruction missing the background-process rule:\n%s", lang, prompt)
 		}
 	}
@@ -88,7 +88,7 @@ func TestSubmitGateInstructionAsksToStopBackgroundProcesses(t *testing.T) {
 func TestEnglishGateInstructionSupportsRetryAndRework(t *testing.T) {
 	t.Parallel()
 	for _, retry := range []bool{false, true} {
-		prompt := appendSubmitGateInstruction(locale.English, "Check this work item", "implement", retry)
+		prompt := appendSubmitGateInstruction(locale.English, "Check this work item", "implement", retry, false)
 		for _, want := range []string{"submit_gate_result", "actionRequired", "route", "English"} {
 			if locale.ContainsHan(prompt) || !strings.Contains(prompt, want) {
 				t.Fatalf("gate prompt with retry=%v is missing %q: %s", retry, want, prompt)

@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"agentflow/internal/domain"
 )
 
 const Version = "1.0.0"
@@ -43,6 +45,7 @@ type gateResult struct {
 	Summary        string          `json:"summary"`
 	Findings       []finding       `json:"findings"`
 	Route          json.RawMessage `json:"route,omitempty"`
+	WaitFor        []string        `json:"waitFor,omitempty"`
 }
 
 var inputSchema = map[string]any{
@@ -50,11 +53,16 @@ var inputSchema = map[string]any{
 	"additionalProperties": false,
 	"required":             []string{"decision", "reason"},
 	"properties": map[string]any{
-		"decision":       map[string]any{"type": "string", "enum": []string{"pass", "rework", "fail", "human"}},
+		"decision":       map[string]any{"type": "string", "enum": []string{"pass", "rework", "fail", "human", "defer"}},
 		"reason":         map[string]any{"type": "string", "minLength": 1, "maxLength": maxTextLen},
 		"actionRequired": map[string]any{"type": "string", "maxLength": maxTextLen},
 		"summary":        map[string]any{"type": "string", "maxLength": maxTextLen},
-		"route":          map[string]any{"oneOf": []any{map[string]any{"type": "string", "minLength": 1, "maxLength": maxRouteLabelLen}, map[string]any{"type": "array", "maxItems": maxRouteLabels, "items": map[string]any{"type": "string", "minLength": 1, "maxLength": maxRouteLabelLen}}}},
+		"waitFor": map[string]any{
+			"type": "array", "minItems": 1, "maxItems": domain.MaxGateWaitFor,
+			"description": "LoopForge issue ids (issue-…) or #numbers in the same project that must be delivered first",
+			"items":       map[string]any{"type": "string", "minLength": 1, "maxLength": 200},
+		},
+		"route": map[string]any{"oneOf": []any{map[string]any{"type": "string", "minLength": 1, "maxLength": maxRouteLabelLen}, map[string]any{"type": "array", "maxItems": maxRouteLabels, "items": map[string]any{"type": "string", "minLength": 1, "maxLength": maxRouteLabelLen}}}},
 		"findings": map[string]any{
 			"type": "array", "maxItems": maxFindings,
 			"items": map[string]any{
@@ -118,7 +126,7 @@ func handleRequest(encoder *json.Encoder, req request, resultPath string) error 
 	case "tools/list":
 		return writeResponse(encoder, req.ID, map[string]any{"tools": []any{map[string]any{
 			"name":        "submit_gate_result",
-			"description": "Submit exactly one terminal node decision. reason explains why. route may accompany pass or human; with human it is held until approval. human also requires actionRequired to state exactly what a person must confirm.",
+			"description": "Submit exactly one terminal node decision. reason explains why. route may accompany pass or human; with human it is held until approval. human also requires actionRequired to state exactly what a person must confirm. defer (only when the node instructions offer it) requires waitFor with the requirements that must be delivered first.",
 			"inputSchema": inputSchema,
 		}}}, "")
 	case "tools/call":
@@ -173,7 +181,7 @@ func decodeResult(raw json.RawMessage) (gateResult, string) {
 	if len(raw) == 0 || json.Unmarshal(raw, &fields) != nil || fields == nil {
 		return gateResult{}, "arguments must be an object"
 	}
-	allowed := map[string]bool{"decision": true, "reason": true, "actionRequired": true, "summary": true, "findings": true, "route": true}
+	allowed := map[string]bool{"decision": true, "reason": true, "actionRequired": true, "summary": true, "findings": true, "route": true, "waitFor": true}
 	var unknown []string
 	for key := range fields {
 		if !allowed[key] {
@@ -229,49 +237,24 @@ func normalizeResult(result *gateResult) string {
 	if result.Findings == nil {
 		result.Findings = []finding{}
 	}
-	switch result.Decision {
-	case "pass", "rework", "fail", "human":
-	default:
-		return "decision must be pass, rework, fail, or human"
+	// Decision rules (allowed decisions, required fields, route and waitFor
+	// combinations, size limits) live in domain.ParseGateResult, the same
+	// function the engine reads the result file with, so the two never drift.
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return "arguments must match the submit_gate_result schema"
 	}
-	if len(result.Route) > 0 && result.Decision != "pass" && result.Decision != "human" {
-		return "route is only valid with pass or human decisions"
+	parsed, err := domain.ParseGateResult(raw)
+	if err != nil {
+		return strings.TrimPrefix(err.Error(), "submit_gate_result ")
 	}
-	result.Reason = strings.TrimSpace(result.Reason)
-	if result.Reason == "" {
-		return "reason is required"
-	}
-	if len(result.Reason) > maxTextLen {
-		return "reason is too long"
-	}
-	result.ActionRequired = strings.TrimSpace(result.ActionRequired)
-	if len(result.ActionRequired) > maxTextLen {
-		return "actionRequired must be a string with at most 4000 characters"
-	}
-	if result.Decision == "human" && result.ActionRequired == "" {
-		return "actionRequired is required when decision is human"
-	}
-	result.Summary = strings.TrimSpace(result.Summary)
-	if len(result.Summary) > maxTextLen {
-		return "summary must be a string with at most 4000 characters"
-	}
-	if len(result.Findings) > maxFindings {
-		return "findings must be an array with at most 50 items"
-	}
+	result.Decision = parsed.Decision
+	result.Reason = parsed.Reason
+	result.ActionRequired = parsed.ActionRequired
+	result.Summary = parsed.Summary
+	result.WaitFor = parsed.WaitFor
 	for i := range result.Findings {
 		result.Findings[i].Title = strings.TrimSpace(result.Findings[i].Title)
-		if result.Findings[i].Title == "" {
-			return "each finding requires a title"
-		}
-		if len(result.Findings[i].Title) > maxTitleLen {
-			return "finding title is too long"
-		}
-		if len(result.Findings[i].Severity) > maxSeverityLen {
-			return "finding severity is invalid"
-		}
-		if len(result.Findings[i].Evidence) > maxTextLen {
-			return "finding evidence is invalid"
-		}
 	}
 	return ""
 }

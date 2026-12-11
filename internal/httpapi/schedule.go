@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -55,11 +56,28 @@ func (h *scheduleHandlers) scheduleJobs(c *gin.Context) {
 	case http.MethodGet:
 		c.JSON(200, h.visibleScheduleJobs(c.Request, h.repo.ScheduleJobs()))
 	case http.MethodPut, http.MethodPost:
+		var raw json.RawMessage
+		if !decode(c, &raw) {
+			return
+		}
 		var job domain.ScheduleJob
-		if !decode(c, &job) {
+		var flags struct {
+			PromotePrerequisites *bool `json:"promotePrerequisites"`
+		}
+		if err := json.Unmarshal(raw, &job); err != nil {
+			c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := json.Unmarshal(raw, &flags); err != nil {
+			c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 		existingJob, _ := h.repo.ScheduleJob(job.ID)
+		// Clients that do not know promotePrerequisites (the job form before D6)
+		// omit it; keep the saved value instead of resetting it to false.
+		if flags.PromotePrerequisites == nil && existingJob.ID != "" {
+			job.PromotePrerequisites = existingJob.PromotePrerequisites
+		}
 		job.Language = string(locale.Request(c.Request))
 		if job.ProjectID == "" {
 			job.ProjectID = "platform"

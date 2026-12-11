@@ -102,7 +102,6 @@ func (s *Service) planDispatchOrder(job domain.ScheduleJob, scan issueScan) *dis
 			}
 			return waiting[i].issue.ID < waiting[j].issue.ID
 		})
-		projects := map[string][]domain.Issue{}
 		checked := map[string]promotability{}
 		promotable := func(b domain.Issue) (bool, string) {
 			c, ok := checked[b.ID]
@@ -113,12 +112,7 @@ func (s *Service) planDispatchOrder(job domain.ScheduleJob, scan issueScan) *dis
 			return c.ok, c.reason
 		}
 		for _, w := range waiting {
-			issues, ok := projects[w.issue.ProjectID]
-			if !ok {
-				issues = s.repo.ProjectIssues(w.issue.ProjectID)
-				projects[w.issue.ProjectID] = issues
-			}
-			ready, stuck := domain.PrerequisiteFrontier(w.issue, issues, promotable)
+			ready, stuck := domain.PrerequisiteFrontier(w.issue, scan.projects.get(w.issue.ProjectID), promotable)
 			for _, st := range stuck {
 				plan.stuck[w.issue.ID] = append(plan.stuck[w.issue.ID], domain.ScheduleBlockerStuck{IssueID: st.Issue.ID, IssueNumber: st.Issue.Number, Reason: st.Reason})
 			}

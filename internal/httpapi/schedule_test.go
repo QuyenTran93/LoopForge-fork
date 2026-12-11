@@ -134,6 +134,18 @@ func TestScheduleJobCRUD(t *testing.T) {
 			t.Fatalf("promotePrerequisites update: response=%v stored=%v want=%v", updated.PromotePrerequisites, stored.PromotePrerequisites, promote)
 		}
 	}
+	requestJSON[domain.ScheduleJob](t, h, http.MethodPut, "/api/schedule-jobs", map[string]any{
+		"id": custom.ID, "name": custom.Name, "workflowId": custom.WorkflowID, "promotePrerequisites": true,
+	}, http.StatusOK)
+	kept := requestJSON[domain.ScheduleJob](t, h, http.MethodPut, "/api/schedule-jobs", map[string]any{
+		"id": custom.ID, "name": custom.Name, "workflowId": custom.WorkflowID,
+	}, http.StatusOK)
+	if stored, _ := st.ScheduleJob(custom.ID); !kept.PromotePrerequisites || !stored.PromotePrerequisites {
+		t.Fatalf("save without promotePrerequisites reset the saved flag: response=%v stored=%v", kept.PromotePrerequisites, stored.PromotePrerequisites)
+	}
+	requestJSON[domain.ScheduleJob](t, h, http.MethodPut, "/api/schedule-jobs", map[string]any{
+		"id": custom.ID, "name": custom.Name, "workflowId": custom.WorkflowID, "promotePrerequisites": false,
+	}, http.StatusOK)
 	aiPromote := requestJSON[domain.ScheduleJob](t, h, http.MethodPut, "/api/schedule-jobs", map[string]any{
 		"id": promptOnly.ID, "name": promptOnly.Name, "assistantPrompt": promptOnly.AssistantPrompt,
 		"skipDispatch": true, "promotePrerequisites": true,

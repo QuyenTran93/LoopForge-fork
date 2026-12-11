@@ -597,6 +597,34 @@ type issueScan struct {
 	// and issues whose newest task is a deferred LOOP (waitingRerun).
 	waiting      []waitingIssue
 	waitingRerun map[string]bool
+	// projects holds every requirement of each project the scan looked at,
+	// fetched once per execution and reused by planDispatchOrder.
+	projects projectIssues
+}
+
+// projectIssues caches repo.ProjectIssues per project for one execution, so
+// resolving prerequisites of many issues fetches each project only once.
+type projectIssues struct {
+	repo *repo.Store
+	byID map[string][]domain.Issue
+}
+
+func (p *projectIssues) get(projectID string) []domain.Issue {
+	if issues, ok := p.byID[projectID]; ok {
+		return issues
+	}
+	if p.byID == nil {
+		p.byID = map[string][]domain.Issue{}
+	}
+	issues := p.repo.ProjectIssues(projectID)
+	p.byID[projectID] = issues
+	return issues
+}
+
+// unmet lists the unfinished prerequisites issue still waits for, resolved
+// against the cached requirements of its project.
+func (p *projectIssues) unmet(issue domain.Issue) []domain.IssuePrerequisite {
+	return domain.UnmetIssuePrerequisites(issue, p.get(issue.ProjectID))
 }
 
 type waitingIssue struct {
@@ -607,7 +635,7 @@ type waitingIssue struct {
 // scanIssues splits the matched issues into the ones eligibleIssues keeps and
 // the ones waiting for prerequisites.
 func (s *Service) scanIssues(job domain.ScheduleJob, matched []domain.Issue) issueScan {
-	scan := issueScan{reruns: map[string]bool{}, waitingRerun: map[string]bool{}}
+	scan := issueScan{reruns: map[string]bool{}, waitingRerun: map[string]bool{}, projects: projectIssues{repo: s.repo, byID: map[string][]domain.Issue{}}}
 	for _, issue := range matched {
 		if job.ResolveWorkflow(issue) == "" {
 			continue
@@ -623,7 +651,7 @@ func (s *Service) scanIssues(job domain.ScheduleJob, matched []domain.Issue) iss
 				scan.eligible = append(scan.eligible, issue)
 				continue
 			}
-			unmet := s.repo.UnmetIssuePrerequisites(issue)
+			unmet := scan.projects.unmet(issue)
 			if len(unmet) == 0 || !s.latestTaskDeferred(issue) {
 				continue
 			}
@@ -631,7 +659,7 @@ func (s *Service) scanIssues(job domain.ScheduleJob, matched []domain.Issue) iss
 			scan.waiting = append(scan.waiting, waitingIssue{issue: issue, unmet: unmet})
 			continue
 		}
-		if unmet := s.repo.UnmetIssuePrerequisites(issue); len(unmet) > 0 {
+		if unmet := scan.projects.unmet(issue); len(unmet) > 0 {
 			scan.waiting = append(scan.waiting, waitingIssue{issue: issue, unmet: unmet})
 			continue
 		}

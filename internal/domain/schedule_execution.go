@@ -26,6 +26,10 @@ type ScheduleJobExecution struct {
 	Pulled           int    `json:"pulled,omitempty"`
 	Dispatched       int    `json:"dispatched,omitempty"`
 	AssistantMessage string `json:"assistantMessage,omitempty"`
+	// Blockers and DependencyWaitingTotal are the execution's outcome, as on
+	// ScheduleJob.
+	Blockers               []ScheduleJobBlocker `json:"blockers,omitempty"`
+	DependencyWaitingTotal int                  `json:"dependencyWaitingTotal,omitempty"`
 	// SessionID is the Studio conversation the AI prompt ran in.
 	SessionID  string                    `json:"sessionId,omitempty"`
 	Runs       []ScheduleJobExecutionRun `json:"runs,omitempty"`

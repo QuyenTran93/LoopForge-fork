@@ -11,6 +11,7 @@ import (
 
 	"agentflow/internal/cronexpr"
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"agentflow/internal/tracker"
 )
@@ -384,6 +385,7 @@ func (s *Service) executeJob(job domain.ScheduleJob, triggerOrigin string, exec 
 			job.LastError = prepErr.Error()
 			job.LastPulled = 0
 			job.Blockers = nil
+			job.DependencyWaitingTotal = 0
 			return finish(job, prepErr)
 		}
 	}
@@ -393,63 +395,91 @@ func (s *Service) executeJob(job domain.ScheduleJob, triggerOrigin string, exec 
 		job.LastStatus = "success"
 		job.LastError = ""
 		job.Blockers = nil
+		job.DependencyWaitingTotal = 0
 		return finish(job, nil)
 	}
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
 	matched := s.matchingIssues(job)
 	job.LastPulled = len(matched)
-	eligible, reruns := s.eligibleIssues(job, matched)
+	scan := s.scanIssues(job, matched)
+	plan := s.planDispatchOrder(job, scan)
 	blocked := map[string]domain.ScheduleJobBlocker{}
-	if s.guard != nil && len(eligible) > 0 {
+	if s.guard != nil && len(plan.items) > 0 {
 		var guardErr error
-		blocked, guardErr = s.guard(job, eligible)
+		blocked, guardErr = s.guard(job, plan.issues())
 		if guardErr != nil {
 			job.LastStatus = "failed"
 			job.LastError = guardErr.Error()
 			job.LastDispatched = 0
 			job.Blockers = nil
+			job.DependencyWaitingTotal = 0
 			return finish(job, guardErr)
 		}
 	}
+	lang := locale.Language(job.Language)
 	dispatched := 0
 	limit := job.DispatchLimit()
-	for _, issue := range eligible {
+	for _, item := range plan.items {
 		if dispatched >= limit {
-			break
-		}
-		if issueBlocked(s.repo, issue, blocked) {
+			if !item.promoted() {
+				break
+			}
+			plan.markStuck(item, lang.Text("本次执行已达到单次最多触发数（maxDispatch）", "maxDispatch reached in this execution"))
 			continue
 		}
-		runID, err := s.dispatchIssue(job, issue, triggerOrigin)
+		if issueBlocked(s.repo, item.issue, blocked) {
+			if item.promoted() {
+				plan.markStuck(item, lang.Text("仓库基线冲突，暂停自动触发", "repository baseline is blocked"))
+			}
+			continue
+		}
+		runID, err := s.dispatchIssue(job, item.issue, triggerOrigin)
 		if err != nil {
 			if skippableDispatchError(err) {
+				if item.promoted() {
+					plan.markStuck(item, err.Error())
+				}
 				continue
 			}
 			job.LastStatus = "failed"
 			job.LastError = err.Error()
 			job.LastDispatched = dispatched
 			job.Blockers = nil
+			job.DependencyWaitingTotal = 0
 			return finish(job, err)
 		}
-		if reruns[issue.ID] {
-			log.Printf("schedule job %s trace=%s: reran deferred LOOP of issue %s run=%s", job.ID, job.LastTraceID, issue.ID, runID)
+		if item.rerun {
+			log.Printf("schedule job %s trace=%s: reran deferred LOOP of issue %s run=%s", job.ID, job.LastTraceID, item.issue.ID, runID)
+		}
+		if item.promoted() {
+			log.Printf("schedule job %s trace=%s: promoted prerequisite issue %s run=%s", job.ID, job.LastTraceID, item.issue.ID, runID)
+			plan.markPromoted(item, runID)
+			s.recordPromotionOperations(job, item, runID)
 		}
 		if exec != nil {
-			exec.Runs = append(exec.Runs, domain.ScheduleJobExecutionRun{IssueID: issue.ID, IssueTitle: issue.Title, RunID: runID})
+			exec.Runs = append(exec.Runs, domain.ScheduleJobExecutionRun{IssueID: item.issue.ID, IssueTitle: item.issue.Title, RunID: runID})
 		}
 		dispatched++
 	}
 	job.LastDispatched = dispatched
+	dependencyBlockers := capDependencyBlockers(plan.dependencyBlockers(job))
+	job.DependencyWaitingTotal = len(scan.waiting)
+	// Waiting for unfinished prerequisites is normal: only baseline blockers
+	// make the job wait, and only they explain LastError.
 	if len(blocked) > 0 {
 		job.LastStatus = "waiting"
 		job.LastError = joinBlockReasons(blocked)
-		job.Blockers = mergeBlockers(job.Blockers, blocked, time.Now().UTC())
+		job.Blockers = mergeBlockers(job.Blockers, blocked, time.Now().UTC(), dependencyBlockers...)
 		return finish(job, nil)
 	}
 	job.LastStatus = "success"
 	job.LastError = ""
-	job.Blockers = nil
+	if len(dependencyBlockers) > 0 {
+		job.Blockers = mergeBlockers(job.Blockers, nil, time.Now().UTC(), dependencyBlockers...)
+	} else {
+		job.Blockers = nil
+	}
 	return finish(job, nil)
 }
 
@@ -535,6 +565,8 @@ func (s *Service) finishExecution(exec *domain.ScheduleJobExecution, result doma
 	exec.Dispatched = result.LastDispatched
 	exec.AssistantMessage = result.LastAssistantMessage
 	exec.SessionID = result.LastSessionID
+	exec.Blockers = result.Blockers
+	exec.DependencyWaitingTotal = result.DependencyWaitingTotal
 	exec.FinishedAt = &finished
 	if !exec.StartedAt.IsZero() {
 		exec.DurationMs = finished.Sub(exec.StartedAt).Milliseconds()
@@ -552,7 +584,58 @@ func (s *Service) finishExecution(exec *domain.ScheduleJobExecution, result doma
 // them as the rerun of the deferral. An issue whose LOOP was deferred and
 // still waits for a prerequisite is skipped like any issue with a task.
 func (s *Service) eligibleIssues(job domain.ScheduleJob, matched []domain.Issue) (eligible []domain.Issue, reruns map[string]bool) {
-	reruns = map[string]bool{}
+	scan := s.scanIssues(job, matched)
+	return scan.eligible, scan.reruns
+}
+
+// issueScan is what one execution found among the matched issues.
+type issueScan struct {
+	eligible []domain.Issue
+	reruns   map[string]bool
+	// waiting are the issues that passed every other check but still wait
+	// for unfinished prerequisites, in matched order: issues without a task,
+	// and issues whose newest task is a deferred LOOP (waitingRerun).
+	waiting      []waitingIssue
+	waitingRerun map[string]bool
+	// projects holds every requirement of each project the scan looked at,
+	// fetched once per execution and reused by planDispatchOrder.
+	projects projectIssues
+}
+
+// projectIssues caches repo.ProjectIssues per project for one execution, so
+// resolving prerequisites of many issues fetches each project only once.
+type projectIssues struct {
+	repo *repo.Store
+	byID map[string][]domain.Issue
+}
+
+func (p *projectIssues) get(projectID string) []domain.Issue {
+	if issues, ok := p.byID[projectID]; ok {
+		return issues
+	}
+	if p.byID == nil {
+		p.byID = map[string][]domain.Issue{}
+	}
+	issues := p.repo.ProjectIssues(projectID)
+	p.byID[projectID] = issues
+	return issues
+}
+
+// unmet lists the unfinished prerequisites issue still waits for, resolved
+// against the cached requirements of its project.
+func (p *projectIssues) unmet(issue domain.Issue) []domain.IssuePrerequisite {
+	return domain.UnmetIssuePrerequisites(issue, p.get(issue.ProjectID))
+}
+
+type waitingIssue struct {
+	issue domain.Issue
+	unmet []domain.IssuePrerequisite
+}
+
+// scanIssues splits the matched issues into the ones eligibleIssues keeps and
+// the ones waiting for prerequisites.
+func (s *Service) scanIssues(job domain.ScheduleJob, matched []domain.Issue) issueScan {
+	scan := issueScan{reruns: map[string]bool{}, waitingRerun: map[string]bool{}, projects: projectIssues{repo: s.repo, byID: map[string][]domain.Issue{}}}
 	for _, issue := range matched {
 		if job.ResolveWorkflow(issue) == "" {
 			continue
@@ -563,16 +646,61 @@ func (s *Service) eligibleIssues(job domain.ScheduleJob, matched []domain.Issue)
 		if s.repo.IssueHasTask(issue.ID) {
 			// The scheduler only asks the repository rule; it never reads
 			// task statuses itself.
-			if _, ok := s.repo.DeferredRerunReady(issue); !ok {
+			if _, ok := s.repo.DeferredRerunReady(issue); ok {
+				scan.reruns[issue.ID] = true
+				scan.eligible = append(scan.eligible, issue)
 				continue
 			}
-			reruns[issue.ID] = true
-		} else if len(s.repo.UnmetIssuePrerequisites(issue)) > 0 {
+			unmet := scan.projects.unmet(issue)
+			if len(unmet) == 0 || !s.latestTaskDeferred(issue) {
+				continue
+			}
+			scan.waitingRerun[issue.ID] = true
+			scan.waiting = append(scan.waiting, waitingIssue{issue: issue, unmet: unmet})
 			continue
 		}
-		eligible = append(eligible, issue)
+		if unmet := scan.projects.unmet(issue); len(unmet) > 0 {
+			scan.waiting = append(scan.waiting, waitingIssue{issue: issue, unmet: unmet})
+			continue
+		}
+		scan.eligible = append(scan.eligible, issue)
 	}
-	return eligible, reruns
+	return scan
+}
+
+// latestTaskDeferred reports whether the newest task of issue is a deferred
+// LOOP below the deferral cap, i.e. it reruns once its prerequisites finish.
+func (s *Service) latestTaskDeferred(issue domain.Issue) bool {
+	tasks := s.repo.IssueTasks(issue.ID)
+	_, count := repo.DeferredTaskStreak(tasks, s.repo.SettledTaskStatus(tasks))
+	return count > 0 && count < domain.MaxIssueDeferrals
+}
+
+func dependencyBlocker(job domain.ScheduleJob, issue domain.Issue, unmet []domain.IssuePrerequisite) domain.ScheduleJobBlocker {
+	return domain.ScheduleJobBlocker{
+		Kind:          domain.ScheduleBlockerDependency,
+		IssueID:       issue.ID,
+		IssueNumber:   issue.Number,
+		IssueTitle:    issue.Title,
+		Prerequisites: unmet,
+		Reason:        domain.IssuePrerequisitesBlockedReason(unmet, locale.Language(job.Language)),
+	}
+}
+
+// capDependencyBlockers orders dependency blockers by issue number and keeps
+// at most domain.MaxScheduleDependencyBlockers so the job payload stays small.
+func capDependencyBlockers(waiting []domain.ScheduleJobBlocker) []domain.ScheduleJobBlocker {
+	out := append([]domain.ScheduleJobBlocker(nil), waiting...)
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].IssueNumber != out[j].IssueNumber {
+			return out[i].IssueNumber < out[j].IssueNumber
+		}
+		return out[i].IssueID < out[j].IssueID
+	})
+	if len(out) > domain.MaxScheduleDependencyBlockers {
+		out = out[:domain.MaxScheduleDependencyBlockers]
+	}
+	return out
 }
 
 // skippableDispatchError reports a dispatch refusal the job skips instead of
@@ -632,31 +760,57 @@ func joinBlockReasons(blocked map[string]domain.ScheduleJobBlocker) string {
 	return strings.Join(parts, "; ")
 }
 
-// mergeBlockers merges freshly reported blockers into the job's blocker list.
-// Repositories that were already blocked keep their original Since timestamp
-// so the UI can show how long automatic dispatch has been paused.
-func mergeBlockers(prev []domain.ScheduleJobBlocker, blocked map[string]domain.ScheduleJobBlocker, now time.Time) []domain.ScheduleJobBlocker {
+// mergeBlockers merges freshly reported blockers into the job's blocker list:
+// baseline blockers keyed by repository, sorted by repository, then the
+// dependency blockers in the given order keyed by issue. Blockers that were
+// already reported keep their original Since timestamp so the UI can show how
+// long automatic dispatch has been paused.
+func mergeBlockers(prev []domain.ScheduleJobBlocker, blocked map[string]domain.ScheduleJobBlocker, now time.Time, dependencies ...domain.ScheduleJobBlocker) []domain.ScheduleJobBlocker {
 	since := map[string]time.Time{}
 	for _, b := range prev {
-		if b.RepositoryID != "" && !b.Since.IsZero() {
-			since[b.RepositoryID] = b.Since
+		if key := blockerKey(b); key != "" && !b.Since.IsZero() {
+			since[key] = b.Since
 		}
 	}
-	out := make([]domain.ScheduleJobBlocker, 0, len(blocked))
-	for repoID, b := range blocked {
-		if b.RepositoryID == "" {
-			b.RepositoryID = repoID
-		}
-		if t, ok := since[b.RepositoryID]; ok {
+	stamp := func(b domain.ScheduleJobBlocker) domain.ScheduleJobBlocker {
+		if t, ok := since[blockerKey(b)]; ok {
 			b.Since = t
 		} else {
 			b.Since = now
 		}
-		out = append(out, b)
+		return b
+	}
+	out := make([]domain.ScheduleJobBlocker, 0, len(blocked)+len(dependencies))
+	for repoID, b := range blocked {
+		if b.RepositoryID == "" {
+			b.RepositoryID = repoID
+		}
+		out = append(out, stamp(b))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].RepositoryID < out[j].RepositoryID })
+	for _, b := range dependencies {
+		b.Kind = domain.ScheduleBlockerDependency
+		out = append(out, stamp(b))
+	}
 	return out
 }
+
+// blockerKey identifies a blocker across executions: kind plus repository for
+// baseline blockers (an empty kind is baseline), kind plus issue for
+// dependency blockers.
+func blockerKey(b domain.ScheduleJobBlocker) string {
+	if b.IsDependency() {
+		if b.IssueID == "" {
+			return ""
+		}
+		return domain.ScheduleBlockerDependency + ":" + b.IssueID
+	}
+	if b.RepositoryID == "" {
+		return ""
+	}
+	return domain.ScheduleBlockerBaseline + ":" + b.RepositoryID
+}
+
 func (s *Service) matchingIssues(job domain.ScheduleJob) []domain.Issue {
 	var out []domain.Issue
 	for _, issue := range s.repo.Issues() {

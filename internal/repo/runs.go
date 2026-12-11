@@ -1932,15 +1932,6 @@ func queryAnalyticsWorkflowSnapshots(db *gorm.DB, runIDs []string) (map[string]d
 	return out, nil
 }
 
-// runDeferralJSONValue stores a run's deferral, or SQL NULL when the run was
-// not deferred.
-func runDeferralJSONValue(deferral *domain.RunDeferral) any {
-	if deferral == nil {
-		return nil
-	}
-	return jsonBytes(deferral)
-}
-
 // repositoriesJSONValue matches master's repositoriesJSON: write SQL
 // NULL instead of '[]' so NULL-filtered queries keep the same semantics.
 func repositoriesJSONValue(repositories []domain.RepositoryContext) any {

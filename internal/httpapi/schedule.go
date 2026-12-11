@@ -477,9 +477,20 @@ func (h *scheduleHandlers) dispatchScheduled(job domain.ScheduleJob, issue domai
 }
 
 // dispatchScheduledRun is dispatchScheduled reporting the started run ID for
-// the execution record.
+// the execution record. It is also the scheduler's entry point to rerun a
+// deferred LOOP: for an issue whose LOOP was deferred and that
+// repo.DeferredRerunReady accepts, it starts the one rerun of that deferral
+// (deterministic task id, the deferred run's work branches, this job and
+// trigger origin), so the scheduler never builds rerun task ids itself. Any
+// other issue that already has a task is rejected with 409 as before. The
+// rerun runs the deferred task's LOOP, not the one this job resolves.
+//
+// Until the scheduler's eligibleIssues keeps deferred issues that are ready
+// (D4 of docs/plans/2026-12-10-schedule-prerequisite-promotion-rerun.md), the
+// schedule never offers such an issue here; automatic start
+// (dispatchReadyDependents) is the path that reruns deferred LOOPs today.
 func (h *scheduleHandlers) dispatchScheduledRun(job domain.ScheduleJob, issue domain.Issue, triggerOrigin string) (string, error) {
-	task, err := dispatchIssue(h.deps, dispatchRequest{IssueID: issue.ID, WorkflowID: job.ResolveWorkflow(issue), ScheduleJobID: job.ID, TriggerOrigin: triggerOrigin, Language: job.Language})
+	task, err := dispatchIssue(h.deps, dispatchRequest{IssueID: issue.ID, WorkflowID: job.ResolveWorkflow(issue), ScheduleJobID: job.ID, TriggerOrigin: triggerOrigin, Language: job.Language, AfterDeferral: true})
 	return task.RunID, err
 }
 

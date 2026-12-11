@@ -547,7 +547,11 @@ func (e *Engine) claimSettledWorkspaceDeletion(run domain.Run, token string) (do
 }
 
 func (e *Engine) settleDeletedRunTasks(run domain.Run) error {
-	status := map[string]string{"succeeded": "completed", "failed": "failed", "cancelled": "cancelled"}[run.Status]
+	if !domain.TerminalRunStatus(run.Status) {
+		return nil
+	}
+	// A deferred run settles its task as deferred, never as cancelled.
+	status := domain.TaskStatusFromRun(run.Status, run.Deferral != nil)
 	if status == "" {
 		return nil
 	}

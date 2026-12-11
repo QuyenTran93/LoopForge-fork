@@ -46,12 +46,7 @@ func runFromRow(row runRow) domain.Run {
 	_ = json.Unmarshal(row.Snapshot, &run.WorkflowSnapshot)
 	_ = json.Unmarshal(row.ExecutionContext, &run.ExecutionContext)
 	_ = json.Unmarshal(row.UsageJSON, &run.Usage)
-	if len(row.Deferral) > 0 && string(row.Deferral) != "null" {
-		var deferral domain.RunDeferral
-		if json.Unmarshal(row.Deferral, &deferral) == nil {
-			run.Deferral = &deferral
-		}
-	}
+	run.Deferral = runDeferralFromJSON(row.Deferral)
 	if row.Created != nil {
 		run.CreatedAt = *row.Created
 	}
@@ -94,6 +89,26 @@ func runRowValues(run domain.Run) map[string]any {
 		"workspace_editor_id":          run.WorkspaceEditorID, "workspace_edit_until": timePtr(run.WorkspaceEditUntil),
 		"created_at": timePtr(run.CreatedAt), "updated_at": timePtr(run.UpdatedAt),
 	}
+}
+
+// runDeferralJSONValue stores a run without a deferral as SQL NULL, so
+// "deferral IS NOT NULL" identifies deferred runs.
+func runDeferralJSONValue(deferral *domain.RunDeferral) any {
+	if deferral == nil {
+		return nil
+	}
+	return jsonBytes(deferral)
+}
+
+func runDeferralFromJSON(raw []byte) *domain.RunDeferral {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var deferral domain.RunDeferral
+	if json.Unmarshal(raw, &deferral) != nil {
+		return nil
+	}
+	return &deferral
 }
 
 func takeRun(db *gorm.DB, id string) (runRow, bool) {

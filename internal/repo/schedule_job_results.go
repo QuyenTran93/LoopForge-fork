@@ -63,6 +63,7 @@ func (r *CatalogRepo) SaveScheduleJobResult(result domain.ScheduleJob) error {
 		current.LastAssistantMessage = result.LastAssistantMessage
 		current.NotificationResult = result.NotificationResult
 		current.Blockers = result.Blockers
+		current.DependencyWaitingTotal = result.DependencyWaitingTotal
 		current.LastSessionID = result.LastSessionID
 		// A config save meanwhile may have left fixed mode; do not re-pin.
 		if result.FixedSessionID != "" && current.UsesFixedSession() {

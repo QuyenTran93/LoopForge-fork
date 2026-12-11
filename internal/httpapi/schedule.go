@@ -111,6 +111,7 @@ func (h *scheduleHandlers) scheduleJobs(c *gin.Context) {
 			job.UseIssueWorkflow = false
 			job.IssueStatuses = nil
 			job.MaxDispatch = 0
+			job.PromotePrerequisites = false
 			job.Source = ""
 			if len(job.References) > 0 && job.SharedTaskID == "" {
 				if h.assistant == nil {
@@ -193,6 +194,7 @@ func (h *scheduleHandlers) scheduleJobs(c *gin.Context) {
 			}
 			if job.Blockers == nil {
 				job.Blockers = existing.Blockers
+				job.DependencyWaitingTotal = existing.DependencyWaitingTotal
 			}
 		}
 		if job.Cron == "" && job.IntervalSec < 30 {

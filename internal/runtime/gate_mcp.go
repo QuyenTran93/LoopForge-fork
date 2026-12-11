@@ -194,6 +194,9 @@ func mockGateResult(agent domain.AgentDefinition, resultPath string) domain.Gate
 	if value := mockDirective(agent.Prompt, "route"); value != "" {
 		result.Route = domain.RouteValues(strings.Split(value, ","))
 	}
+	if value := mockDirective(agent.Prompt, "waitFor"); value != "" && decision == "defer" {
+		result.WaitFor = strings.Split(value, ",")
+	}
 	if result.Reason == "" {
 		result.Reason = "mock executor called submit_gate_result with " + decision
 	}
@@ -270,7 +273,7 @@ func mockGateDecision(agent domain.AgentDefinition, resultPath string) string {
 		return "pass"
 	}
 	switch decision := strings.ToLower(strings.TrimSpace(sequence[index])); decision {
-	case "pass", "rework", "fail", "human":
+	case "pass", "rework", "fail", "human", "defer":
 		return decision
 	default:
 		return "pass"

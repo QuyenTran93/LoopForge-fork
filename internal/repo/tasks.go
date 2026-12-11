@@ -100,3 +100,14 @@ func (r *TasksRepo) IssueHasTasks(issueID string) (bool, error) {
 	}
 	return n > 0, nil
 }
+
+// IssueTasks lists one requirement's tasks, newest first.
+func (r *TasksRepo) IssueTasks(issueID string) []domain.Task {
+	issueID = strings.TrimSpace(issueID)
+	if issueID == "" {
+		return nil
+	}
+	out := payloadList[domain.Task](r.DB, "tasks", "issue_id = ?", issueID)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out
+}

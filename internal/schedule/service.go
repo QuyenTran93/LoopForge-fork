@@ -399,7 +399,7 @@ func (s *Service) executeJob(job domain.ScheduleJob, triggerOrigin string, exec 
 	defer s.dispatchMu.Unlock()
 	matched := s.matchingIssues(job)
 	job.LastPulled = len(matched)
-	eligible := s.eligibleIssues(job, matched)
+	eligible, reruns := s.eligibleIssues(job, matched)
 	blocked := map[string]domain.ScheduleJobBlocker{}
 	if s.guard != nil && len(eligible) > 0 {
 		var guardErr error
@@ -423,7 +423,7 @@ func (s *Service) executeJob(job domain.ScheduleJob, triggerOrigin string, exec 
 		}
 		runID, err := s.dispatchIssue(job, issue, triggerOrigin)
 		if err != nil {
-			if strings.Contains(err.Error(), "已经跑过") || strings.Contains(err.Error(), "already ran") || strings.Contains(err.Error(), "澄清未达标") || strings.Contains(err.Error(), "clarification not met") {
+			if skippableDispatchError(err) {
 				continue
 			}
 			job.LastStatus = "failed"
@@ -431,6 +431,9 @@ func (s *Service) executeJob(job domain.ScheduleJob, triggerOrigin string, exec 
 			job.LastDispatched = dispatched
 			job.Blockers = nil
 			return finish(job, err)
+		}
+		if reruns[issue.ID] {
+			log.Printf("schedule job %s trace=%s: reran deferred LOOP of issue %s run=%s", job.ID, job.LastTraceID, issue.ID, runID)
 		}
 		if exec != nil {
 			exec.Runs = append(exec.Runs, domain.ScheduleJobExecutionRun{IssueID: issue.ID, IssueTitle: issue.Title, RunID: runID})
@@ -542,24 +545,52 @@ func (s *Service) finishExecution(exec *domain.ScheduleJobExecution, result doma
 }
 
 // eligibleIssues keeps the matched issues the job may dispatch: a workflow
-// resolves for them, they have no task yet, and they are neither locked,
-// closed, finished nor ignored by automation, and no prerequisite is still
-// unfinished.
-func (s *Service) eligibleIssues(job domain.ScheduleJob, matched []domain.Issue) []domain.Issue {
-	var eligible []domain.Issue
+// resolves for them, they are neither locked, closed, finished nor ignored by
+// automation, no prerequisite is still unfinished, and they have no task yet,
+// or their LOOP was deferred and repo.DeferredRerunReady accepts the rerun
+// now. reruns marks the latter; the dispatcher (dispatchScheduledRun) starts
+// them as the rerun of the deferral. An issue whose LOOP was deferred and
+// still waits for a prerequisite is skipped like any issue with a task.
+func (s *Service) eligibleIssues(job domain.ScheduleJob, matched []domain.Issue) (eligible []domain.Issue, reruns map[string]bool) {
+	reruns = map[string]bool{}
 	for _, issue := range matched {
 		if job.ResolveWorkflow(issue) == "" {
 			continue
 		}
-		if s.repo.IssueHasTask(issue.ID) || issue.DeliveryLocked() || issue.GongfengClosed() || issue.Status == "done" || issue.Status == "closed" || issue.Status == "cancelled" || issue.AutomationState == "ignored" {
+		if issue.DeliveryLocked() || issue.GongfengClosed() || issue.Status == "done" || issue.Status == "closed" || issue.Status == "cancelled" || issue.AutomationState == "ignored" {
 			continue
 		}
-		if len(s.repo.UnmetIssuePrerequisites(issue)) > 0 {
+		if s.repo.IssueHasTask(issue.ID) {
+			// The scheduler only asks the repository rule; it never reads
+			// task statuses itself.
+			if _, ok := s.repo.DeferredRerunReady(issue); !ok {
+				continue
+			}
+			reruns[issue.ID] = true
+		} else if len(s.repo.UnmetIssuePrerequisites(issue)) > 0 {
 			continue
 		}
 		eligible = append(eligible, issue)
 	}
-	return eligible
+	return eligible, reruns
+}
+
+// skippableDispatchError reports a dispatch refusal the job skips instead of
+// failing: the issue already ran (e.g. automatic start reran a deferred LOOP
+// between eligibleIssues and dispatch) or its clarification is not met. The
+// dispatcher lives in httpapi, so its conflict messages are matched here.
+func skippableDispatchError(err error) bool {
+	msg := err.Error()
+	for _, marker := range []string{
+		"已经跑过", "already ran",
+		"has already gone through LOOP", "has already been run", "has already been rerun",
+		"澄清未达标", "clarification not met",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // issueBlocked reports whether the issue must wait: a multi-repository issue

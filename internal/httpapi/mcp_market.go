@@ -363,9 +363,10 @@ func (h *marketHandlers) mcpCustomInstall(c *gin.Context) {
 		return
 	}
 	if baseID == "" {
-		c.JSON(http.StatusBadRequest, map[string]string{"error": "Custom MCP requires logo"})
+		c.JSON(http.StatusBadRequest, map[string]string{"error": "Custom MCP requires an identifier (its key, e.g. review-auto, which roles use to reference it)"})
 		return
 	}
+	server.Key = domain.NormalizeMCPKey(baseID)
 	server.ID = destinationMCPInstallID(h.repo, h.mcpInstallIDKey(), "custom-"+baseID, server.Scope, ownerKey)
 	saved, err := h.repo.SaveMCPServers(repo.MCPServerChange{Definition: server})
 	if errors.Is(err, repo.ErrMCPServerChanged) {

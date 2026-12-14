@@ -122,8 +122,21 @@ func takeRun(db *gorm.DB, id string) (runRow, bool) {
 // ---------- Reads ----------
 
 func (r *RunsRepo) Runs() []domain.Run {
+	return r.hydrateRuns(r.DB)
+}
+
+// RunsWithStatus hydrates only runs in the given states. Polling loops use it
+// so a scan does not transfer every historical run, its snapshot and children.
+func (r *RunsRepo) RunsWithStatus(statuses ...string) []domain.Run {
+	if len(statuses) == 0 {
+		return []domain.Run{}
+	}
+	return r.hydrateRuns(r.DB.Where("status IN ?", statuses))
+}
+
+func (r *RunsRepo) hydrateRuns(q *gorm.DB) []domain.Run {
 	var rows []runRow
-	if err := r.DB.Find(&rows).Error; err != nil {
+	if err := q.Find(&rows).Error; err != nil {
 		return []domain.Run{}
 	}
 	out := make([]domain.Run, 0, len(rows))

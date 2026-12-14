@@ -756,7 +756,7 @@ func (h *scheduleHandlers) activeAlignRunID(repoID string) (string, bool) {
 	if repoID == "" {
 		return "", false
 	}
-	for _, run := range h.repo.Runs() {
+	for _, run := range h.repo.RunsWithStatus("running", "waiting") {
 		if run.WorkflowID != engine.BaselineAlignWorkflowID || run.Repository.RepositoryID != repoID {
 			continue
 		}
@@ -772,7 +772,7 @@ func (h *scheduleHandlers) cancelStaleAlignRuns(repoID string) {
 	if repoID == "" || h.engine == nil {
 		return
 	}
-	for _, run := range h.repo.Runs() {
+	for _, run := range h.repo.RunsWithStatus("running", "waiting") {
 		if run.WorkflowID != engine.BaselineAlignWorkflowID || run.Repository.RepositoryID != repoID {
 			continue
 		}

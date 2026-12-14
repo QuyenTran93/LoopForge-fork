@@ -328,6 +328,11 @@ func (r *CatalogRepo) saveMCPServer(tx *gorm.DB, change MCPServerChange, written
 			return v, ErrMCPServerChanged
 		}
 		v.ID = row.ID
+		if strings.TrimSpace(v.Key) == "" {
+			// Editors that predate the key field send the definition without it;
+			// keep the key a role resolves by.
+			v.Key = current.Key
+		}
 		if v.Scope == current.Scope && v.ProjectID == current.ProjectID && v.OwnerUserID == current.OwnerUserID {
 			domain.RestoreMaskedMCPSecrets(&v, current)
 		}

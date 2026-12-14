@@ -385,6 +385,15 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 					if role, ok := h.repo.Agent(ref.ID); ok {
 						for _, id := range role.MCPServers {
 							sess.SelectedMCPIDs[id] = true
+							// A role may reference an MCP by key; select the session's
+							// visible servers carrying that key as well.
+							key := domain.NormalizeMCPKey(id)
+							if server, found := h.repo.MCPServer(id); found {
+								key = domain.MCPServerKey(server)
+							}
+							if key != "" {
+								sess.SelectedMCPIDs[domain.MCPKeySelection(key)] = true
+							}
 						}
 					}
 				}

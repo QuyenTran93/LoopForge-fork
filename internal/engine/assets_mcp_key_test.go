@@ -24,12 +24,22 @@ func mcpKeyTestEngine(t *testing.T, servers ...domain.MCPServerDefinition) *Engi
 	return &Engine{repo: st}
 }
 
+// mcpIDs lists the stored assets behind the attached servers.
 func mcpIDs(bundle domain.AgentAssetBundle) []string {
 	var ids []string
 	for _, server := range bundle.MCPServers {
-		ids = append(ids, server.ID)
+		ids = append(ids, server.StoredMCPID())
 	}
 	return ids
+}
+
+// mcpNames lists the server names the agent's CLI sees.
+func mcpNames(bundle domain.AgentAssetBundle) []string {
+	var names []string
+	for _, server := range bundle.MCPServers {
+		names = append(names, server.ID)
+	}
+	return names
 }
 
 func TestRoleMCPResolvesByKeyProjectThenPersonal(t *testing.T) {
@@ -143,6 +153,151 @@ func TestPreflightRequirementUsesKeyResolution(t *testing.T) {
 		checks := e.preflightSOPRequirements(wf, domain.TelemetryContext{ProjectID: "p1", ResponsibleUserID: user}, "")
 		if len(checks) != 1 || checks[0].Status != want {
 			t.Fatalf("user %d: checks = %+v, want %s", user, checks, want)
+		}
+	}
+}
+
+func TestRoleMCPAttachedUnderRoleKey(t *testing.T) {
+	t.Parallel()
+	e := mcpKeyTestEngine(t,
+		domain.MCPServerDefinition{ID: "mcp-custom-review-auto-project-p1", Scope: "project", ProjectID: "p1"},
+		domain.MCPServerDefinition{ID: "mcp-custom-review-auto-personal-3", Scope: "personal", OwnerUserID: 3},
+	)
+	role := domain.AgentDefinition{MCPServers: []string{"review-auto"}}
+	// Whichever copy serves the run, the agent sees the same server name.
+	for _, c := range []struct {
+		project string
+		user    int64
+		asset   string
+	}{{"p1", 2, "mcp-custom-review-auto-project-p1"}, {"p2", 3, "mcp-custom-review-auto-personal-3"}} {
+		bundle := e.resolveAssets(role, c.project, "", c.user)
+		if names, ids := mcpNames(bundle), mcpIDs(bundle); len(names) != 1 || names[0] != "review-auto" || ids[0] != c.asset {
+			t.Fatalf("%s/%d: names=%v assets=%v", c.project, c.user, names, ids)
+		}
+	}
+	// A reserved runtime name is never taken by a role key.
+	server := attachUnderRoleKey(domain.MCPServerDefinition{ID: "x"}, "agentflow-gate")
+	if server.ID != "x" || server.AssetID != "" {
+		t.Fatalf("reserved name taken: %+v", server)
+	}
+}
+
+// Order per reference: project (key, then URL), personal (key, then URL),
+// then the role's own asset.
+func TestRoleMCPProjectThenPersonalThenRole(t *testing.T) {
+	t.Parallel()
+	const url = "https://loop.example/mcp"
+	st, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	put := func(s domain.MCPServerDefinition) {
+		s.Name, s.Transport = s.ID, "http"
+		if err := st.PutMCPServer(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The role was built by user 2, whose copy has key lfg-agentflow.
+	put(domain.MCPServerDefinition{ID: "mcp-custom-lfg-agentflow-personal-2", Scope: "personal", OwnerUserID: 2, URL: url})
+	// Same endpoint saved under other keys by the project and by user 4.
+	put(domain.MCPServerDefinition{ID: "mcp-custom-agentflow-platform-project-web-forge", Scope: "project", ProjectID: "web-forge", URL: url})
+	put(domain.MCPServerDefinition{ID: "mcp-custom-loopforge-personal-4", Scope: "personal", OwnerUserID: 4, URL: url + "/"})
+	e := &Engine{repo: st}
+	role := domain.AgentDefinition{MCPServers: []string{"mcp-custom-lfg-agentflow-personal-2"}}
+
+	check := func(project string, user int64, wantAsset string) {
+		t.Helper()
+		bundle := e.resolveAssets(role, project, "", user)
+		if names, ids := mcpNames(bundle), mcpIDs(bundle); len(ids) != 1 || ids[0] != wantAsset || names[0] != "lfg-agentflow" || len(bundle.MissingMCPServers) != 0 {
+			t.Fatalf("%s/%d: names=%v assets=%v missing=%v", project, user, names, ids, bundle.MissingMCPServers)
+		}
+	}
+	check("web-forge", 4, "mcp-custom-agentflow-platform-project-web-forge") // project by URL
+	check("other", 4, "mcp-custom-loopforge-personal-4")                     // personal by URL
+	check("other", 2, "mcp-custom-lfg-agentflow-personal-2")                 // user 2's own by key
+	if bundle := e.resolveAssets(role, "other", "", 9); len(bundle.MCPServers) != 0 || len(bundle.MissingMCPServers) != 1 {
+		t.Fatalf("user 9: servers=%v missing=%v", mcpIDs(bundle), bundle.MissingMCPServers)
+	}
+}
+
+// run-1797239200050559247: a shared role listed user 2's and user 4's copies
+// of the platform MCP and enabled platformMcp. The reserved server came
+// without a token, answered 401 and the agent kept asking for a sign-in.
+// The project's copy now serves both references once, and the reserved
+// server is not added next to it.
+func TestPlatformMCPNotDuplicatedByRoleCopy(t *testing.T) {
+	t.Parallel()
+	const url = "https://lfg.example/mcp"
+	st, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	for _, s := range []domain.MCPServerDefinition{
+		{ID: "mcp-custom-lfg-agentflow-personal-2", Scope: "personal", OwnerUserID: 2, URL: url},
+		{ID: "mcp-custom-agentflow-platform-personal-4", Scope: "personal", OwnerUserID: 4, URL: url},
+		{ID: "mcp-custom-agentflow-platform-project-web-forge", Scope: "project", ProjectID: "web-forge", URL: url},
+	} {
+		s.Name, s.Transport = s.ID, "http"
+		if err := st.PutMCPServer(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := &Engine{repo: st}
+	e.ConfigurePlatformMCP("https://lfg.example", "")
+	role := domain.AgentDefinition{PlatformMCP: true, MCPServers: []string{"mcp-custom-agentflow-platform-personal-4", "mcp-custom-lfg-agentflow-personal-2"}}
+	bundle := e.resolveAssets(role, "web-forge", "", 4)
+	if names, ids := mcpNames(bundle), mcpIDs(bundle); len(ids) != 1 || ids[0] != "mcp-custom-agentflow-platform-project-web-forge" || names[0] != domain.PlatformMCPServerID || len(bundle.MissingMCPServers) != 0 {
+		t.Fatalf("names=%v assets=%v missing=%v", names, ids, bundle.MissingMCPServers)
+	}
+	// The run's real order: user 2's copy (key lfg-agentflow) comes first and
+	// finds the project's copy by URL. It is still named agentflow-platform,
+	// the asset's own key that the role also names, and covers the platform.
+	role.MCPServers = []string{"mcp-custom-lfg-agentflow-personal-2", "mcp-custom-agentflow-platform-personal-4"}
+	bundle = e.resolveAssets(role, "web-forge", "", 4)
+	if names, ids := mcpNames(bundle), mcpIDs(bundle); len(ids) != 1 || ids[0] != "mcp-custom-agentflow-platform-project-web-forge" || names[0] != domain.PlatformMCPServerID || len(bundle.MissingMCPServers) != 0 {
+		t.Fatalf("real order: names=%v assets=%v missing=%v", names, ids, bundle.MissingMCPServers)
+	}
+	// The platform base differs from the copy's URL (internal address): the
+	// asset's key alone still marks the platform as covered.
+	e.ConfigurePlatformMCP("http://loopforge-platform:8080", "")
+	if names := mcpNames(e.resolveAssets(role, "web-forge", "", 4)); len(names) != 1 || names[0] != domain.PlatformMCPServerID {
+		t.Fatalf("internal base: names = %v", names)
+	}
+	e.ConfigurePlatformMCP("https://lfg.example", "")
+	// Covered by URL alone (copy under another key): still not duplicated.
+	role.MCPServers = []string{"mcp-custom-lfg-agentflow-personal-2"}
+	if names := mcpNames(e.resolveAssets(role, "web-forge", "", 4)); len(names) != 1 || names[0] != "lfg-agentflow" {
+		t.Fatalf("names = %v", names)
+	}
+	// Nothing in the role serves the platform: the reserved server is added.
+	if names := mcpNames(e.resolveAssets(domain.AgentDefinition{PlatformMCP: true}, "web-forge", "", 4)); len(names) != 1 || names[0] != domain.PlatformMCPServerID {
+		t.Fatalf("names = %v", names)
+	}
+}
+
+// A role key never takes the name of another attached server: the CLI config
+// is keyed by name, so one of them would silently disappear.
+func TestRoleMCPKeyNameNeverCollides(t *testing.T) {
+	t.Parallel()
+	e := mcpKeyTestEngine(t,
+		domain.MCPServerDefinition{ID: "review-auto", Scope: "project", ProjectID: "p1"},
+		domain.MCPServerDefinition{ID: "mcp-custom-review-auto-project-p1", Scope: "project", ProjectID: "p1"},
+		domain.MCPServerDefinition{ID: "mcp-custom-review-auto-personal-2", Scope: "personal", OwnerUserID: 2},
+	)
+	for _, refs := range [][]string{
+		{"review-auto", "mcp-custom-review-auto-personal-2"},
+		{"mcp-custom-review-auto-personal-2", "review-auto"},
+	} {
+		bundle := e.resolveAssets(domain.AgentDefinition{MCPServers: refs}, "p1", "", 2)
+		names := mcpNames(bundle)
+		seen := map[string]bool{}
+		for _, name := range names {
+			if seen[name] {
+				t.Fatalf("refs %v: duplicate server name in %v", refs, names)
+			}
+			seen[name] = true
 		}
 	}
 }

@@ -259,6 +259,8 @@ func mcpCallAliases(server domain.MCPServerDefinition) []string {
 		out = append(out, v)
 	}
 	add(server.ID)
+	add(server.AssetID)
+	add(domain.MCPServerKey(server))
 	add(server.MarketID)
 	add(server.Name)
 	if parsed, err := url.Parse(server.URL); err == nil {

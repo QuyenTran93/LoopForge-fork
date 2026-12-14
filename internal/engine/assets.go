@@ -126,8 +126,15 @@ func (e *Engine) resolveAssets(agent domain.AgentDefinition, projectID, workflow
 	e.resolveRoleMCPServers(&bundle, agent.MCPServers, projectID, userID)
 	// Platform MCP is a role-level independent switch (not in mcpServers): enabling it injects
 	// agentflow-platform so this call gets platform-side operation tools.
+	// A role MCP keyed agentflow-platform or pointing at the platform's /mcp
+	// (a project or personal copy with its own token) serves the same tools, so
+	// the reserved server is not added a second time: the duplicate would
+	// expose the same tools twice, and without a deployment token it only
+	// answers 401 and the agent stops to ask for a sign-in.
 	if agent.PlatformMCP {
-		bundle.MCPServers = append(bundle.MCPServers, e.platformMCPServer())
+		if platform := e.platformMCPServer(); !platformMCPCovered(bundle, platform.URL) {
+			bundle.MCPServers = append(bundle.MCPServers, platform)
+		}
 	}
 	if agent.KnowledgeBase {
 		exec := e.knowledgeExecutor()
@@ -390,23 +397,31 @@ func projectSandbox(st *repo.Store, preferred, projectID string) (domain.Sandbox
 	return domain.SandboxProfile{}, false
 }
 
-// resolveRoleMCPServers attaches the MCP servers a role references. A
-// reference is a logical key (e.g. "review-auto") or a stored asset ID; an ID
-// is mapped to its asset's key, so roles that still list one user's personal
-// asset keep working for everyone. Per reference, in order:
-//  1. the run project's MCP with that key,
-//  2. the responsible user's own personal MCP with that key,
-//  3. the referenced asset itself when visible to this project/user,
+// resolveRoleMCPServers attaches the MCP servers a role references, so a
+// role or LOOP shared across projects and users runs with whatever copy of
+// the server this project or this user configured. A reference is a logical
+// key (e.g. "review-auto") or a stored asset ID; an ID stands for its asset's
+// key and URL. Per reference, the first match wins:
+//  1. the run project's MCP: same key, else same URL,
+//  2. the responsible user's own personal MCP: same key, else same URL,
+//  3. the asset the role references, when visible to this project/user,
 //  4. a project install of a market entry matched by ID/URL (legacy),
 //  5. otherwise skipped; each unresolved key is listed once in MissingMCPServers.
 //
-// Each key attaches at most one server, so a project and a personal copy never
-// expose duplicate tool names.
+// Matching by URL covers users who saved the same endpoint under different
+// keys. A server is attached under the role's key, so its tools are named
+// mcp__<key>__* in every project and for every user, whichever copy serves
+// them. Each key and each stored asset attaches at most once, so a project
+// and a personal copy never expose duplicate tool names.
 func (e *Engine) resolveRoleMCPServers(bundle *domain.AgentAssetBundle, refs []string, projectID string, userID int64) {
-	attachedIDs := map[string]bool{}
-	attachedKeys := map[string]bool{}
-	missingKeys := map[string]bool{}
-	var missing []string
+	type roleRef struct {
+		raw      string
+		key      string
+		explicit domain.MCPServerDefinition
+		has      bool
+	}
+	var parsed []roleRef
+	roleKeys := map[string]bool{}
 	for _, raw := range refs {
 		ref := strings.TrimSpace(raw)
 		if ref == "" {
@@ -417,82 +432,163 @@ func (e *Engine) resolveRoleMCPServers(bundle *domain.AgentAssetBundle, refs []s
 		if hasExplicit {
 			key = domain.MCPServerKey(explicit)
 		}
+		if key != "" {
+			roleKeys[key] = true
+		}
+		parsed = append(parsed, roleRef{raw: ref, key: key, explicit: explicit, has: hasExplicit})
+	}
+	attachedAssets := map[string]bool{}
+	attachedKeys := map[string]bool{}
+	var missing []string
+	for _, r := range parsed {
+		key := r.key
 		if key != "" && attachedKeys[key] {
 			continue
 		}
-		server, ok := e.mcpServerByKey(key, projectID, userID)
-		if !ok && hasExplicit && roleMCPServerVisible(explicit, projectID, userID) {
-			server, ok = explicit, true
+		server, ok := e.scopedRoleMCP(key, r.explicit.URL, projectID, userID)
+		if !ok && r.has && roleMCPServerVisible(r.explicit, projectID, userID) {
+			server, ok = r.explicit, true
 		}
+		name := key
 		if !ok {
-			server, ok = e.projectMarketMCP(ref, projectID)
+			// Legacy market alias: the install keeps its own name.
+			server, ok = e.projectMarketMCP(r.raw, projectID)
+			name = ""
 		}
 		if !ok {
 			// Only a keyed reference is reported: a plain ID of another project's
 			// or user's asset is a deliberate per-project entry in a shared role.
-			if key != "" && !missingKeys[key] {
-				missingKeys[key] = true
+			if key != "" && !slices.Contains(missing, key) {
 				missing = append(missing, key)
 			}
 			continue
 		}
-		if key != "" {
-			attachedKeys[key] = true
-			if missingKeys[key] {
-				delete(missingKeys, key)
-				missing = slices.DeleteFunc(missing, func(k string) bool { return k == key })
+		// Found by URL under another key the role also names (one endpoint saved
+		// as lfg-agentflow by one user and agentflow-platform by the project):
+		// use the asset's own key, whichever reference came first.
+		if own := domain.MCPServerKey(server); name != "" && own != "" && own != name && roleKeys[own] {
+			name = own
+		}
+		for _, k := range []string{key, name} {
+			if k != "" {
+				attachedKeys[k] = true
+				missing = slices.DeleteFunc(missing, func(m string) bool { return m == k })
 			}
 		}
-		if attachedIDs[server.ID] {
-			continue
+		if attachedAssets[server.ID] {
+			continue // the same asset already serves another key of the role
 		}
-		attachedIDs[server.ID] = true
-		bundle.MCPServers = append(bundle.MCPServers, server)
-		e.loadMCPFiles(bundle, server)
+		attachedAssets[server.ID] = true
+		named := attachUniquely(bundle, attachUnderRoleKey(server, name))
+		bundle.MCPServers = append(bundle.MCPServers, named)
+		e.loadMCPFiles(bundle, named)
 	}
-	if len(missing) > 0 {
-		bundle.MissingMCPServers = append(bundle.MissingMCPServers, missing...)
-		bundle.Rules = append(bundle.Rules, domain.RuleDefinition{
-			ID:          domain.MissingMCPRuleID,
-			Name:        "Unavailable MCP servers",
-			Description: "MCP servers the role references that are not configured for this project or the responsible user",
-			Content: "These MCP servers are referenced by your role but are not configured for this project or for the responsible user, so their tools are NOT available in this run: " +
-				strings.Join(missing, ", ") +
-				". Do not search for or call their tools. If your task depends on them, finish with a clear `skipped: MCP <name> not configured` result instead of failing or waiting for a human.",
-			Priority: 70,
-		})
+	for _, key := range missing {
+		bundle.MarkMCPUnavailable(key, "no MCP with this key or URL in the project or in the responsible user's personal MCPs, and the role's own asset is not visible here")
 	}
 }
 
-// mcpServerByKey finds the run project's MCP with the key, else the
-// responsible user's own personal (non-market) MCP with the key. Ties pick
-// the lowest ID so the choice is stable.
-func (e *Engine) mcpServerByKey(key, projectID string, userID int64) (domain.MCPServerDefinition, bool) {
-	if key == "" {
+// attachUniquely keeps server names unique in the bundle, since the CLI
+// config is keyed by name and a duplicate silently replaces the other server.
+// A server renamed after a role key yields its name: the new one keeps its
+// asset ID, or an earlier renamed server with that name goes back to its own.
+func attachUniquely(bundle *domain.AgentAssetBundle, server domain.MCPServerDefinition) domain.MCPServerDefinition {
+	for i := range bundle.MCPServers {
+		existing := &bundle.MCPServers[i]
+		if existing.ID != server.ID {
+			continue
+		}
+		if server.AssetID != "" {
+			server.ID, server.AssetID = server.AssetID, ""
+			return attachUniquely(bundle, server)
+		}
+		if existing.AssetID != "" {
+			if files, ok := bundle.MCPFiles[existing.ID]; ok {
+				delete(bundle.MCPFiles, existing.ID)
+				bundle.MCPFiles[existing.AssetID] = files
+			}
+			existing.ID, existing.AssetID = existing.AssetID, ""
+		}
+		return server
+	}
+	return server
+}
+
+// attachUnderRoleKey names a resolved asset after the role's key for this run.
+// Reserved runtime names and empty keys keep the asset's own ID, and so do
+// market installs: their key is a catalog ID and the runtime already gives
+// them stable aliases (e.g. gongfeng).
+func attachUnderRoleKey(server domain.MCPServerDefinition, key string) domain.MCPServerDefinition {
+	if key == "" || server.ID == key || strings.TrimSpace(server.MarketID) != "" || domain.ReservedRuntimeMCPName(key) {
+		return server
+	}
+	server.AssetID = server.ID
+	server.ID = key
+	return server
+}
+
+// scopedRoleMCP finds the run project's MCP with the key, else with the URL;
+// then the responsible user's own personal (non-market) MCP the same way.
+// Ties pick the lowest ID so the choice is stable.
+func (e *Engine) scopedRoleMCP(key, rawURL, projectID string, userID int64) (domain.MCPServerDefinition, bool) {
+	wantURL := normalizeMCPURL(rawURL)
+	if key == "" && wantURL == "" {
 		return domain.MCPServerDefinition{}, false
 	}
 	projectID = strings.TrimSpace(projectID)
-	var project, personal domain.MCPServerDefinition
-	var hasProject, hasPersonal bool
+	const project, personal, byKey, byURL = 0, 1, 0, 1
+	var found [2][2]domain.MCPServerDefinition
+	var has [2][2]bool
 	for _, v := range e.repo.MCPServers() {
-		if domain.MCPServerKey(v) != key {
-			continue
-		}
+		scope := -1
 		switch strings.TrimSpace(v.Scope) {
 		case "project":
-			if projectID != "" && strings.TrimSpace(v.ProjectID) == projectID && (!hasProject || v.ID < project.ID) {
-				project, hasProject = v, true
+			if projectID != "" && strings.TrimSpace(v.ProjectID) == projectID {
+				scope = project
 			}
 		case "personal":
-			if userID > 0 && v.OwnerUserID == userID && strings.TrimSpace(v.MarketID) == "" && (!hasPersonal || v.ID < personal.ID) {
-				personal, hasPersonal = v, true
+			if userID > 0 && v.OwnerUserID == userID && strings.TrimSpace(v.MarketID) == "" {
+				scope = personal
+			}
+		}
+		if scope < 0 {
+			continue
+		}
+		if key != "" && domain.MCPServerKey(v) == key && (!has[scope][byKey] || v.ID < found[scope][byKey].ID) {
+			found[scope][byKey], has[scope][byKey] = v, true
+		}
+		if wantURL != "" && v.Transport == "http" && normalizeMCPURL(v.URL) == wantURL && (!has[scope][byURL] || v.ID < found[scope][byURL].ID) {
+			found[scope][byURL], has[scope][byURL] = v, true
+		}
+	}
+	for _, scope := range []int{project, personal} {
+		for _, match := range []int{byKey, byURL} {
+			if has[scope][match] {
+				return found[scope][match], true
 			}
 		}
 	}
-	if hasProject {
-		return project, true
+	return domain.MCPServerDefinition{}, false
+}
+
+func normalizeMCPURL(raw string) string {
+	return strings.TrimRight(strings.ToLower(strings.TrimSpace(raw)), "/")
+}
+
+// platformMCPCovered reports whether the role already attached a server that
+// serves the platform's tools: one named or stored under the key
+// agentflow-platform, or one with the platform's own /mcp URL.
+func platformMCPCovered(bundle domain.AgentAssetBundle, platformURL string) bool {
+	want := normalizeMCPURL(platformURL)
+	for _, server := range bundle.MCPServers {
+		if server.ID == domain.PlatformMCPServerID || domain.MCPAssetKey(server) == domain.PlatformMCPServerID {
+			return true
+		}
+		if strings.Contains(want, "://") && server.Transport == "http" && normalizeMCPURL(server.URL) == want {
+			return true
+		}
 	}
-	return personal, hasPersonal
+	return false
 }
 
 // projectMarketMCP finds the project-scoped install of a market MCP. Generic
@@ -545,7 +641,7 @@ func (e *Engine) loadMCPFiles(bundle *domain.AgentAssetBundle, server domain.MCP
 	if bundle == nil || len(server.FileRefs) == 0 {
 		return
 	}
-	if contents := e.repo.MCPFileContents(server.ID); len(contents) > 0 {
+	if contents := e.repo.MCPFileContents(server.StoredMCPID()); len(contents) > 0 {
 		if bundle.MCPFiles == nil {
 			bundle.MCPFiles = map[string]map[string][]byte{}
 		}

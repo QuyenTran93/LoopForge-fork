@@ -1045,6 +1045,17 @@ func (d *Daemon) executeInvocation(ctx context.Context, task domain.RunnerTask) 
 	if err != nil {
 		return execResult{status: domain.RunnerTaskFailed, errMsg: fmt.Sprintf("bind MCP credentials: %v", err)}, nil
 	}
+	// A server that rejects the run's credentials would show up in the CLI as
+	// "needs authentication" and the agent would stop for a sign-in: drop it
+	// here, where the CLI runs, and tell the agent to finish without it.
+	boundAssets, rejected := runtime.CheckHTTPMCP(ctx, boundAssets, 0)
+	if len(rejected) > 0 {
+		events := make([]domain.RunnerTaskEvent, 0, len(rejected))
+		for i, warning := range rejected {
+			events = append(events, domain.RunnerTaskEvent{Seq: int64(i + 1), Type: "system", Data: warning, Ts: time.Now().UTC()})
+		}
+		_ = d.client.SendEvents(ctx, task.ID, events)
+	}
 	if err := runtime.ProvisionMCPAssets(ctx, sandbox, workspace, boundAssets, nil); err != nil {
 		return execResult{status: domain.RunnerTaskFailed, errMsg: fmt.Sprintf("provision MCP: %v", err)}, nil
 	}

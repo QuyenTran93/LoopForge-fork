@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"agentflow/internal/apperr"
 	"agentflow/internal/domain"
 	"agentflow/internal/locale"
 	"agentflow/internal/repo"
@@ -399,35 +400,8 @@ func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...Node
 	}
 	markLegacyRoutingReplays(&r, reset)
 	overlayLatestNodeBindings(e.repo, &r, reset)
-	var stale []string
-	interrupted := map[string]bool{}
-	for id := range reset {
-		if nr := r.Nodes[id]; nr != nil {
-			stale = append(stale, nr.ChildRunID)
-			if nr.Status == "running" || nr.Status == "pending_input" {
-				// A parallel sibling still running inside the reset range: its
-				// attempt is abandoned, and the rerun must count as a new attempt
-				// rather than continue the interrupted one.
-				interrupted[id] = true
-			}
-			nr.Status = "pending"
-			nr.Activity = ""
-			nr.ResumeSessionID = ""
-			nr.HumanOverride = nil
-			nr.GateResult = nil
-			nr.RouteDecision, nr.SkipReason = nil, ""
-			nr.Error = ""
-			nr.Output = ""
-			nr.ChildRunID = ""
-			nr.FinishedAt = time.Time{}
-			if id == target {
-				nr.ReworkCount++
-				nr.Feedback = recordHumanContext(&r, req.NodeID, req.Reason, req.Context)
-			} else {
-				nr.Feedback = ""
-			}
-		}
-	}
+	feedback := recordHumanContext(&r, req.NodeID, req.Reason, req.Context)
+	stale, interrupted := resetNodesForRework(&r, reset, target, feedback)
 	e.event(&r, req.NodeID, "gate.rejected", fmt.Sprintf("Rejected back to %s: %s", target, req.Reason))
 	appendControlTelemetry(&r, req.NodeID, "gate.rejected", fmt.Sprintf("Rejected back to %s: %s", target, req.Reason))
 	r.Status = "running"
@@ -948,14 +922,36 @@ func (e *Engine) resumePaused(runID, humanContext string, expected ...NodeExpect
 // published LOOP. Completed nodes with the same ID keep their outcomes, new
 // nodes start pending, and the already materialised sandbox stays frozen.
 func (e *Engine) RefreshRunSOP(runID string) error {
+	return e.RefreshRunSOPWith(runID, RefreshSOPOptions{})
+}
+
+// RefreshRunSOPWith is RefreshRunSOP with options. With RewindTo set it
+// atomically resets that node and its descendants (one rework), swaps in the
+// latest LOOP and resumes the run; any failure leaves the run untouched.
+func (e *Engine) RefreshRunSOPWith(runID string, opts RefreshSOPOptions) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	r, ok := e.repo.RunState(runID)
 	if !ok {
 		return fmt.Errorf("run not found")
 	}
-	if r.Status == "running" || r.HasActiveNode() || (r.Status != "waiting" && !domain.TerminalRunStatus(r.Status)) {
+	if !runStopped(r) {
+		if opts.RewindTo != "" {
+			return refreshError(apperr.Conflict, RefreshCodeNotStopped, "only a stopped run can update its LOOP")
+		}
 		return fmt.Errorf("only a stopped run can update its LOOP")
+	}
+	rewindTo := strings.TrimSpace(opts.RewindTo)
+	if rewindTo != "" {
+		if err := forbidClosedGongfengIssue(e.repo, r); err != nil {
+			return refreshError(apperr.Conflict, RefreshCodeIssueClosed, err.Error())
+		}
+		if !r.WorkspaceCleanedAt.IsZero() {
+			return refreshError(apperr.Conflict, RefreshCodeWorkspaceReclaimed, "The run workspace has been reclaimed; rerun from a node to restore it before rewinding")
+		}
+		if e.executes() && e.workspaceBlocked(r) {
+			return fmt.Errorf("run %s workspace is bound to %s:%s; rewind on the bound instance (or clear this run's workspace binding and retry)", runID, r.WorkspaceHost, r.WorkspaceRoot)
+		}
 	}
 	if e.executes() {
 		var err error
@@ -970,67 +966,26 @@ func (e *Engine) RefreshRunSOP(runID string) error {
 	}
 	previousVersion, previousRevision := r.WorkflowSnapshot.Version, r.WorkflowSnapshot.Revision
 	if previousVersion == latest.Version && previousRevision == latest.Revision {
+		if rewindTo != "" {
+			return refreshError(apperr.Conflict, RefreshCodeUpToDate, "The run already uses the latest LOOP; nothing to rewind for")
+		}
 		return nil
 	}
-	// A route decision refers to edges in the frozen snapshot. Replacing that
-	// graph while preserving completed nodes could activate the wrong branch.
-	for _, nr := range r.Nodes {
-		if nr != nil && nr.RouteDecision != nil {
-			return fmt.Errorf("cannot refresh SOP after a routing decision; start a new run")
+	var stale []string
+	if rewindTo != "" {
+		reset, _, rejected := e.checkRewindTarget(r, latest, rewindTo)
+		if rejected != nil {
+			return rejected
 		}
+		markLegacyRoutingReplays(&r, reset)
+		feedback := recordHumanContext(&r, rewindTo, opts.Reason, opts.Context)
+		stale, _ = resetNodesForRework(&r, reset, rewindTo, feedback)
 	}
-	// An Agent can be waiting for approval after it has submitted a route value
-	// but before the decision is materialised. Treat that pending value exactly
-	// like a committed decision: refreshing the graph would otherwise let the
-	// old value select a different target in the new SOP. An approval without a
-	// route value only has to stay refreshable while the new SOP asks it for no
-	// decision — that is the escape hatch for a wrong conditional edge found
-	// while the gate waits. If the new SOP does expect a decision there, the
-	// attempt never produced one and approving it could only fail, so the
-	// refresh must not hand the gate an unanswerable question. A waiting node
-	// reaches this state either through an Agent human decision or through a
-	// required manual role gate after pass, and both rebuild the decision the
-	// same way, so neither outcome is filtered out here.
-	//
-	// `waiting_approval` also records an operator pause, which is a different
-	// thing: resuming that node re-executes it from scratch, so it produces a
-	// fresh route against whatever graph is frozen by then and has no stale
-	// intent to protect. Skipping those nodes keeps a paused routing script
-	// refreshable after a SOP update instead of forcing a new run.
-	conditionalSources := map[string]bool{}
-	for _, edge := range r.WorkflowSnapshot.Edges {
-		if edge.Condition != nil {
-			conditionalSources[edge.Source] = true
+	if blocker := refreshBlocker(r, latest); blocker != nil {
+		if rewindTo == "" {
+			return e.withRewindChoices(blocker, r, latest)
 		}
-	}
-	latestConditionalSources := map[string]bool{}
-	for _, edge := range latest.Edges {
-		if edge.Condition != nil {
-			latestConditionalSources[edge.Source] = true
-		}
-	}
-	for _, node := range r.WorkflowSnapshot.Nodes {
-		nr := r.Nodes[node.ID]
-		if nr == nil || nr.Status != "waiting_approval" || nr.RouteDecision != nil || isUserPausedNode(nr) {
-			continue
-		}
-		var pending domain.RouteValues
-		if nr.GateResult != nil {
-			pending = nr.GateResult.Route
-		}
-		if len(pending) > 0 {
-			// A submitted value refers to the graph that was frozen when it was
-			// produced. Either graph carrying conditions means the swap could keep
-			// a stale intent or silently select a branch in the new one, so both
-			// sides are checked here.
-			if conditionalSources[node.ID] || latestConditionalSources[node.ID] {
-				return fmt.Errorf("Node %s has a pending routing decision, so the SOP cannot be refreshed; approve under the original SOP first or restart the run", node.ID)
-			}
-			continue
-		}
-		if latestConditionalSources[node.ID] {
-			return fmt.Errorf("Node %s is awaiting human confirmation, but the new SOP adds conditional branches to it; approve under the original SOP first or restart the run", node.ID)
-		}
+		return blocker
 	}
 	// A graph/role update must not silently replace the environment underneath
 	// an existing workspace. A new Run will pick up the latest sandbox asset.
@@ -1052,18 +1007,35 @@ func (e *Engine) RefreshRunSOP(runID string) error {
 		return err
 	}
 	if nodeID := missingRouteDecision(latest, r); nodeID != "" {
-		return fmt.Errorf("Cannot refresh the SOP: completed node %q needs a routing decision in the new SOP; create a new Run or adjust the SOP", nodeID)
+		return missingRouteDecisionRefreshError(nodeID)
 	}
 	for _, node := range latest.Nodes {
 		if r.Nodes[node.ID] == nil {
 			r.Nodes[node.ID] = &domain.NodeRun{NodeID: node.ID, Status: "pending"}
 		}
 	}
+	if rewindTo != "" && !workflowUpstreamSucceeded(latest, r, rewindTo) {
+		return rewindRejected("Rewind node %s has unfinished upstream nodes in the latest LOOP", rewindTo)
+	}
 	latest.RoutingRoleFingerprints = captureRoutingRoleFingerprints(e.repo, latest)
 	r.WorkflowSnapshot = latest
 	message := fmt.Sprintf("Updated to the latest LOOP: v%d #%d → v%d #%d (keeping the current run environment)", previousVersion, previousRevision, latest.Version, latest.Revision)
-	e.event(&r, "", "run.workflow_refreshed", message)
-	appendControlTelemetry(&r, "", "run.workflow_refreshed", message)
+	if rewindTo != "" {
+		rewound := fmt.Sprintf("Rewound to %s before updating the LOOP", rewindTo)
+		if reason := strings.TrimSpace(opts.Reason); reason != "" {
+			rewound += ": " + reason
+		}
+		e.event(&r, rewindTo, "run.rewound_for_refresh", rewound)
+		appendControlTelemetry(&r, rewindTo, "run.rewound_for_refresh", rewound)
+		message = fmt.Sprintf("Updated to the latest LOOP after rewinding to %s: v%d #%d → v%d #%d (keeping the current run environment)", rewindTo, previousVersion, previousRevision, latest.Version, latest.Revision)
+	}
+	e.event(&r, rewindTo, "run.workflow_refreshed", message)
+	appendControlTelemetry(&r, rewindTo, "run.workflow_refreshed", message)
+	if rewindTo != "" {
+		r.Status = "running"
+		e.cancelLiveChildRuns(stale)
+		return e.persistControlDecision(runID, r, false)
+	}
 	if err := e.repo.PutRun(r); err != nil {
 		return err
 	}

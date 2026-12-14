@@ -4365,9 +4365,67 @@ paths:
   /api/runs/{runId}/refresh-sop:
     parameters:
       - $ref: "#/components/parameters/RunId"
+    get:
+      tags: [Runs]
+      operationId: previewRunSOPRefresh
+      description: Read-only preview of updating a stopped run to the latest LOOP. When a routing decision blocks the update, lists the nodes the run may rewind to.
+      responses:
+        "200":
+          description: Refresh preview
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  upToDate:
+                    type: boolean
+                  blocked:
+                    type: boolean
+                  code:
+                    type: string
+                    description: Blocker code, e.g. routing_decision, pending_route, missing_route_decision, not_stopped, workspace_reclaimed, issue_closed
+                  message:
+                    type: string
+                  routedNodes:
+                    type: array
+                    items:
+                      type: string
+                  rewindCandidates:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        nodeId:
+                          type: string
+                        name:
+                          type: string
+                        resets:
+                          type: array
+                          items:
+                            type: string
+                  defaultRewindTo:
+                    type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
     post:
       tags: [Runs]
       operationId: refreshPausedRunSOP
+      description: Updates a stopped run to the latest LOOP. The body is optional. With rewindTo, the node and its descendants are reset (one rework), the LOOP is updated and the run resumes in one atomic step. Without it, a routing decision returns 409 with code, rewindCandidates and defaultRewindTo.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                rewindTo:
+                  type: string
+                reason:
+                  type: string
+                context:
+                  type: string
       responses:
         "200":
           $ref: "#/components/responses/Ok"
@@ -4375,6 +4433,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
   /api/runs/{runId}/eval:
     parameters:
       - $ref: "#/components/parameters/RunId"

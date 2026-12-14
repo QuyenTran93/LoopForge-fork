@@ -534,7 +534,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			respond(c, err)
 		}
 	case "/api/runs/:id/refresh-sop":
-		respond(c, h.engine.RefreshRunSOP(id))
+		h.refreshRunSOP(c, id)
 	case "/api/runs/:id/pass":
 		var req domain.HumanDecision
 		if decode(c, &req) {
@@ -863,4 +863,43 @@ func executionTargetFor(st *repo.Store, run domain.Run) *domain.ExecutionTarget 
 func withExecutionTarget(st *repo.Store, run domain.Run) domain.Run {
 	run.ExecutionTarget = executionTargetFor(st, run)
 	return run
+}
+
+// refreshRunSOP previews (GET) or applies (POST) a LOOP refresh. The POST body
+// is optional so older clients keep the plain refresh; rewindTo resets that
+// node and its descendants first, which is a rework and needs approver rights.
+func (h *runsHandlers) refreshRunSOP(c *gin.Context, id string) {
+	if c.Request.Method == http.MethodGet {
+		preview, err := h.engine.RefreshSOPPreview(id)
+		if err != nil {
+			respond(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, preview)
+		return
+	}
+	var req struct {
+		RewindTo string `json:"rewindTo"`
+		Reason   string `json:"reason"`
+		Context  string `json:"context"`
+	}
+	if !decodeOptional(c, &req) {
+		return
+	}
+	rewindTo := strings.TrimSpace(req.RewindTo)
+	if rewindTo == "" {
+		respond(c, h.engine.RefreshRunSOP(id))
+		return
+	}
+	if rejectBlockedIssueRun(h.deps, c, id) {
+		return
+	}
+	if run, ok := h.repo.RunState(id); ok {
+		for _, node := range run.WorkflowSnapshot.Nodes {
+			if nr := run.Nodes[node.ID]; nr != nil && nr.Status == "waiting_approval" && !h.requireRunNodeApprover(c, id, node.ID) {
+				return
+			}
+		}
+	}
+	respond(c, h.engine.RefreshRunSOPWith(id, engine.RefreshSOPOptions{RewindTo: rewindTo, Reason: req.Reason, Context: req.Context}))
 }

@@ -134,7 +134,9 @@ test('English mode translates the queued run detail and its cancel confirmation'
   const heading = callout.match(/<b>([^<]+)<\/b>/)?.[1] || '';
   assert.equal(notes.length, 3);
   assert.ok(tail && heading, 'queued run callout copy moved; update this test');
-  const confirm = runs.match(/r\.status==='queued'\?'([^']+)'/)?.[1] || '';
+  const approvals = await readFile(path.join(WEB_ROOT, 'app', 'approvals.js'), 'utf8');
+  const cancelDialog = approvals.match(/function confirmCancelRun[\s\S]*?\n}/)?.[0] || '';
+  const confirm = cancelDialog.match(/queued\?'([^']+)'/)?.[1] || '';
   assert.ok(confirm.startsWith('确定取消排队'), 'queued cancel confirmation moved; update this test');
   for (const text of ['取消排队', confirm, heading, ...notes.map(note => note + tail)]) {
     const english = window.lfTranslate(text);

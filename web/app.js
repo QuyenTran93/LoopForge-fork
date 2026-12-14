@@ -217,6 +217,7 @@ function afNextDialog(){
   $('#confirmPromptWrap').hidden=true;
   const rerunFields=$('#rerunFromNodeFields');
   if(rerunFields)rerunFields.hidden=true;
+  for(const sel of ['#rewindRefreshFields','#confirmAltWrap']){const el=$(sel);if(el)el.hidden=true}
   const okBtn=$('#confirmOkBtn'),cancelBtn=$('#confirmCancelBtn');
   cancelBtn.hidden=false;
   // afConfirm/afPrompt({messageData,titleData}) mark the shared title, message and prompt

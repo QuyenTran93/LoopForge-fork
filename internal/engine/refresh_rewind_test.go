@@ -1,0 +1,305 @@
+package engine
+
+import (
+	"agentflow/internal/apperr"
+	"agentflow/internal/domain"
+	"agentflow/internal/repo"
+	"strings"
+	"testing"
+	"time"
+)
+
+// rewindFixture mirrors the original incident: spec → implement → vote-route
+// (routed) → ci-gate (waiting approval), with a newer LOOP published.
+type rewindFixture struct {
+	e   *Engine
+	s   *repo.Store
+	run domain.Run
+}
+
+func rewindWorkflow(version int) domain.WorkflowDefinition {
+	return domain.WorkflowDefinition{ID: "rewind-wf", Name: "rewind", Version: version, Revision: 1, Nodes: []domain.WorkflowNode{
+		{ID: "spec", Name: "Spec"},
+		{ID: "implement", Name: "Implement"},
+		{ID: "vote-route", Name: "Vote route"},
+		{ID: "ci-gate", Name: "CI gate"},
+		{ID: "fix", Name: "Fix"},
+	}, Edges: []domain.WorkflowEdge{
+		{ID: "e1", Source: "spec", Target: "implement"},
+		{ID: "e2", Source: "implement", Target: "vote-route"},
+		{ID: "e3", Source: "vote-route", Target: "ci-gate", Condition: &domain.WorkflowCondition{Type: "route", Values: []string{"skip"}}},
+		{ID: "e4", Source: "vote-route", Target: "fix", Condition: &domain.WorkflowCondition{Type: "route", Values: []string{"fix"}}},
+	}}
+}
+
+func newRewindFixture(t *testing.T, mutate func(old, latest *domain.WorkflowDefinition, run *domain.Run)) rewindFixture {
+	t.Helper()
+	e, s := newRecoveryEngine(t)
+	e.ConfigureExecution("rewind-test", "", 30*time.Second, false)
+	old := rewindWorkflow(1)
+	latest := rewindWorkflow(2)
+	latest.Nodes = append(latest.Nodes, domain.WorkflowNode{ID: "ci-extra", Name: "Extra CI"})
+	latest.Edges = append(latest.Edges, domain.WorkflowEdge{ID: "e5", Source: "ci-gate", Target: "ci-extra"})
+	finished := time.Now().Add(-time.Minute).UTC()
+	run := domain.Run{ID: "run-rewind", WorkflowID: old.ID, WorkflowSnapshot: old, Status: "waiting", Nodes: map[string]*domain.NodeRun{
+		"spec":       {NodeID: "spec", Status: "succeeded", Output: "spec output", Attempt: 1, FinishedAt: finished},
+		"implement":  {NodeID: "implement", Status: "succeeded", Output: "impl output", Attempt: 1, FinishedAt: finished},
+		"vote-route": {NodeID: "vote-route", Status: "succeeded", Output: "skip", Attempt: 1, FinishedAt: finished, RouteDecision: &domain.RouteDecision{Values: domain.RouteValues{"skip"}, SelectedEdges: map[string]bool{"id:e3": true}, EdgeKeyVersion: 1}},
+		"ci-gate":    {NodeID: "ci-gate", Status: "waiting_approval", Attempt: 1, Activity: "Waiting for CI"},
+		"fix":        {NodeID: "fix", Status: "skipped"},
+	}, Artifacts: []domain.Artifact{{ID: "a-spec", NodeID: "spec", Attempt: 1, Name: "spec.md"}}}
+	if mutate != nil {
+		mutate(&old, &latest, &run)
+		run.WorkflowSnapshot = old
+	}
+	if err := s.PutWorkflow(latest); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := s.Run(run.ID)
+	return rewindFixture{e: e, s: s, run: stored}
+}
+
+func (f rewindFixture) assertUnchanged(t *testing.T) {
+	t.Helper()
+	got, _ := f.s.Run(f.run.ID)
+	if got.Revision != f.run.Revision || got.Status != f.run.Status || got.WorkflowSnapshot.Version != f.run.WorkflowSnapshot.Version {
+		t.Fatalf("run changed: revision %d→%d status %s→%s version %d→%d", f.run.Revision, got.Revision, f.run.Status, got.Status, f.run.WorkflowSnapshot.Version, got.WorkflowSnapshot.Version)
+	}
+	for id, nr := range f.run.Nodes {
+		if got.Nodes[id] == nil || got.Nodes[id].Status != nr.Status || got.Nodes[id].ReworkCount != nr.ReworkCount || (nr.RouteDecision != nil) != (got.Nodes[id].RouteDecision != nil) {
+			t.Fatalf("node %s changed: %+v → %+v", id, nr, got.Nodes[id])
+		}
+	}
+}
+
+func candidateIDs(c []RewindCandidate) []string {
+	out := make([]string, 0, len(c))
+	for _, item := range c {
+		out = append(out, item.NodeID)
+	}
+	return out
+}
+
+func requireRewindRejected(t *testing.T, err error, want string) {
+	t.Helper()
+	ae, ok := apperr.As(err)
+	if !ok || ae.Kind != apperr.Invalid || ae.Fields["code"] != RefreshCodeRewindRejected || !strings.Contains(ae.Message, want) {
+		t.Fatalf("error = %v, want rewind rejection containing %q", err, want)
+	}
+}
+
+func TestRefreshSOPPreviewOfferRewindCandidatesWithoutChangingRun(t *testing.T) {
+	f := newRewindFixture(t, nil)
+	p, err := f.e.RefreshSOPPreview(f.run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.UpToDate || !p.Blocked || p.Code != RefreshCodeRoutingDecision || !strings.Contains(p.Message, "routing decision") {
+		t.Fatalf("preview = %+v", p)
+	}
+	if p.DefaultRewindTo != "vote-route" || strings.Join(p.RoutedNodes, ",") != "vote-route" {
+		t.Fatalf("preview default/routed = %+v", p)
+	}
+	if got := strings.Join(candidateIDs(p.RewindCandidates), ","); got != "spec,implement,vote-route" {
+		t.Fatalf("candidates = %s", got)
+	}
+	vote := p.RewindCandidates[2]
+	if vote.Name != "Vote route" || strings.Join(vote.Resets, ",") != "vote-route,ci-gate,fix" {
+		t.Fatalf("vote-route candidate = %+v", vote)
+	}
+	f.assertUnchanged(t)
+}
+
+func TestRefreshSOPPreviewStates(t *testing.T) {
+	t.Run("up to date", func(t *testing.T) {
+		f := newRewindFixture(t, func(old, latest *domain.WorkflowDefinition, run *domain.Run) { *old = *latest })
+		p, err := f.e.RefreshSOPPreview(f.run.ID)
+		if err != nil || !p.UpToDate || p.Blocked {
+			t.Fatalf("preview = %+v err=%v", p, err)
+		}
+	})
+	t.Run("not stopped", func(t *testing.T) {
+		f := newRewindFixture(t, func(_, _ *domain.WorkflowDefinition, run *domain.Run) { run.Status = "running" })
+		p, _ := f.e.RefreshSOPPreview(f.run.ID)
+		if !p.Blocked || p.Code != RefreshCodeNotStopped || len(p.RewindCandidates) != 0 {
+			t.Fatalf("preview = %+v", p)
+		}
+	})
+	t.Run("workspace reclaimed", func(t *testing.T) {
+		f := newRewindFixture(t, func(_, _ *domain.WorkflowDefinition, run *domain.Run) { run.WorkspaceCleanedAt = time.Now() })
+		p, _ := f.e.RefreshSOPPreview(f.run.ID)
+		if !p.Blocked || p.Code != RefreshCodeWorkspaceReclaimed || len(p.RewindCandidates) != 0 {
+			t.Fatalf("preview = %+v", p)
+		}
+	})
+	t.Run("refreshable", func(t *testing.T) {
+		f := newRewindFixture(t, func(_, _ *domain.WorkflowDefinition, run *domain.Run) {
+			run.Nodes["implement"].Status = "waiting_approval"
+			for _, id := range []string{"vote-route", "ci-gate", "fix"} {
+				run.Nodes[id] = &domain.NodeRun{NodeID: id, Status: "pending"}
+			}
+		})
+		p, _ := f.e.RefreshSOPPreview(f.run.ID)
+		if p.Blocked || p.UpToDate {
+			t.Fatalf("preview = %+v", p)
+		}
+	})
+	t.Run("missing run", func(t *testing.T) {
+		f := newRewindFixture(t, nil)
+		if _, err := f.e.RefreshSOPPreview("missing"); err == nil {
+			t.Fatal("missing run accepted")
+		}
+	})
+}
+
+func TestRefreshRunSOPRewindToRoutingNode(t *testing.T) {
+	f := newRewindFixture(t, nil)
+	if err := f.e.RefreshRunSOPWith(f.run.ID, RefreshSOPOptions{RewindTo: "vote-route", Reason: "new CI step"}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := f.s.Run(f.run.ID)
+	if got.Status != "running" || got.WorkflowSnapshot.Version != 2 {
+		t.Fatalf("run status=%s version=%d", got.Status, got.WorkflowSnapshot.Version)
+	}
+	for _, id := range []string{"vote-route", "ci-gate", "fix", "ci-extra"} {
+		if nr := got.Nodes[id]; nr == nil || nr.Status != "pending" || nr.RouteDecision != nil || nr.Output != "" {
+			t.Fatalf("node %s = %+v, want pending", id, nr)
+		}
+	}
+	if got.Nodes["vote-route"].ReworkCount != 1 || !strings.Contains(got.Nodes["vote-route"].Feedback, "new CI step") {
+		t.Fatalf("vote-route = %+v", got.Nodes["vote-route"])
+	}
+	for id, out := range map[string]string{"spec": "spec output", "implement": "impl output"} {
+		if nr := got.Nodes[id]; nr.Status != "succeeded" || nr.Output != out || nr.ReworkCount != 0 {
+			t.Fatalf("upstream %s = %+v", id, nr)
+		}
+	}
+	if len(got.Artifacts) == 0 || got.Artifacts[0].ID != "a-spec" {
+		t.Fatalf("artifacts = %+v", got.Artifacts)
+	}
+	var refreshed, rewound bool
+	for _, ev := range got.Events {
+		if ev.Type == "run.workflow_refreshed" && ev.NodeID == "vote-route" && strings.Contains(ev.Message, "vote-route") {
+			refreshed = true
+		}
+		if ev.Type == "run.rewound_for_refresh" && ev.NodeID == "vote-route" {
+			rewound = true
+		}
+	}
+	if !refreshed || !rewound {
+		t.Fatalf("events = %+v", got.Events)
+	}
+}
+
+func TestRefreshRunSOPRewindToUpstreamNode(t *testing.T) {
+	f := newRewindFixture(t, nil)
+	if err := f.e.RefreshRunSOPWith(f.run.ID, RefreshSOPOptions{RewindTo: "implement"}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := f.s.Run(f.run.ID)
+	if got.Status != "running" || got.Nodes["spec"].Status != "succeeded" || got.Nodes["implement"].Status != "pending" || got.Nodes["implement"].ReworkCount != 1 || got.Nodes["vote-route"].RouteDecision != nil || got.Nodes["vote-route"].ReworkCount != 0 {
+		t.Fatalf("run = %+v", got.Nodes)
+	}
+}
+
+func TestRefreshRunSOPRewindRejections(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, want string
+		mutate             func(old, latest *domain.WorkflowDefinition, run *domain.Run)
+	}{
+		{name: "downstream gate does not cover routing node", target: "ci-gate", want: "vote-route"},
+		{name: "unknown node", target: "nope", want: "not in the run's current LOOP"},
+		{name: "two routing nodes, rewind covers only one", target: "vote-route", want: "spec", mutate: func(old, latest *domain.WorkflowDefinition, run *domain.Run) {
+			for _, wf := range []*domain.WorkflowDefinition{old, latest} {
+				wf.Nodes = append(wf.Nodes, domain.WorkflowNode{ID: "doc"})
+				wf.Edges = append(wf.Edges, domain.WorkflowEdge{ID: "side", Source: "spec", Target: "doc", Condition: &domain.WorkflowCondition{Type: "route", Values: []string{"doc"}}})
+			}
+			run.Nodes["spec"].RouteDecision = &domain.RouteDecision{Values: domain.RouteValues{"doc"}, SelectedEdges: map[string]bool{"id:side": true}, EdgeKeyVersion: 1}
+			run.Nodes["doc"] = &domain.NodeRun{NodeID: "doc", Status: "succeeded"}
+		}},
+		{name: "upstream unfinished", target: "vote-route", want: "unfinished upstream", mutate: func(_, _ *domain.WorkflowDefinition, run *domain.Run) {
+			run.Nodes["implement"].Status = "failed"
+		}},
+		{name: "upstream unfinished in latest LOOP", target: "vote-route", want: "latest LOOP", mutate: func(_, latest *domain.WorkflowDefinition, _ *domain.Run) {
+			latest.Nodes = append(latest.Nodes, domain.WorkflowNode{ID: "lint"})
+			latest.Edges = append(latest.Edges, domain.WorkflowEdge{ID: "lint", Source: "lint", Target: "vote-route"})
+		}},
+		{name: "waiting gate rework limit", target: "vote-route", want: "Rework limit of ci-gate", mutate: func(old, _ *domain.WorkflowDefinition, run *domain.Run) {
+			old.Nodes[3].MaxReworks = 1
+			run.Nodes["vote-route"].ReworkCount = 1
+		}},
+		{name: "target rework limit", target: "vote-route", want: "Rework limit of vote-route", mutate: func(old, _ *domain.WorkflowDefinition, run *domain.Run) {
+			old.Nodes[2].MaxReworks = 2
+			run.Nodes["vote-route"].ReworkCount = 2
+		}},
+		{name: "target missing from latest LOOP", target: "vote-route", want: "does not exist in the latest LOOP", mutate: func(_, latest *domain.WorkflowDefinition, _ *domain.Run) {
+			latest.Nodes = []domain.WorkflowNode{{ID: "spec"}, {ID: "implement"}, {ID: "vote"}, {ID: "ci-gate"}, {ID: "fix"}}
+			latest.Edges = []domain.WorkflowEdge{{ID: "e1", Source: "spec", Target: "implement"}, {ID: "e2", Source: "implement", Target: "vote"}, {ID: "e3", Source: "vote", Target: "ci-gate"}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRewindFixture(t, tc.mutate)
+			err := f.e.RefreshRunSOPWith(f.run.ID, RefreshSOPOptions{RewindTo: tc.target})
+			requireRewindRejected(t, err, tc.want)
+			f.assertUnchanged(t)
+			p, _ := f.e.RefreshSOPPreview(f.run.ID)
+			for _, id := range candidateIDs(p.RewindCandidates) {
+				if id == tc.target {
+					t.Fatalf("rejected target %s offered as candidate: %+v", tc.target, p)
+				}
+			}
+		})
+	}
+}
+
+func TestRefreshRunSOPRewindRequiresStoppedRunAndWorkspace(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		mutate     func(old, latest *domain.WorkflowDefinition, run *domain.Run)
+	}{
+		{"running", RefreshCodeNotStopped, func(_, _ *domain.WorkflowDefinition, run *domain.Run) { run.Status = "running" }},
+		{"active node", RefreshCodeNotStopped, func(_, _ *domain.WorkflowDefinition, run *domain.Run) { run.Nodes["fix"].Status = "running" }},
+		{"workspace reclaimed", RefreshCodeWorkspaceReclaimed, func(_, _ *domain.WorkflowDefinition, run *domain.Run) { run.WorkspaceCleanedAt = time.Now() }},
+		{"up to date", RefreshCodeUpToDate, func(old, latest *domain.WorkflowDefinition, _ *domain.Run) { *old = *latest }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRewindFixture(t, tc.mutate)
+			err := f.e.RefreshRunSOPWith(f.run.ID, RefreshSOPOptions{RewindTo: "vote-route"})
+			ae, ok := apperr.As(err)
+			if !ok || ae.Fields["code"] != tc.code {
+				t.Fatalf("error = %v, want code %s", err, tc.code)
+			}
+			f.assertUnchanged(t)
+		})
+	}
+}
+
+func TestRefreshRunSOPWithoutRewindKeepsRoutingConflict(t *testing.T) {
+	f := newRewindFixture(t, nil)
+	err := f.e.RefreshRunSOP(f.run.ID)
+	ae, ok := apperr.As(err)
+	if !ok || ae.Kind != apperr.Conflict || !strings.Contains(err.Error(), "routing decision") {
+		t.Fatalf("error = %v", err)
+	}
+	if ae.Fields["code"] != RefreshCodeRoutingDecision || ae.Fields["defaultRewindTo"] != "vote-route" {
+		t.Fatalf("fields = %+v", ae.Fields)
+	}
+	if got := candidateIDs(ae.Fields["rewindCandidates"].([]RewindCandidate)); strings.Join(got, ",") != "spec,implement,vote-route" {
+		t.Fatalf("candidates = %v", got)
+	}
+	f.assertUnchanged(t)
+}
+
+func TestRejectStillResetsThroughSharedHelper(t *testing.T) {
+	f := newRewindFixture(t, func(old, latest *domain.WorkflowDefinition, _ *domain.Run) { *latest = *old })
+	if err := f.e.Reject(f.run.ID, domain.RejectRequest{NodeID: "ci-gate", TargetID: "implement", Reason: "redo"}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := f.s.Run(f.run.ID)
+	if got.Status != "running" || got.Nodes["implement"].ReworkCount != 1 || got.Nodes["implement"].Feedback != "redo" || got.Nodes["vote-route"].RouteDecision != nil || got.Nodes["ci-gate"].Status != "pending" || got.Nodes["spec"].Status != "succeeded" {
+		t.Fatalf("rejected run = %+v", got.Nodes)
+	}
+}

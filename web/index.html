@@ -1490,6 +1490,16 @@
           <textarea id="rerunFromNodeContext" class="input" rows="4" placeholder="例如：第二步输出偏了，请按验收标准重做，并带上某某约束"></textarea>
         </div>
       </div>
+      <div id="rewindRefreshFields" class="confirm-prompt-wrap" hidden>
+        <label for="rewindRefreshNode">回到的节点</label>
+        <select id="rewindRefreshNode" class="select" data-i18n-data></select>
+        <p id="rewindRefreshResets" class="rerun-node-hint" data-i18n-data></p>
+        <label for="rewindRefreshReason">原因（可选）</label>
+        <textarea id="rewindRefreshReason" class="input" rows="3" placeholder="例如：LOOP 新增了 CI 步骤，需要重新做路由判断"></textarea>
+      </div>
+      <div id="confirmAltWrap" class="confirm-prompt-wrap" hidden>
+        <button type="button" class="button ghost small" id="confirmAltBtn">回到节点并更新 LOOP…</button>
+      </div>
       <div class="confirm-modal-footer">
         <button type="button" class="button ghost" id="confirmCancelBtn">取消</button>
         <button type="button" class="button primary" id="confirmOkBtn">确定</button>

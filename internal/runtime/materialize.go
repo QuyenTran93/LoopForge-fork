@@ -538,6 +538,7 @@ func mcpUsageHint(kind string, servers []domain.MCPServerDefinition, lang locale
 	if lang == locale.English {
 		hint := "## MCP tools\n\nEnabled tools for this node: " + strings.Join(ids, ", ") + ". Alias: gongfeng-delivery=gongfeng.\n"
 		hint += "Find and call them in your CLI's native tool list. Availability depends on that list, not launch flags or environment variables. Do not call an HTTP MCP gateway with curl or expose its credentials.\n"
+		hint += mcpToolDirectory(kind, servers, lang)
 		if hasGongfeng {
 			hint += `
 ### Gongfeng MR checks
@@ -552,6 +553,7 @@ Read mr-body.md for the project, IID, and head SHA. Use get_commit_combined_stat
 	b.WriteString(strings.Join(ids, "、"))
 	b.WriteString("。别名：gongfeng-delivery=gongfeng。\n")
 	b.WriteString(mcpDeliveryHint(kind))
+	b.WriteString(mcpToolDirectory(kind, servers, lang))
 	b.WriteString("工具是否可用以当前工具列表为准，不要根据进程命令行有没有 `--mcp-config` 或环境变量推断（AGENTFLOW_MCP_CONFIG 只给 `agentflow mcp call` 用）。直接调原生工具。HTTP MCP 禁止用 curl 打网关，禁止 Bash mcporter：JSON body 容易丢，参数会被静默截断。\n")
 	if hasGongfeng {
 		b.WriteString("\n### Gongfeng: inspect MR / Checkers\n")
@@ -623,4 +625,73 @@ func resolveSecretString(value string) (string, bool) {
 		return "", false
 	}
 	return resolved, true
+}
+
+// mcpToolDirectoryLimit caps the tool names listed per server.
+const mcpToolDirectoryLimit = 60
+
+// mcpToolDirectory names each server's tools as the agent's CLI exposes them,
+// from the check made before start. A role prompt usually names tools
+// (issues_list) or a product ("MCP LoopForge"), not the server; CLIs that
+// defer MCP tools (Claude Code tool search) only load a tool found by name,
+// so the agent is given the exact names instead of guessing server names.
+func mcpToolDirectory(kind string, servers []domain.MCPServerDefinition, lang locale.Language) string {
+	var b strings.Builder
+	for _, m := range servers {
+		if len(m.ProbedTools) == 0 {
+			continue
+		}
+		tools := m.ProbedTools
+		more := 0
+		if len(tools) > mcpToolDirectoryLimit {
+			tools, more = tools[:mcpToolDirectoryLimit], len(tools)-mcpToolDirectoryLimit
+		}
+		names := make([]string, len(tools))
+		for i, tool := range tools {
+			names[i] = mcpNativeToolName(kind, m.ID, tool)
+		}
+		label := m.ID
+		if strings.TrimSpace(m.Name) != "" && m.Name != m.ID {
+			label += " (" + m.Name + ")"
+		}
+		b.WriteString("- " + label + ": " + strings.Join(names, ", "))
+		if more > 0 {
+			if lang == locale.English {
+				b.WriteString(fmt.Sprintf(" and %d more", more))
+			} else {
+				b.WriteString(fmt.Sprintf(" 等另外 %d 个", more))
+			}
+		}
+		b.WriteString("\n")
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	search := ""
+	if kind == "claude-code" || kind == "codebuddy" {
+		search = "select:<exact name>"
+	}
+	if lang == locale.English {
+		out := "\n### MCP servers and their tools (checked before start)\n" + b.String()
+		out += "Use these exact names. Tools your role names without a server (such as issues_list) are the ones listed here. "
+		if search != "" {
+			out += "If a tool is not in your tool list yet (deferred), load it with your tool search using `" + search + "` (for example the first name above), not by guessing a server name. "
+		}
+		return out + "These are the only MCP servers of this node.\n"
+	}
+	out := "\n### MCP 服务与工具（启动前已检查）\n" + b.String()
+	out += "请使用以上准确名称。角色说明里不带服务名的工具（如 issues_list）就是这里列出的工具。"
+	if search != "" {
+		out += "工具未出现在当前列表（被延迟加载）时，用工具搜索 `" + search + "` 按准确名称加载，不要猜测服务名。"
+	}
+	return out + "本节点只有这些 MCP 服务。\n"
+}
+
+// mcpNativeToolName is how the CLI names an MCP tool; CLIs whose naming is
+// not known get the server's own tool name.
+func mcpNativeToolName(kind, server, tool string) string {
+	if kind == "claude-code" || kind == "codebuddy" {
+		return "mcp__" + server + "__" + tool
+	}
+	return tool
 }

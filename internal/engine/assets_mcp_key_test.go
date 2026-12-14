@@ -251,6 +251,21 @@ func TestPlatformMCPNotDuplicatedByRoleCopy(t *testing.T) {
 	if names, ids := mcpNames(bundle), mcpIDs(bundle); len(ids) != 1 || ids[0] != "mcp-custom-agentflow-platform-project-web-forge" || names[0] != domain.PlatformMCPServerID || len(bundle.MissingMCPServers) != 0 {
 		t.Fatalf("names=%v assets=%v missing=%v", names, ids, bundle.MissingMCPServers)
 	}
+	// The run's real order: user 2's copy (key lfg-agentflow) comes first and
+	// finds the project's copy by URL. It is still named agentflow-platform,
+	// the asset's own key that the role also names, and covers the platform.
+	role.MCPServers = []string{"mcp-custom-lfg-agentflow-personal-2", "mcp-custom-agentflow-platform-personal-4"}
+	bundle = e.resolveAssets(role, "web-forge", "", 4)
+	if names, ids := mcpNames(bundle), mcpIDs(bundle); len(ids) != 1 || ids[0] != "mcp-custom-agentflow-platform-project-web-forge" || names[0] != domain.PlatformMCPServerID || len(bundle.MissingMCPServers) != 0 {
+		t.Fatalf("real order: names=%v assets=%v missing=%v", names, ids, bundle.MissingMCPServers)
+	}
+	// The platform base differs from the copy's URL (internal address): the
+	// asset's key alone still marks the platform as covered.
+	e.ConfigurePlatformMCP("http://loopforge-platform:8080", "")
+	if names := mcpNames(e.resolveAssets(role, "web-forge", "", 4)); len(names) != 1 || names[0] != domain.PlatformMCPServerID {
+		t.Fatalf("internal base: names = %v", names)
+	}
+	e.ConfigurePlatformMCP("https://lfg.example", "")
 	// Covered by URL alone (copy under another key): still not duplicated.
 	role.MCPServers = []string{"mcp-custom-lfg-agentflow-personal-2"}
 	if names := mcpNames(e.resolveAssets(role, "web-forge", "", 4)); len(names) != 1 || names[0] != "lfg-agentflow" {
@@ -259,5 +274,30 @@ func TestPlatformMCPNotDuplicatedByRoleCopy(t *testing.T) {
 	// Nothing in the role serves the platform: the reserved server is added.
 	if names := mcpNames(e.resolveAssets(domain.AgentDefinition{PlatformMCP: true}, "web-forge", "", 4)); len(names) != 1 || names[0] != domain.PlatformMCPServerID {
 		t.Fatalf("names = %v", names)
+	}
+}
+
+// A role key never takes the name of another attached server: the CLI config
+// is keyed by name, so one of them would silently disappear.
+func TestRoleMCPKeyNameNeverCollides(t *testing.T) {
+	t.Parallel()
+	e := mcpKeyTestEngine(t,
+		domain.MCPServerDefinition{ID: "review-auto", Scope: "project", ProjectID: "p1"},
+		domain.MCPServerDefinition{ID: "mcp-custom-review-auto-project-p1", Scope: "project", ProjectID: "p1"},
+		domain.MCPServerDefinition{ID: "mcp-custom-review-auto-personal-2", Scope: "personal", OwnerUserID: 2},
+	)
+	for _, refs := range [][]string{
+		{"review-auto", "mcp-custom-review-auto-personal-2"},
+		{"mcp-custom-review-auto-personal-2", "review-auto"},
+	} {
+		bundle := e.resolveAssets(domain.AgentDefinition{MCPServers: refs}, "p1", "", 2)
+		names := mcpNames(bundle)
+		seen := map[string]bool{}
+		for _, name := range names {
+			if seen[name] {
+				t.Fatalf("refs %v: duplicate server name in %v", refs, names)
+			}
+			seen[name] = true
+		}
 	}
 }

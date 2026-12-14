@@ -21,14 +21,19 @@ var mcpProbeClient = &http.Client{}
 
 type mcpProbeResult struct {
 	rejected string   // why the server refused the run's credentials
+	note     string   // a refusal the agent's CLI may still get past
 	tools    []string // tool names the server listed
 }
 
 // CheckHTTPMCP checks every HTTP MCP server of the bundle before an agent
 // starts, with the headers the agent's CLI will send:
-//   - a server that rejects them (HTTP 401 or 403) is removed and marked
-//     unavailable. An agent CLI shows it as "needs authentication"; left in
-//     place, the agent stops for a sign-in and the run stalls on every retry;
+//   - a server that rejects the run's credentials (HTTP 401 or 403 to an
+//     Authorization header the run sends), or a platform-served server that
+//     answers 401, is removed and marked unavailable. An agent CLI shows it as
+//     "needs authentication"; left in place, the agent stops for a sign-in
+//     and the run stalls on every retry. A server the run sends no
+//     credentials to is kept with a warning: a CLI logged in on an execution
+//     machine may hold its own OAuth sign-in for it;
 //   - a server that answers lists its tools into ProbedTools, so the agent is
 //     told the exact names to load (CLIs that defer MCP tools only find them
 //     through a tool search by name).
@@ -57,6 +62,9 @@ func CheckHTTPMCP(ctx context.Context, assets domain.AgentAssetBundle, timeout t
 	var warnings []string
 	kept := make([]domain.MCPServerDefinition, 0, len(assets.MCPServers))
 	for i, server := range assets.MCPServers {
+		if results[i].note != "" {
+			warnings = append(warnings, "MCP "+server.ID+": "+results[i].note)
+		}
 		if results[i].rejected == "" {
 			if len(results[i].tools) > 0 {
 				server.ProbedTools = results[i].tools
@@ -97,14 +105,21 @@ func probeHTTPMCP(ctx context.Context, server domain.MCPServerDefinition, timeou
 	if err != nil {
 		return mcpProbeResult{}
 	}
+	_, sendsAuth := headerLookup(headers, "Authorization")
 	switch status {
 	case http.StatusUnauthorized:
-		if _, ok := headerLookup(headers, "Authorization"); ok {
+		if sendsAuth {
 			return mcpProbeResult{rejected: "HTTP 401: the server rejected this run's credentials"}
 		}
-		return mcpProbeResult{rejected: "HTTP 401: the server requires sign-in and no credentials are configured for this run"}
+		if isServedByPlatform(server) {
+			return mcpProbeResult{rejected: "HTTP 401: the platform MCP has no token on this deployment (AGENTFLOW_PLATFORM_MCP_TOKEN)"}
+		}
+		return mcpProbeResult{note: "HTTP 401 with no credentials configured for this run; kept, the agent's CLI must sign in to it itself"}
 	case http.StatusForbidden:
-		return mcpProbeResult{rejected: "HTTP 403: the run's credentials are not allowed to use this server"}
+		if sendsAuth || isServedByPlatform(server) {
+			return mcpProbeResult{rejected: "HTTP 403: the run's credentials are not allowed to use this server"}
+		}
+		return mcpProbeResult{note: "HTTP 403 with no credentials configured for this run; kept"}
 	}
 	if status >= 300 {
 		return mcpProbeResult{}

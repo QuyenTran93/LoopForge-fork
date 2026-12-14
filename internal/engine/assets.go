@@ -414,9 +414,14 @@ func projectSandbox(st *repo.Store, preferred, projectID string) (domain.Sandbox
 // them. Each key and each stored asset attaches at most once, so a project
 // and a personal copy never expose duplicate tool names.
 func (e *Engine) resolveRoleMCPServers(bundle *domain.AgentAssetBundle, refs []string, projectID string, userID int64) {
-	attachedAssets := map[string]bool{}
-	attachedKeys := map[string]bool{}
-	var missing []string
+	type roleRef struct {
+		raw      string
+		key      string
+		explicit domain.MCPServerDefinition
+		has      bool
+	}
+	var parsed []roleRef
+	roleKeys := map[string]bool{}
 	for _, raw := range refs {
 		ref := strings.TrimSpace(raw)
 		if ref == "" {
@@ -427,17 +432,27 @@ func (e *Engine) resolveRoleMCPServers(bundle *domain.AgentAssetBundle, refs []s
 		if hasExplicit {
 			key = domain.MCPServerKey(explicit)
 		}
+		if key != "" {
+			roleKeys[key] = true
+		}
+		parsed = append(parsed, roleRef{raw: ref, key: key, explicit: explicit, has: hasExplicit})
+	}
+	attachedAssets := map[string]bool{}
+	attachedKeys := map[string]bool{}
+	var missing []string
+	for _, r := range parsed {
+		key := r.key
 		if key != "" && attachedKeys[key] {
 			continue
 		}
-		server, ok := e.scopedRoleMCP(key, explicit.URL, projectID, userID)
-		if !ok && hasExplicit && roleMCPServerVisible(explicit, projectID, userID) {
-			server, ok = explicit, true
+		server, ok := e.scopedRoleMCP(key, r.explicit.URL, projectID, userID)
+		if !ok && r.has && roleMCPServerVisible(r.explicit, projectID, userID) {
+			server, ok = r.explicit, true
 		}
 		name := key
 		if !ok {
 			// Legacy market alias: the install keeps its own name.
-			server, ok = e.projectMarketMCP(ref, projectID)
+			server, ok = e.projectMarketMCP(r.raw, projectID)
 			name = ""
 		}
 		if !ok {
@@ -448,21 +463,55 @@ func (e *Engine) resolveRoleMCPServers(bundle *domain.AgentAssetBundle, refs []s
 			}
 			continue
 		}
-		if key != "" {
-			attachedKeys[key] = true
-			missing = slices.DeleteFunc(missing, func(k string) bool { return k == key })
+		// Found by URL under another key the role also names (one endpoint saved
+		// as lfg-agentflow by one user and agentflow-platform by the project):
+		// use the asset's own key, whichever reference came first.
+		if own := domain.MCPServerKey(server); name != "" && own != "" && own != name && roleKeys[own] {
+			name = own
+		}
+		for _, k := range []string{key, name} {
+			if k != "" {
+				attachedKeys[k] = true
+				missing = slices.DeleteFunc(missing, func(m string) bool { return m == k })
+			}
 		}
 		if attachedAssets[server.ID] {
 			continue // the same asset already serves another key of the role
 		}
 		attachedAssets[server.ID] = true
-		named := attachUnderRoleKey(server, name)
+		named := attachUniquely(bundle, attachUnderRoleKey(server, name))
 		bundle.MCPServers = append(bundle.MCPServers, named)
 		e.loadMCPFiles(bundle, named)
 	}
 	for _, key := range missing {
 		bundle.MarkMCPUnavailable(key, "no MCP with this key or URL in the project or in the responsible user's personal MCPs, and the role's own asset is not visible here")
 	}
+}
+
+// attachUniquely keeps server names unique in the bundle, since the CLI
+// config is keyed by name and a duplicate silently replaces the other server.
+// A server renamed after a role key yields its name: the new one keeps its
+// asset ID, or an earlier renamed server with that name goes back to its own.
+func attachUniquely(bundle *domain.AgentAssetBundle, server domain.MCPServerDefinition) domain.MCPServerDefinition {
+	for i := range bundle.MCPServers {
+		existing := &bundle.MCPServers[i]
+		if existing.ID != server.ID {
+			continue
+		}
+		if server.AssetID != "" {
+			server.ID, server.AssetID = server.AssetID, ""
+			return attachUniquely(bundle, server)
+		}
+		if existing.AssetID != "" {
+			if files, ok := bundle.MCPFiles[existing.ID]; ok {
+				delete(bundle.MCPFiles, existing.ID)
+				bundle.MCPFiles[existing.AssetID] = files
+			}
+			existing.ID, existing.AssetID = existing.AssetID, ""
+		}
+		return server
+	}
+	return server
 }
 
 // attachUnderRoleKey names a resolved asset after the role's key for this run.
@@ -527,12 +576,12 @@ func normalizeMCPURL(raw string) string {
 }
 
 // platformMCPCovered reports whether the role already attached a server that
-// serves the platform's tools: one keyed agentflow-platform, or one with the
-// platform's own /mcp URL.
+// serves the platform's tools: one named or stored under the key
+// agentflow-platform, or one with the platform's own /mcp URL.
 func platformMCPCovered(bundle domain.AgentAssetBundle, platformURL string) bool {
 	want := normalizeMCPURL(platformURL)
 	for _, server := range bundle.MCPServers {
-		if server.ID == domain.PlatformMCPServerID || domain.MCPServerKey(server) == domain.PlatformMCPServerID {
+		if server.ID == domain.PlatformMCPServerID || domain.MCPAssetKey(server) == domain.PlatformMCPServerID {
 			return true
 		}
 		if strings.Contains(want, "://") && server.Transport == "http" && normalizeMCPURL(server.URL) == want {

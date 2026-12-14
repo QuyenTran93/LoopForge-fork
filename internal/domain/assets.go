@@ -123,6 +123,13 @@ func (s MCPServerDefinition) StoredMCPID() string {
 	return s.ID
 }
 
+// MCPAssetKey is the logical key of the stored asset behind a run's server,
+// also after the run attached it under another name.
+func MCPAssetKey(s MCPServerDefinition) string {
+	s.ID = s.StoredMCPID()
+	return MCPServerKey(s)
+}
+
 // ReservedRuntimeMCPName reports whether the runtime adds a server with this
 // name itself (gate, browser, knowledge), so a role key cannot take it.
 // agentflow-platform is not reserved here: a role copy keyed that way

@@ -4368,7 +4368,7 @@ paths:
     get:
       tags: [Runs]
       operationId: previewRunSOPRefresh
-      description: Read-only preview of updating a stopped run to the latest LOOP. When a routing decision blocks the update, lists the nodes the run may rewind to.
+      description: Read-only preview of updating a stopped run to the latest LOOP. It runs the same routing and environment checks (baseline CLI, preview build, runner binding) as the POST, and when a routing blocker can be cleared by a rewind, lists the nodes the run may rewind to.
       responses:
         "200":
           description: Refresh preview
@@ -4383,7 +4383,7 @@ paths:
                     type: boolean
                   code:
                     type: string
-                    description: Blocker code, e.g. routing_decision, pending_route, missing_route_decision, not_stopped, workspace_reclaimed, issue_closed
+                    description: Blocker code, e.g. routing_decision, pending_route, pending_conditional_approval, missing_route_decision (all rewindable), not_stopped, workspace_reclaimed, issue_closed, loop_incompatible
                   message:
                     type: string
                   routedNodes:

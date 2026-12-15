@@ -20,6 +20,7 @@ const (
 	RefreshCodeIssueClosed          = "issue_closed"
 	RefreshCodeUpToDate             = "up_to_date"
 	RefreshCodeRewindRejected       = "rewind_rejected"
+	RefreshCodeLOOPIncompatible     = "loop_incompatible"
 )
 
 // RefreshSOPOptions extends a LOOP refresh. RewindTo first resets that node
@@ -70,18 +71,47 @@ func rewindableBlocker(code string) bool {
 
 // refreshBlocker holds the routing checks that make swapping the frozen graph
 // for latest unsafe. It is pure so preview, candidate validation and apply
-// share exactly the same rules.
+// share exactly the same rules. It reports the first blocker.
 func refreshBlocker(r domain.Run, latest domain.WorkflowDefinition) *apperr.Error {
+	if blockers := refreshBlockers(r, latest, true); len(blockers) > 0 {
+		return blockers[0]
+	}
+	return nil
+}
+
+// refreshBlockers lists every node-level blocker in the order refreshBlocker
+// reports them. Each blocker carries the node it is attached to ("nodeId"), so
+// a rewind is valid exactly when its reset covers all of those nodes: a reset
+// node is pending with no gate result or route decision, so it can no longer
+// block, while every other node keeps its state. firstOnly stops early.
+func refreshBlockers(r domain.Run, latest domain.WorkflowDefinition, firstOnly bool) []*apperr.Error {
+	var out []*apperr.Error
+	add := func(err *apperr.Error) bool {
+		out = append(out, err)
+		return firstOnly
+	}
 	// A route decision refers to edges in the frozen snapshot. Replacing that
 	// graph while preserving completed nodes could activate the wrong branch.
+	inSnapshot := make(map[string]bool, len(r.WorkflowSnapshot.Nodes))
 	for _, node := range r.WorkflowSnapshot.Nodes {
+		inSnapshot[node.ID] = true
 		if nr := r.Nodes[node.ID]; nr != nil && nr.RouteDecision != nil {
-			return refreshError(apperr.Conflict, RefreshCodeRoutingDecision, "cannot refresh SOP after a routing decision; start a new run").With("nodeId", node.ID)
+			if add(routingDecisionRefreshError(node.ID)) {
+				return out
+			}
 		}
 	}
+	// A decision on a node the snapshot no longer lists can never be reset.
+	var orphaned []string
 	for id, nr := range r.Nodes {
-		if nr != nil && nr.RouteDecision != nil {
-			return refreshError(apperr.Conflict, RefreshCodeRoutingDecision, "cannot refresh SOP after a routing decision; start a new run").With("nodeId", id)
+		if nr != nil && nr.RouteDecision != nil && !inSnapshot[id] {
+			orphaned = append(orphaned, id)
+		}
+	}
+	sort.Strings(orphaned)
+	for _, id := range orphaned {
+		if add(routingDecisionRefreshError(id)) {
+			return out
 		}
 	}
 	// An Agent can be waiting for approval after it has submitted a route value
@@ -129,18 +159,36 @@ func refreshBlocker(r domain.Run, latest domain.WorkflowDefinition) *apperr.Erro
 			// a stale intent or silently select a branch in the new one, so both
 			// sides are checked here.
 			if conditionalSources[node.ID] || latestConditionalSources[node.ID] {
-				return refreshError(apperr.Invalid, RefreshCodePendingRoute, fmt.Sprintf("Node %s has a pending routing decision, so the SOP cannot be refreshed; approve under the original SOP first or restart the run", node.ID)).With("nodeId", node.ID)
+				if add(refreshError(apperr.Invalid, RefreshCodePendingRoute, fmt.Sprintf("Node %s has a pending routing decision, so the SOP cannot be refreshed; approve under the original SOP first or restart the run", node.ID)).With("nodeId", node.ID)) {
+					return out
+				}
 			}
 			continue
 		}
 		if latestConditionalSources[node.ID] {
-			return refreshError(apperr.Invalid, RefreshCodePendingConditional, fmt.Sprintf("Node %s is awaiting human confirmation, but the new SOP adds conditional branches to it; approve under the original SOP first or restart the run", node.ID)).With("nodeId", node.ID)
+			if add(refreshError(apperr.Invalid, RefreshCodePendingConditional, fmt.Sprintf("Node %s is awaiting human confirmation, but the new SOP adds conditional branches to it; approve under the original SOP first or restart the run", node.ID)).With("nodeId", node.ID)) {
+				return out
+			}
 		}
 	}
-	if nodeID := missingRouteDecision(latest, r); nodeID != "" {
-		return missingRouteDecisionRefreshError(nodeID)
+	// Same rule as missingRouteDecision, collecting every source in edge order.
+	missing := map[string]bool{}
+	for _, edge := range latest.Edges {
+		if edge.Condition == nil || missing[edge.Source] {
+			continue
+		}
+		if node := r.Nodes[edge.Source]; node != nil && node.Status == "succeeded" && node.RouteDecision == nil {
+			missing[edge.Source] = true
+			if add(missingRouteDecisionRefreshError(edge.Source)) {
+				return out
+			}
+		}
 	}
-	return nil
+	return out
+}
+
+func routingDecisionRefreshError(nodeID string) *apperr.Error {
+	return refreshError(apperr.Conflict, RefreshCodeRoutingDecision, "cannot refresh SOP after a routing decision; start a new run").With("nodeId", nodeID)
 }
 
 func missingRouteDecisionRefreshError(nodeID string) *apperr.Error {
@@ -240,13 +288,153 @@ func (e *Engine) checkRewindTarget(r domain.Run, latest domain.WorkflowDefinitio
 	return reset, ordered, nil
 }
 
+// rewindIndex holds what candidate listing needs, computed once per call so
+// that validating every node does not repeat whole-graph passes (descendant
+// fixpoints, edge scans per BFS step, run clones, blocker scans) for each.
+type rewindIndex struct {
+	children      map[string][]string
+	parents       map[string][]string
+	latestNodes   map[string]domain.WorkflowNode
+	latestParents map[string][]string
+	waitingLimit  int
+	covering      map[string]bool
+}
+
+func newRewindIndex(r domain.Run, latest domain.WorkflowDefinition) rewindIndex {
+	wf := r.WorkflowSnapshot
+	ix := rewindIndex{children: map[string][]string{}, parents: map[string][]string{}, latestNodes: make(map[string]domain.WorkflowNode, len(latest.Nodes)), latestParents: map[string][]string{}}
+	for _, edge := range wf.Edges {
+		ix.children[edge.Source] = append(ix.children[edge.Source], edge.Target)
+		ix.parents[edge.Target] = append(ix.parents[edge.Target], edge.Source)
+	}
+	for _, node := range latest.Nodes {
+		ix.latestNodes[node.ID] = node
+	}
+	for _, edge := range latest.Edges {
+		ix.latestParents[edge.Target] = append(ix.latestParents[edge.Target], edge.Source)
+	}
+	// Reject and checkRewindTarget refuse when any waiting gate's limit is
+	// reached; the smallest limit decides that for every target.
+	for _, node := range wf.Nodes {
+		if nr := r.Nodes[node.ID]; nr != nil && nr.Status == "waiting_approval" && node.MaxReworks > 0 && (ix.waitingLimit == 0 || node.MaxReworks < ix.waitingLimit) {
+			ix.waitingLimit = node.MaxReworks
+		}
+	}
+	// A rewind clears the blockers exactly when its reset covers every blocked
+	// node (see refreshBlockers), i.e. the target is each such node or one of
+	// its ancestors. Intersect those ancestor-or-self sets once.
+	inSnapshot := make(map[string]bool, len(wf.Nodes))
+	for _, node := range wf.Nodes {
+		inSnapshot[node.ID] = true
+	}
+	var cover map[string]bool
+	for _, blocker := range refreshBlockers(r, latest, false) {
+		id, _ := blocker.Fields["nodeId"].(string)
+		if !inSnapshot[id] {
+			return ix // nothing can reset it
+		}
+		reach := reachable(ix.parents, id)
+		reach[id] = true
+		if cover == nil {
+			cover = reach
+			continue
+		}
+		for node := range cover {
+			if !reach[node] {
+				delete(cover, node)
+			}
+		}
+	}
+	ix.covering = cover
+	return ix
+}
+
+// reachable returns the nodes reachable from start through adj, excluding
+// start itself, in one breadth-first walk.
+func reachable(adj map[string][]string, start string) map[string]bool {
+	seen := map[string]bool{start: true}
+	queue := []string{start}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		for _, next := range adj[id] {
+			if !seen[next] {
+				seen[next] = true
+				queue = append(queue, next)
+			}
+		}
+	}
+	delete(seen, start)
+	return seen
+}
+
+func doneStatus(nr *domain.NodeRun) bool {
+	return nr != nil && (nr.Status == "succeeded" || nr.Status == "skipped")
+}
+
+// indexedCandidate applies checkRewindTarget's rules to node using the index.
+// Each graph pass is a single O(nodes+edges) walk, and nodes that cannot
+// cover every blocker are dropped before any walk.
+func (e *Engine) indexedCandidate(r domain.Run, latest domain.WorkflowDefinition, ix rewindIndex, node domain.WorkflowNode) ([]string, bool) {
+	nr := r.Nodes[node.ID]
+	if !ix.covering[node.ID] || nr == nil || nr.Status == "pending" {
+		return nil, false
+	}
+	latestNode, ok := ix.latestNodes[node.ID]
+	if !ok {
+		return nil, false
+	}
+	if (ix.waitingLimit > 0 && nr.ReworkCount >= ix.waitingLimit) || (node.MaxReworks > 0 && nr.ReworkCount >= node.MaxReworks) {
+		return nil, false
+	}
+	// workflowUpstreamSucceeded on the frozen graph.
+	if ready, _, _ := nodeReadiness(r.WorkflowSnapshot, r, node); !ready {
+		return nil, false
+	}
+	for id := range reachable(ix.parents, node.ID) {
+		if !doneStatus(r.Nodes[id]) {
+			return nil, false
+		}
+	}
+	reset := reachable(ix.children, node.ID)
+	reset[node.ID] = true
+	// workflowUpstreamSucceeded on the latest graph after the reset: reset
+	// nodes are pending, so no latest ancestor may lie in the reset range.
+	for id := range reachable(ix.latestParents, node.ID) {
+		if reset[id] || !doneStatus(r.Nodes[id]) {
+			return nil, false
+		}
+	}
+	// No latest parent is reset, so readiness on the reset run equals
+	// readiness on r.
+	if ready, _, _ := nodeReadiness(latest, r, latestNode); !ready {
+		return nil, false
+	}
+	if e.guardRoutingRoleDrift(r, node.ID) != nil {
+		return nil, false
+	}
+	ordered := make([]string, 0, len(reset))
+	for _, n := range r.WorkflowSnapshot.Nodes {
+		if reset[n.ID] {
+			ordered = append(ordered, n.ID)
+		}
+	}
+	return ordered, true
+}
+
 // rewindCandidates lists every node a rewind-then-refresh may target, in
 // graph order, plus the default: the smallest reset (closest to where the run
-// stopped), ties broken by the most recent routing decision.
+// stopped), ties broken by the most recent routing decision. Only nodes that
+// cover every blocker are examined, each with linear work, so the cost stays
+// proportional to the reset lists returned.
 func (e *Engine) rewindCandidates(r domain.Run, latest domain.WorkflowDefinition) ([]RewindCandidate, string) {
 	candidates := []RewindCandidate{}
+	ix := newRewindIndex(r, latest)
+	if len(ix.covering) == 0 {
+		return candidates, ""
+	}
 	for _, node := range r.WorkflowSnapshot.Nodes {
-		if _, ordered, err := e.checkRewindTarget(r, latest, node.ID); err == nil {
+		if ordered, ok := e.indexedCandidate(r, latest, ix, node); ok {
 			name := strings.TrimSpace(node.Name)
 			if name == "" {
 				name = node.ID
@@ -278,8 +466,12 @@ func (e *Engine) rewindCandidates(r domain.Run, latest domain.WorkflowDefinition
 func (e *Engine) withRewindChoices(blocker *apperr.Error, r domain.Run, latest domain.WorkflowDefinition) *apperr.Error {
 	code, _ := blocker.Fields["code"].(string)
 	candidates, def := []RewindCandidate{}, ""
+	// A rewind cannot get past a LOOP the run's environment refuses, so offer
+	// none rather than candidates the apply step would reject.
 	if rewindableBlocker(code) && r.WorkspaceCleanedAt.IsZero() {
-		candidates, def = e.rewindCandidates(r, latest)
+		if _, err := e.prepareRefreshedWorkflow(r, latest); err == nil {
+			candidates, def = e.rewindCandidates(r, latest)
+		}
 	}
 	return blocker.With("rewindCandidates", candidates).With("defaultRewindTo", def).With("routedNodes", routedNodes(r))
 }
@@ -308,10 +500,21 @@ func (e *Engine) RefreshSOPPreview(runID string) (RefreshSOPPreview, error) {
 		return block(RefreshCodeNotStopped, "only a stopped run can update its LOOP")
 	}
 	blocker := refreshBlocker(r, latest)
+	code := ""
+	if blocker != nil {
+		code, _ = blocker.Fields["code"].(string)
+	}
+	if blocker == nil || rewindableBlocker(code) {
+		// Apply also checks the latest LOOP against the run's environment
+		// (baseline CLI, preview build, runner binding); a preview that skipped
+		// them could promise a refresh or rewind the POST then rejects.
+		if _, err := e.prepareRefreshedWorkflow(r, latest); err != nil {
+			return block(RefreshCodeLOOPIncompatible, err.Error())
+		}
+	}
 	if blocker == nil {
 		return p, nil
 	}
-	code, _ := blocker.Fields["code"].(string)
 	if !rewindableBlocker(code) {
 		return block(code, blocker.Message)
 	}
@@ -323,6 +526,65 @@ func (e *Engine) RefreshSOPPreview(runID string) (RefreshSOPPreview, error) {
 	}
 	p.RewindCandidates, p.DefaultRewindTo = e.rewindCandidates(r, latest)
 	return block(code, blocker.Message)
+}
+
+// prepareRefreshedWorkflow carries the run's environment into latest and runs
+// the binding checks a refresh needs. It reads r and never mutates it, so the
+// preview and the apply path share it.
+func (e *Engine) prepareRefreshedWorkflow(r domain.Run, latest domain.WorkflowDefinition) (domain.WorkflowDefinition, error) {
+	// A graph/role update must not silently replace the environment underneath
+	// an existing workspace. A new Run will pick up the latest sandbox asset.
+	latest.SandboxProfileID = r.WorkflowSnapshot.SandboxProfileID
+	latest.AutoSelectSandbox = r.WorkflowSnapshot.AutoSelectSandbox
+	latest.SandboxSnapshot = r.WorkflowSnapshot.SandboxSnapshot
+	latest, err := configureBaselineAlignCLI(latest)
+	if err != nil {
+		return latest, err
+	}
+	latest, err = domain.AttachPreviewBuild(latest)
+	if err != nil {
+		return latest, err
+	}
+	// The refreshed graph keeps the run's checkout, so it may not bind elsewhere.
+	bound := r.ExecutionContext
+	bound.WorkflowRunnerPinned = true
+	if err := e.applyWorkflowRunnerBinding(latest, &bound); err != nil {
+		return latest, err
+	}
+	return latest, nil
+}
+
+// requestStaleChildCancel durably flags the live child runs a rewind orphaned
+// for cancellation before the parent is persisted as running, so any worker
+// still driving an old child stops at its next control check instead of
+// running beside the new attempt. The caller holds stateMu; Cancel (via
+// cancelLiveChildRuns) settles the flagged children once it is released. It
+// returns the flagged ids so a failed persist can withdraw the request.
+func (e *Engine) requestStaleChildCancel(ids []string) ([]string, error) {
+	var flagged []string
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		child, ok := e.repo.RunState(id)
+		if !ok || !isLiveStatus(child.Status) || child.CancelRequested {
+			continue
+		}
+		if _, err := e.repo.RequestRunCancel(id); err != nil {
+			e.withdrawChildCancel(flagged)
+			return nil, fmt.Errorf("cancel child run %s before rewinding: %w", id, err)
+		}
+		flagged = append(flagged, id)
+	}
+	return flagged, nil
+}
+
+// withdrawChildCancel undoes requestStaleChildCancel when the rewind did not
+// persist, leaving the children exactly as they were.
+func (e *Engine) withdrawChildCancel(ids []string) {
+	for _, id := range ids {
+		_ = e.repo.ClearRunControl(id)
+	}
 }
 
 // resetNodesForRework returns the reset nodes to pending for another attempt.
@@ -362,4 +624,15 @@ func resetNodesForRework(r *domain.Run, reset map[string]bool, target, feedback 
 		}
 	}
 	return stale, interrupted
+}
+
+// RewindResetNodes returns the nodes a rewind to target resets in the run's
+// frozen graph (target and its descendants), in graph order. Callers use it to
+// scope authorisation to what the rewind actually discards.
+func RewindResetNodes(r domain.Run, target string) []string {
+	if _, ok := workflowHasNode(r.WorkflowSnapshot, target); !ok {
+		return nil
+	}
+	_, ordered := rewindReset(r.WorkflowSnapshot, target)
+	return ordered
 }

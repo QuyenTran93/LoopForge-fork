@@ -60,7 +60,7 @@ function makeContext({preview, postError, confirm = true, dialogOk = true, altCl
   };
   ctx.calls = calls; ctx.els = els;
   vm.createContext(ctx);
-  for (const name of ['refreshRunSOPButtonHTML', 'refreshRunSOP', 'afterRunSOPRefreshed', 'loadRefreshSOPPreview', 'rewindRefreshAvailable', 'rewindNodeName', 'rewindResetsText', 'afRewindRefreshDialog', 'openRewindRefresh', 'confirmCancelRun']) vm.runInContext(source(name), ctx);
+  for (const name of ['refreshRunSOPButtonHTML', 'refreshRunSOP', 'afterRunSOPRefreshed', 'loadRefreshSOPPreview', 'rewindableRefreshCode', 'rewindRefreshAvailable', 'rewindBlockedIntro', 'rewindNodeName', 'rewindResetsText', 'afRewindRefreshDialog', 'openRewindRefresh', 'confirmCancelRun']) vm.runInContext(source(name), ctx);
   return ctx;
 }
 
@@ -92,6 +92,26 @@ async function main() {
   assert.equal(ctx.calls.dialogs.length, 1, '409 opens the rewind dialog');
   assert.deepEqual(ctx.calls.posts, [null, {rewindTo: 'vote-route', reason: 'new CI step'}]);
   assert.ok(!ctx.calls.toasts.some(([, type]) => type === 'err'));
+
+  // Every rewindable blocker code opens the dialog, from the preview or from
+  // the plain POST error (400 for pending_route and friends).
+  for (const code of ['pending_route', 'pending_conditional_approval', 'missing_route_decision']) {
+    ctx = makeContext({preview: {...blocked, code, routedNodes: []}});
+    await ctx.refreshRunSOP('r1');
+    assert.equal(ctx.calls.dialogs.length, 1, code + ' preview opens the rewind dialog');
+    assert.deepEqual(ctx.calls.posts, [{rewindTo: 'vote-route', reason: 'new CI step'}]);
+    ctx = makeContext({preview: {blocked: false, rewindCandidates: []}, postError: {code, message: 'blocked'}});
+    const queue = [{blocked: false, rewindCandidates: []}, {...blocked, code}];
+    const plainApi = ctx.api;
+    ctx.api = async (p, opts = {}) => (p === '/api/runs/r1/refresh-sop' && !opts.method ? queue.shift() : plainApi(p, opts));
+    await ctx.refreshRunSOP('r1');
+    assert.equal(ctx.calls.dialogs.length, 1, code + ' POST error opens the rewind dialog');
+    assert.ok(!ctx.calls.toasts.some(([, type]) => type === 'err'), code + ' does not only toast');
+  }
+  // A blocker no rewind can clear never offers the dialog.
+  ctx = makeContext({preview: {...blocked, code: 'loop_incompatible', rewindCandidates: []}});
+  await ctx.refreshRunSOP('r1');
+  assert.equal(ctx.calls.dialogs.length, 0);
 
   // Other refresh errors still toast.
   ctx = makeContext({preview: {blocked: false, rewindCandidates: []}, postError: {code: '', message: 'boom'}});

@@ -898,15 +898,17 @@ func (h *runsHandlers) refreshRunSOP(c *gin.Context, id string) {
 		return
 	}
 	if run, ok := h.repo.RunState(id); ok {
-		// The rewind discards the target, every routing decision it covers and
-		// any pending gate, so each of those nodes' approvers must agree. This
-		// also holds for a failed/cancelled/succeeded run with no waiting gate.
-		for _, node := range run.WorkflowSnapshot.Nodes {
-			nr := run.Nodes[node.ID]
-			if node.ID == rewindTo || nr == nil || (nr.Status != "waiting_approval" && nr.RouteDecision == nil) {
+		// The rewind discards the target plus every routing decision and
+		// pending gate inside its reset range, so those nodes' approvers must
+		// agree too. Nodes outside the range (a parallel branch) keep their
+		// state, so their approvers are not asked. The target check above also
+		// covers a failed/cancelled/succeeded run with no waiting gate.
+		for _, nodeID := range engine.RewindResetNodes(run, rewindTo) {
+			nr := run.Nodes[nodeID]
+			if nodeID == rewindTo || nr == nil || (nr.Status != "waiting_approval" && nr.RouteDecision == nil) {
 				continue
 			}
-			if !h.requireRunNodeApprover(c, id, node.ID) {
+			if !h.requireRunNodeApprover(c, id, nodeID) {
 				return
 			}
 		}

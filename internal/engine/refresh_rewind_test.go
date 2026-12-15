@@ -4,6 +4,7 @@ import (
 	"agentflow/internal/apperr"
 	"agentflow/internal/domain"
 	"agentflow/internal/repo"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -335,5 +336,191 @@ func TestRefreshRunSOPRewindOfFailedRunReopensIssueAndTask(t *testing.T) {
 	}
 	if got, _ := f.s.Run(f.run.ID); got.Status != "running" {
 		t.Fatalf("run status = %s", got.Status)
+	}
+}
+
+// A reset Agent gate's child run is flagged for cancellation before the parent
+// is persisted as running, and settles to cancelled afterwards.
+func TestRefreshRunSOPRewindCancelsChildRunBeforeResume(t *testing.T) {
+	child := domain.Run{ID: "run-rewind-child", WorkflowID: "child-wf", Status: "waiting", Nodes: map[string]*domain.NodeRun{
+		"review": {NodeID: "review", Status: "waiting_approval"},
+	}}
+	f := newRewindFixture(t, func(_, _ *domain.WorkflowDefinition, run *domain.Run) {
+		run.Nodes["vote-route"].ChildRunID = child.ID
+	})
+	if err := f.s.PutRun(child); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.e.RefreshRunSOPWith(f.run.ID, RefreshSOPOptions{RewindTo: "vote-route"}); err != nil {
+		t.Fatal(err)
+	}
+	// Synchronously flagged (or already settled) when the call returns.
+	if got, _ := f.s.RunState(child.ID); !got.CancelRequested && got.Status != "cancelled" {
+		t.Fatalf("child run not stopped before resume: status=%s cancelRequested=%v", got.Status, got.CancelRequested)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		got, _ := f.s.RunState(child.ID)
+		if got.Status == "cancelled" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("child run status = %s, want cancelled", got.Status)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got, _ := f.s.Run(f.run.ID); got.Nodes["vote-route"].ChildRunID != "" {
+		t.Fatalf("parent still references child: %+v", got.Nodes["vote-route"])
+	}
+}
+
+// A rejected rewind leaves child runs alone.
+func TestRefreshRunSOPRejectedRewindKeepsChildRun(t *testing.T) {
+	child := domain.Run{ID: "run-rewind-child", WorkflowID: "child-wf", Status: "waiting", Nodes: map[string]*domain.NodeRun{
+		"review": {NodeID: "review", Status: "waiting_approval"},
+	}}
+	f := newRewindFixture(t, func(_, _ *domain.WorkflowDefinition, run *domain.Run) {
+		run.Nodes["ci-gate"].ChildRunID = child.ID
+	})
+	if err := f.s.PutRun(child); err != nil {
+		t.Fatal(err)
+	}
+	requireRewindRejected(t, f.e.RefreshRunSOPWith(f.run.ID, RefreshSOPOptions{RewindTo: "ci-gate"}), "vote-route")
+	if got, _ := f.s.RunState(child.ID); got.CancelRequested || got.Status != "waiting" {
+		t.Fatalf("child changed by rejected rewind: status=%s cancelRequested=%v", got.Status, got.CancelRequested)
+	}
+	f.assertUnchanged(t)
+}
+
+// The preview runs the same environment checks as the apply step, so it does
+// not offer a refresh or rewind the POST would then reject.
+func TestRefreshSOPPreviewMatchesApplyBindingChecks(t *testing.T) {
+	unusableRunner := func(_, _ *domain.WorkflowDefinition, run *domain.Run) {
+		run.ExecutionContext.ProjectID = "platform"
+		run.ExecutionContext.IssueRunnerID = "ghost-runner"
+		run.ExecutionContext.ExecutionRunnerID = "ghost-runner"
+	}
+	t.Run("blocked by routing", func(t *testing.T) {
+		f := newRewindFixture(t, unusableRunner)
+		p, err := f.e.RefreshSOPPreview(f.run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !p.Blocked || p.Code != RefreshCodeLOOPIncompatible || len(p.RewindCandidates) != 0 || p.DefaultRewindTo != "" {
+			t.Fatalf("preview = %+v", p)
+		}
+		applyErr := f.e.RefreshRunSOPWith(f.run.ID, RefreshSOPOptions{RewindTo: "vote-route"})
+		if applyErr == nil {
+			t.Fatal("apply accepted a LOOP the preview reported incompatible")
+		}
+		ae, _ := apperr.As(f.e.RefreshRunSOP(f.run.ID))
+		if ae == nil || len(ae.Fields["rewindCandidates"].([]RewindCandidate)) != 0 {
+			t.Fatalf("plain refresh offered candidates the apply rejects: %+v", ae)
+		}
+		f.assertUnchanged(t)
+	})
+	t.Run("otherwise refreshable", func(t *testing.T) {
+		f := newRewindFixture(t, func(old, latest *domain.WorkflowDefinition, run *domain.Run) {
+			unusableRunner(old, latest, run)
+			run.Nodes["implement"].Status = "waiting_approval"
+			for _, id := range []string{"vote-route", "ci-gate", "fix"} {
+				run.Nodes[id] = &domain.NodeRun{NodeID: id, Status: "pending"}
+			}
+		})
+		p, _ := f.e.RefreshSOPPreview(f.run.ID)
+		if !p.Blocked || p.Code != RefreshCodeLOOPIncompatible {
+			t.Fatalf("preview = %+v", p)
+		}
+		if err := f.e.RefreshRunSOP(f.run.ID); err == nil {
+			t.Fatal("apply accepted a LOOP the preview reported incompatible")
+		}
+	})
+}
+
+// The indexed candidate listing must agree with the per-target validation the
+// apply step uses, node by node.
+func TestRewindCandidatesMatchCheckRewindTarget(t *testing.T) {
+	mutations := map[string]func(old, latest *domain.WorkflowDefinition, run *domain.Run){
+		"incident": nil,
+		"failed run": func(_, _ *domain.WorkflowDefinition, run *domain.Run) {
+			run.Status = "failed"
+			run.Nodes["ci-gate"].Status = "failed"
+		},
+		"two routing nodes": func(old, latest *domain.WorkflowDefinition, run *domain.Run) {
+			for _, wf := range []*domain.WorkflowDefinition{old, latest} {
+				wf.Nodes = append(wf.Nodes, domain.WorkflowNode{ID: "doc"})
+				wf.Edges = append(wf.Edges, domain.WorkflowEdge{ID: "side", Source: "spec", Target: "doc", Condition: &domain.WorkflowCondition{Type: "route", Values: []string{"doc"}}})
+			}
+			run.Nodes["spec"].RouteDecision = &domain.RouteDecision{Values: domain.RouteValues{"doc"}, SelectedEdges: map[string]bool{"id:side": true}, EdgeKeyVersion: 1}
+			run.Nodes["doc"] = &domain.NodeRun{NodeID: "doc", Status: "succeeded"}
+		},
+		"latest adds upstream": func(_, latest *domain.WorkflowDefinition, _ *domain.Run) {
+			latest.Nodes = append(latest.Nodes, domain.WorkflowNode{ID: "lint"})
+			latest.Edges = append(latest.Edges, domain.WorkflowEdge{ID: "lint", Source: "lint", Target: "vote-route"})
+		},
+		"latest reorders downstream above target": func(_, latest *domain.WorkflowDefinition, _ *domain.Run) {
+			latest.Edges = append(latest.Edges, domain.WorkflowEdge{ID: "back", Source: "fix", Target: "implement"})
+		},
+		"rework limits": func(old, _ *domain.WorkflowDefinition, run *domain.Run) {
+			old.Nodes[3].MaxReworks = 2
+			old.Nodes[1].MaxReworks = 1
+			run.Nodes["implement"].ReworkCount = 1
+			run.Nodes["vote-route"].ReworkCount = 2
+		},
+		"pending route on waiting gate": func(old, latest *domain.WorkflowDefinition, run *domain.Run) {
+			run.Nodes["vote-route"].RouteDecision = nil
+			run.Nodes["vote-route"].Status = "waiting_approval"
+			run.Nodes["vote-route"].GateResult = &domain.GateResult{Route: domain.RouteValues{"fix"}}
+			run.Nodes["ci-gate"].Status = "pending"
+			run.Nodes["fix"].Status = "pending"
+		},
+	}
+	for name, mutate := range mutations {
+		t.Run(name, func(t *testing.T) {
+			f := newRewindFixture(t, mutate)
+			r, _ := f.s.RunState(f.run.ID)
+			latest, _ := latestWorkflowDefinition(f.s, r.WorkflowID)
+			got, _ := f.e.rewindCandidates(r, latest)
+			var want []string
+			for _, node := range r.WorkflowSnapshot.Nodes {
+				if _, _, err := f.e.checkRewindTarget(r, latest, node.ID); err == nil {
+					want = append(want, node.ID)
+				}
+			}
+			if strings.Join(candidateIDs(got), ",") != strings.Join(want, ",") {
+				t.Fatalf("candidates = %v, checkRewindTarget accepts %v", candidateIDs(got), want)
+			}
+		})
+	}
+}
+
+// Candidate listing runs under the engine lock; a long chain must stay fast.
+func TestRewindCandidatesScaleOnLongChains(t *testing.T) {
+	const n = 1500
+	wf := domain.WorkflowDefinition{ID: "chain", Version: 1, Revision: 1}
+	run := domain.Run{ID: "chain-run", WorkflowID: "chain", Status: "waiting", Nodes: map[string]*domain.NodeRun{}}
+	for i := 0; i < n; i++ {
+		id := fmt.Sprintf("n%04d", i)
+		wf.Nodes = append(wf.Nodes, domain.WorkflowNode{ID: id})
+		run.Nodes[id] = &domain.NodeRun{NodeID: id, Status: "succeeded"}
+		if i > 0 {
+			wf.Edges = append(wf.Edges, domain.WorkflowEdge{ID: "e" + id, Source: fmt.Sprintf("n%04d", i-1), Target: id})
+		}
+	}
+	routed := fmt.Sprintf("n%04d", n-2)
+	run.Nodes[routed].RouteDecision = &domain.RouteDecision{Values: domain.RouteValues{"go"}, SelectedEdges: map[string]bool{"id:e" + fmt.Sprintf("n%04d", n-1): true}, EdgeKeyVersion: 1}
+	wf.Edges[n-2].Condition = &domain.WorkflowCondition{Type: "route", Values: []string{"go"}}
+	run.Nodes[fmt.Sprintf("n%04d", n-1)].Status = "waiting_approval"
+	run.WorkflowSnapshot = wf
+	latest := wf
+	latest.Version = 2
+	e, _ := newRecoveryEngine(t)
+	start := time.Now()
+	candidates, def := e.rewindCandidates(run, latest)
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("rewindCandidates took %s for %d nodes", elapsed, n)
+	}
+	if len(candidates) != n-1 || def != routed {
+		t.Fatalf("candidates=%d default=%s", len(candidates), def)
 	}
 }

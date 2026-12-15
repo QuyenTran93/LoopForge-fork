@@ -987,23 +987,8 @@ func (e *Engine) RefreshRunSOPWith(runID string, opts RefreshSOPOptions) error {
 		}
 		return blocker
 	}
-	// A graph/role update must not silently replace the environment underneath
-	// an existing workspace. A new Run will pick up the latest sandbox asset.
-	latest.SandboxProfileID = r.WorkflowSnapshot.SandboxProfileID
-	latest.AutoSelectSandbox = r.WorkflowSnapshot.AutoSelectSandbox
-	latest.SandboxSnapshot = r.WorkflowSnapshot.SandboxSnapshot
-	latest, err := configureBaselineAlignCLI(latest)
+	latest, err := e.prepareRefreshedWorkflow(r, latest)
 	if err != nil {
-		return err
-	}
-	latest, err = domain.AttachPreviewBuild(latest)
-	if err != nil {
-		return err
-	}
-	// The refreshed graph keeps the run's checkout, so it may not bind elsewhere.
-	bound := r.ExecutionContext
-	bound.WorkflowRunnerPinned = true
-	if err := e.applyWorkflowRunnerBinding(latest, &bound); err != nil {
 		return err
 	}
 	if nodeID := missingRouteDecision(latest, r); nodeID != "" {
@@ -1033,12 +1018,20 @@ func (e *Engine) RefreshRunSOPWith(runID string, opts RefreshSOPOptions) error {
 	appendControlTelemetry(&r, rewindTo, "run.workflow_refreshed", message)
 	if rewindTo != "" {
 		r.Status = "running"
+		// Child runs of reset Agent gates must stop before the parent resumes
+		// (persistControlDecision schedules it), never after.
+		flagged, err := e.requestStaleChildCancel(stale)
+		if err != nil {
+			return err
+		}
 		if err := e.persistControlDecision(runID, r, false); err != nil {
+			e.withdrawChildCancel(flagged)
 			return err
 		}
 		// The run resumes, so a failed/cancelled issue and task go back to
 		// in progress, as for Retry and Pass. Done only once the run persisted.
 		markRunRelationsRunning(e.repo, r)
+		// Settle the flagged children once stateMu is released.
 		e.cancelLiveChildRuns(stale)
 		return nil
 	}

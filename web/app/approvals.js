@@ -736,7 +736,7 @@ async function refreshRunSOP(runId){
   const latest=(state.data.workflows||[]).find(w=>w.id===current?.workflowId);
   if(!latest)return toast('未找到最新 LOOP','err');
   if(Number(latest.version||0)===Number(current.workflowSnapshot?.version||0)&&Number(latest.revision||0)===Number(current.workflowSnapshot?.revision||0))return toast('当前运行已使用最新 LOOP');
-  // A routing decision blocks a plain update: offer rewind-then-update instead.
+  // Routing state blocks a plain update: offer rewind-then-update instead.
   const preview=await loadRefreshSOPPreview(runId);
   if(rewindRefreshAvailable(preview))return openRewindRefresh(current,preview);
   if(!await afConfirm({title:'更新 LOOP 确认',message:'确定把当前运行更新为最新 LOOP？已完成的同名节点和产物会保留，新节点会加入待执行；当前运行环境保持不变。',confirmText:'确认更新'}))return;
@@ -745,7 +745,7 @@ async function refreshRunSOP(runId){
     await afterRunSOPRefreshed(runId);
     toast('已更新为最新 LOOP','ok');
   }catch(e){
-    if(e.code==='routing_decision')return openRewindRefresh(current);
+    if(rewindableRefreshCode(e.code))return openRewindRefresh(current);
     toast(e.message,'err');
   }
 }
@@ -763,8 +763,19 @@ async function afterRunSOPRefreshed(runId){
 async function loadRefreshSOPPreview(runId){
   try{return await api(`/api/runs/${encodeURIComponent(runId)}/refresh-sop`,{silent:true})}catch{return null}
 }
+// Every blocker a rewind can clear (engine rewindableBlocker); the server only
+// lists candidates for these.
+function rewindableRefreshCode(code){
+  return ['routing_decision','pending_route','pending_conditional_approval','missing_route_decision'].includes(code);
+}
 function rewindRefreshAvailable(preview){
-  return !!preview?.blocked&&preview.code==='routing_decision'&&Array.isArray(preview.rewindCandidates)&&preview.rewindCandidates.length>0;
+  return !!preview?.blocked&&rewindableRefreshCode(preview.code)&&Array.isArray(preview.rewindCandidates)&&preview.rewindCandidates.length>0;
+}
+function rewindBlockedIntro(preview,routed){
+  if(preview?.code==='routing_decision')return lfT(`「${routed}」已做出路由决定，不能直接更新 LOOP。`,`“${routed}” already made a routing decision, so the LOOP cannot be updated directly.`,`“${routed}” đã ra quyết định định tuyến nên không thể cập nhật LOOP trực tiếp.`);
+  if(preview?.code==='pending_route')return lfT('有节点提交了待确认的路由，不能直接更新 LOOP。','A step submitted a route that is still awaiting approval, so the LOOP cannot be updated directly.','Một bước đã gửi lựa chọn định tuyến đang chờ duyệt nên không thể cập nhật LOOP trực tiếp.');
+  if(preview?.code==='pending_conditional_approval')return lfT('等待确认的节点在新 LOOP 中需要路由决定，不能直接更新 LOOP。','A step awaiting approval needs a routing decision in the new LOOP, so the LOOP cannot be updated directly.','Một bước đang chờ duyệt cần quyết định định tuyến trong LOOP mới nên không thể cập nhật LOOP trực tiếp.');
+  return lfT('已完成的节点在新 LOOP 中需要路由决定，不能直接更新 LOOP。','A finished step needs a routing decision in the new LOOP, so the LOOP cannot be updated directly.','Một bước đã xong cần quyết định định tuyến trong LOOP mới nên không thể cập nhật LOOP trực tiếp.');
 }
 function rewindNodeName(run,nodeId){
   const node=(run?.workflowSnapshot?.nodes||[]).find(n=>n.id===nodeId);
@@ -783,9 +794,9 @@ function afRewindRefreshDialog(run,preview){
     $('#confirmTitle').textContent=lfT('回到节点后更新 LOOP','Rewind to a step, then update the LOOP','Quay về một bước rồi cập nhật LOOP');
     const message=$('#confirmMessage');
     message.setAttribute('data-i18n-data','');
-    message.textContent=lfT(`「${routed}」已做出路由决定，不能直接更新 LOOP。选择回到的节点：它和下游会重置，并在最新 LOOP 上继续执行；上游已完成的结果保留，工作区文件不会回退。`,
-      `“${routed}” already made a routing decision, so the LOOP cannot be updated directly. Pick a step to go back to: it and its downstream steps are reset and continue on the latest LOOP; finished upstream results are kept and workspace files are not rolled back.`,
-      `“${routed}” đã ra quyết định định tuyến nên không thể cập nhật LOOP trực tiếp. Chọn bước để quay về: bước đó và các bước hạ nguồn sẽ được đặt lại rồi chạy tiếp trên LOOP mới nhất; kết quả thượng nguồn đã xong được giữ, tệp trong bàn làm việc không bị hoàn tác.`);
+    message.textContent=rewindBlockedIntro(preview,routed)+lfT('选择回到的节点：它和下游会重置，并在最新 LOOP 上继续执行；上游已完成的结果保留，工作区文件不会回退。',
+      ' Pick a step to go back to: it and its downstream steps are reset and continue on the latest LOOP; finished upstream results are kept and workspace files are not rolled back.',
+      ' Chọn bước để quay về: bước đó và các bước hạ nguồn sẽ được đặt lại rồi chạy tiếp trên LOOP mới nhất; kết quả thượng nguồn đã xong được giữ, tệp trong bàn làm việc không bị hoàn tác.');
     select.replaceChildren(...candidates.map(c=>{const o=document.createElement('option');o.value=c.nodeId;o.textContent=c.name||c.nodeId;return o}));
     select.value=candidates.some(c=>c.nodeId===preview?.defaultRewindTo)?preview.defaultRewindTo:candidates[0]?.nodeId||'';
     const paint=()=>{resets.textContent=rewindResetsText(run,candidates.find(c=>c.nodeId===select.value))};
@@ -822,7 +833,7 @@ async function openRewindRefresh(run,preview){
     toast(lfT(`已回到「${name}」并更新为最新 LOOP，运行继续`,`Went back to “${name}” and updated to the latest LOOP; the run continues`,`Đã quay về “${name}” và cập nhật LOOP mới nhất; lần chạy tiếp tục`),'ok',2600,{data:true});
   }catch(e){toast(e.message,'err')}
 }
-// Cancelling a run whose LOOP update is blocked by a routing decision also
+// Cancelling a run whose LOOP update is blocked by routing state also
 // offers rewind-then-update, which keeps the finished upstream work.
 async function confirmCancelRun(run){
   const queued=run?.status==='queued';

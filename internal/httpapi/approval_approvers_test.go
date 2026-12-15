@@ -251,3 +251,61 @@ func TestRefreshSOPRewindOfTerminalRunRequiresApprover(t *testing.T) {
 		t.Fatalf("designated rewind = %s %+v", got.Status, got.Nodes)
 	}
 }
+
+// Approver checks for a rewind cover only the nodes it resets: a waiting gate
+// on a parallel branch keeps its state, so its approvers are not asked, while
+// a waiting gate inside the reset range still needs its own approver.
+func TestRefreshSOPRewindApproverScopeIsTheResetRange(t *testing.T) {
+	f := newApproverFixture(t)
+	bystanderOnly := &domain.NodeApprovers{UserIDs: []int64{f.bystander.ID}}
+	wf := func(version int, deployType string) domain.WorkflowDefinition {
+		deploy := domain.WorkflowNode{ID: "deploy", Name: "Deploy", Type: deployType}
+		if deployType == "approval" {
+			deploy.Name, deploy.RejectTo, deploy.Approvers = "上线审批", "build", bystanderOnly
+		}
+		return domain.WorkflowDefinition{ID: "rewind-scope-" + deployType, Name: "Scope", Version: version, Revision: 1, Nodes: []domain.WorkflowNode{
+			{ID: "build", Name: "Build", Type: "script"},
+			{ID: "gate", Name: "产品验收", Type: "approval", RejectTo: "build", Approvers: &domain.NodeApprovers{UserIDs: []int64{f.designated.ID}}},
+			deploy,
+			{ID: "side", Name: "旁路审批", Type: "approval", RejectTo: "build", Approvers: bystanderOnly},
+		}, Edges: []domain.WorkflowEdge{
+			{ID: "e1", Source: "build", Target: "gate", When: "success"},
+			{ID: "e2", Source: "gate", Target: "deploy", When: "success"},
+			{ID: "e3", Source: "build", Target: "side", When: "success"},
+		}}
+	}
+	put := func(runID, deployType, deployStatus string) (string, domain.Run) {
+		if err := f.store.PutWorkflow(wf(2, deployType)); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC()
+		run := domain.Run{ID: runID, WorkflowID: "rewind-scope-" + deployType, WorkflowSnapshot: wf(1, deployType), Status: "waiting", CreatedAt: now, UpdatedAt: now,
+			ExecutionContext: domain.TelemetryContext{ProjectID: "approver-project"},
+			Nodes: map[string]*domain.NodeRun{
+				"build":  {NodeID: "build", Status: "succeeded", Attempt: 1},
+				"gate":   {NodeID: "gate", Status: "succeeded", Attempt: 1},
+				"deploy": {NodeID: "deploy", Status: deployStatus, Attempt: 1},
+				"side":   {NodeID: "side", Status: "waiting_approval", Attempt: 1},
+			}}
+		if err := f.store.PutRun(run); err != nil {
+			t.Fatal(err)
+		}
+		stored, _ := f.store.Run(run.ID)
+		return "/api/runs/" + run.ID + "/refresh-sop", stored
+	}
+
+	path, _ := put("rewind-scope-parallel", "script", "failed")
+	requestJSONAuthed[map[string]any](t, f.api, f.designated, http.MethodPost, path, map[string]any{"rewindTo": "gate"}, http.StatusOK)
+	if got, _ := f.store.Run("rewind-scope-parallel"); got.Status != "running" || got.Nodes["gate"].Status != "pending" || got.Nodes["side"].Status != "waiting_approval" {
+		t.Fatalf("rewind with parallel gate = %s %+v", got.Status, got.Nodes)
+	}
+
+	path, before := put("rewind-scope-inside", "approval", "waiting_approval")
+	resp := requestJSONAuthed[map[string]any](t, f.api, f.designated, http.MethodPost, path, map[string]any{"rewindTo": "gate"}, http.StatusForbidden)
+	if msg, _ := resp["error"].(string); !strings.Contains(msg, "上线审批") {
+		t.Fatalf("rewind over a reset gate: %v", resp)
+	}
+	if got, _ := f.store.Run(before.ID); got.Revision != before.Revision || got.Status != "waiting" {
+		t.Fatalf("denied rewind changed the run: %+v", got)
+	}
+}

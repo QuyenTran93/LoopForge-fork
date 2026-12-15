@@ -7373,7 +7373,6 @@ components:
             A deferred requirement is back to todo, so the list needs todo for the job to rerun it.
         promotePrerequisites:
           type: boolean
-          default: false
           description: >-
             Trigger jobs only (ignored on AI jobs). When true, a matching requirement that waits for unfinished prerequisites
             makes the job dispatch the next startable prerequisites itself (deepest first, then by number), in the same execution,

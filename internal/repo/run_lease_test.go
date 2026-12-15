@@ -301,3 +301,25 @@ func TestSettleRunPauseAtGatePreservesNewerCancellation(t *testing.T) {
 		t.Fatalf("cancel state changed: %+v", current)
 	}
 }
+
+func TestWithdrawRunCancelRestoresOnlyControlBits(t *testing.T) {
+	s, err := OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	run := domain.Run{ID: "withdraw", Status: "waiting", PauseRequested: true, WorkspaceEditorID: 7, Nodes: map[string]*domain.NodeRun{}}
+	if err := s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RequestRunCancel(run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WithdrawRunCancel(run.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.RunState(run.ID)
+	if got.CancelRequested || !got.PauseRequested || got.WorkspaceEditorID != 7 {
+		t.Fatalf("after withdraw: cancel=%v pause=%v editor=%d", got.CancelRequested, got.PauseRequested, got.WorkspaceEditorID)
+	}
+}

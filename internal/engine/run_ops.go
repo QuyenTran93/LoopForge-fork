@@ -989,7 +989,7 @@ func (e *Engine) RefreshRunSOPWith(runID string, opts RefreshSOPOptions) error {
 	}
 	latest, err := e.prepareRefreshedWorkflow(r, latest)
 	if err != nil {
-		return err
+		return loopIncompatibleError(err)
 	}
 	if nodeID := missingRouteDecision(latest, r); nodeID != "" {
 		return missingRouteDecisionRefreshError(nodeID)

@@ -4412,7 +4412,7 @@ paths:
     post:
       tags: [Runs]
       operationId: refreshPausedRunSOP
-      description: Updates a stopped run to the latest LOOP. The body is optional. With rewindTo, the node and its descendants are reset (one rework), the LOOP is updated and the run resumes in one atomic step. Without it, a routing decision returns 409 with code, rewindCandidates and defaultRewindTo.
+      description: Updates a stopped run to the latest LOOP. The body is optional. With rewindTo, the node and its descendants are reset (one rework), the LOOP is updated and the run resumes in one atomic step. Without it, a routing blocker returns its code with rewindCandidates and defaultRewindTo (409 with code routing_decision, or 400 with code pending_route, pending_conditional_approval or missing_route_decision). A latest LOOP the run's environment refuses returns code loop_incompatible with no candidates, the same code the GET preview reports.
       requestBody:
         required: false
         content:
@@ -4430,11 +4430,19 @@ paths:
         "200":
           $ref: "#/components/responses/Ok"
         "400":
-          $ref: "#/components/responses/BadRequest"
+          description: Invalid request or a refresh blocker. Rewindable blockers (pending_route, pending_conditional_approval, missing_route_decision) carry rewindCandidates and defaultRewindTo; rewind_rejected and loop_incompatible do not.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RefreshSOPBlocker"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "409":
-          $ref: "#/components/responses/Conflict"
+          description: The run cannot be refreshed now. A routing decision returns code routing_decision with rewindCandidates and defaultRewindTo.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RefreshSOPBlocker"
   /api/runs/{runId}/eval:
     parameters:
       - $ref: "#/components/parameters/RunId"
@@ -5756,6 +5764,23 @@ components:
             items:
               $ref: "#/components/schemas/ScheduleJob"
   schemas:
+    RefreshSOPBlocker:
+      type: object
+      properties:
+        error: {type: string}
+        code:
+          type: string
+          description: Blocker code. Rewindable (with candidates) are routing_decision (409), pending_route, pending_conditional_approval and missing_route_decision (400). Others include rewind_rejected, loop_incompatible, not_stopped, workspace_reclaimed, issue_closed and up_to_date.
+        routedNodes: {type: array, items: {type: string}}
+        rewindCandidates:
+          type: array
+          items:
+            type: object
+            properties:
+              nodeId: {type: string}
+              name: {type: string}
+              resets: {type: array, items: {type: string}}
+        defaultRewindTo: {type: string}
     NotificationBotInput:
       type: object
       required: [name, botId]

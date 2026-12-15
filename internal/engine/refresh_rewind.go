@@ -466,14 +466,28 @@ func (e *Engine) rewindCandidates(r domain.Run, latest domain.WorkflowDefinition
 func (e *Engine) withRewindChoices(blocker *apperr.Error, r domain.Run, latest domain.WorkflowDefinition) *apperr.Error {
 	code, _ := blocker.Fields["code"].(string)
 	candidates, def := []RewindCandidate{}, ""
-	// A rewind cannot get past a LOOP the run's environment refuses, so offer
-	// none rather than candidates the apply step would reject.
-	if rewindableBlocker(code) && r.WorkspaceCleanedAt.IsZero() {
-		if _, err := e.prepareRefreshedWorkflow(r, latest); err == nil {
+	if rewindableBlocker(code) {
+		// A rewind cannot get past a LOOP the run's environment refuses, so
+		// report that blocker, as the preview does, instead of a routing
+		// blocker with candidates the apply step would reject.
+		if _, err := e.prepareRefreshedWorkflow(r, latest); err != nil {
+			blocker = loopIncompatibleError(err)
+		} else if r.WorkspaceCleanedAt.IsZero() {
 			candidates, def = e.rewindCandidates(r, latest)
 		}
 	}
 	return blocker.With("rewindCandidates", candidates).With("defaultRewindTo", def).With("routedNodes", routedNodes(r))
+}
+
+// loopIncompatibleError reports that the latest LOOP does not fit the run's
+// environment, with the same code the preview uses. It keeps the kind of a
+// classified error and treats any other failure as invalid input.
+func loopIncompatibleError(err error) *apperr.Error {
+	kind := apperr.Invalid
+	if ae, ok := apperr.As(err); ok {
+		kind = ae.Kind
+	}
+	return refreshError(kind, RefreshCodeLOOPIncompatible, err.Error())
 }
 
 // RefreshSOPPreview reports whether RefreshRunSOP would succeed and, when a
@@ -560,8 +574,8 @@ func (e *Engine) prepareRefreshedWorkflow(r domain.Run, latest domain.WorkflowDe
 // running beside the new attempt. The caller holds stateMu; Cancel (via
 // cancelLiveChildRuns) settles the flagged children once it is released. It
 // returns the flagged ids so a failed persist can withdraw the request.
-func (e *Engine) requestStaleChildCancel(ids []string) ([]string, error) {
-	var flagged []string
+func (e *Engine) requestStaleChildCancel(ids []string) ([]flaggedChild, error) {
+	var flagged []flaggedChild
 	for _, id := range ids {
 		if id == "" {
 			continue
@@ -574,16 +588,24 @@ func (e *Engine) requestStaleChildCancel(ids []string) ([]string, error) {
 			e.withdrawChildCancel(flagged)
 			return nil, fmt.Errorf("cancel child run %s before rewinding: %w", id, err)
 		}
-		flagged = append(flagged, id)
+		flagged = append(flagged, flaggedChild{id: id, pauseRequested: child.PauseRequested})
 	}
 	return flagged, nil
 }
 
+// flaggedChild records a child run requestStaleChildCancel flagged and the
+// pause request the cancel request displaced, so a withdrawal restores it.
+type flaggedChild struct {
+	id             string
+	pauseRequested bool
+}
+
 // withdrawChildCancel undoes requestStaleChildCancel when the rewind did not
-// persist, leaving the children exactly as they were.
-func (e *Engine) withdrawChildCancel(ids []string) {
-	for _, id := range ids {
-		_ = e.repo.ClearRunControl(id)
+// persist. It restores only the control bits the request changed; workspace
+// edit locks and other state stay untouched.
+func (e *Engine) withdrawChildCancel(flagged []flaggedChild) {
+	for _, child := range flagged {
+		_ = e.repo.WithdrawRunCancel(child.id, child.pauseRequested)
 	}
 }
 

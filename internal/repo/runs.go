@@ -2314,6 +2314,23 @@ func (r *RunsRepo) ClearRunControl(id string) error {
 	})
 }
 
+// WithdrawRunCancel undoes a cancel request that was never acted on: it clears
+// cancel_requested and restores the pause request the cancel displaced, while
+// leaving workspace edit locks and every other column alone. A run whose
+// cancel request is already cleared is left unchanged.
+func (r *RunsRepo) WithdrawRunCancel(id string, pauseRequested bool) error {
+	res := r.DB.Model(&runRow{}).Where("id = ? AND cancel_requested = ?", id, true).Updates(map[string]any{
+		"cancel_requested": false,
+		"pause_requested":  pauseRequested,
+		"revision":         gorm.Expr("revision + 1"),
+		"updated_at":       time.Now().UTC(),
+	})
+	if res.Error != nil {
+		return fmt.Errorf("withdraw run cancel: %w", res.Error)
+	}
+	return nil
+}
+
 // SettleRunPauseAtGate drops a superseded pause without rewriting any nodes.
 // A newer decision, cancellation or execution owner takes precedence.
 func (r *RunsRepo) SettleRunPauseAtGate(run domain.Run) (bool, error) {

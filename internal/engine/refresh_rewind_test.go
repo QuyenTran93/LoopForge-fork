@@ -413,9 +413,12 @@ func TestRefreshSOPPreviewMatchesApplyBindingChecks(t *testing.T) {
 		if applyErr == nil {
 			t.Fatal("apply accepted a LOOP the preview reported incompatible")
 		}
+		if ae, _ := apperr.As(applyErr); ae == nil || ae.Fields["code"] != RefreshCodeLOOPIncompatible {
+			t.Fatalf("rewind apply code differs from preview: %v", applyErr)
+		}
 		ae, _ := apperr.As(f.e.RefreshRunSOP(f.run.ID))
-		if ae == nil || len(ae.Fields["rewindCandidates"].([]RewindCandidate)) != 0 {
-			t.Fatalf("plain refresh offered candidates the apply rejects: %+v", ae)
+		if ae == nil || ae.Fields["code"] != RefreshCodeLOOPIncompatible || len(ae.Fields["rewindCandidates"].([]RewindCandidate)) != 0 {
+			t.Fatalf("plain refresh code/candidates differ from preview: %+v", ae)
 		}
 		f.assertUnchanged(t)
 	})
@@ -431,8 +434,12 @@ func TestRefreshSOPPreviewMatchesApplyBindingChecks(t *testing.T) {
 		if !p.Blocked || p.Code != RefreshCodeLOOPIncompatible {
 			t.Fatalf("preview = %+v", p)
 		}
-		if err := f.e.RefreshRunSOP(f.run.ID); err == nil {
+		err := f.e.RefreshRunSOP(f.run.ID)
+		if err == nil {
 			t.Fatal("apply accepted a LOOP the preview reported incompatible")
+		}
+		if ae, _ := apperr.As(err); ae == nil || ae.Fields["code"] != RefreshCodeLOOPIncompatible {
+			t.Fatalf("plain refresh code differs from preview: %v", err)
 		}
 	})
 }
@@ -522,5 +529,29 @@ func TestRewindCandidatesScaleOnLongChains(t *testing.T) {
 	}
 	if len(candidates) != n-1 || def != routed {
 		t.Fatalf("candidates=%d default=%s", len(candidates), def)
+	}
+}
+
+// Withdrawing a rewind's child cancel request restores only what the request
+// changed: the displaced pause request comes back and edit locks stay put.
+func TestRewindWithdrawChildCancelRestoresOnlyCancelRequest(t *testing.T) {
+	f := newRewindFixture(t, nil)
+	child := domain.Run{ID: "run-rewind-child", WorkflowID: "child-wf", Status: "waiting", PauseRequested: true, WorkspaceEditorID: 10, Nodes: map[string]*domain.NodeRun{
+		"review": {NodeID: "review", Status: "waiting_approval"},
+	}}
+	if err := f.s.PutRun(child); err != nil {
+		t.Fatal(err)
+	}
+	flagged, err := f.e.requestStaleChildCancel([]string{child.ID})
+	if err != nil || len(flagged) != 1 {
+		t.Fatalf("flagged=%v err=%v", flagged, err)
+	}
+	if got, _ := f.s.RunState(child.ID); !got.CancelRequested {
+		t.Fatal("child not flagged for cancel")
+	}
+	f.e.withdrawChildCancel(flagged)
+	got, _ := f.s.RunState(child.ID)
+	if got.CancelRequested || !got.PauseRequested || got.WorkspaceEditorID != 10 || got.Status != "waiting" {
+		t.Fatalf("child after withdraw: cancel=%v pause=%v editor=%d status=%s", got.CancelRequested, got.PauseRequested, got.WorkspaceEditorID, got.Status)
 	}
 }

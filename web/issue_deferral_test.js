@@ -43,7 +43,11 @@ const ctx = {
 ctx.latestIssueRun = i => (execution[i.id] || {}).run;
 vm.createContext(ctx);
 vm.runInContext(slice('function issueStatusCompleted(', 'function closedTrackerHint('), ctx);
+ctx.RUN_BADGE_TONES = { info: 'info', ok: 'success', err: 'error', warn: 'warn', neutral: 'neutral' };
+ctx.runIsGroupMode = () => false;
+ctx.runWorkspaceReclaimed = () => false;
 for (const name of ['normalizeRunStatus', 'runStatus', 'runDisplayStatus', 'runDisplayStatusClass', 'taskStatusLabel',
+  'runIsDeferred', 'runIconSlot', 'runIdleCollaboration', 'runStatusTone', 'runStatusBadgeHTML',
   'issueRunHealth', 'issueCurrentStage', 'issueOutcome', 'issueStageTone', 'issueChildren', 'issueRelationChips']) {
   vm.runInContext(fn(name), ctx);
 }
@@ -96,6 +100,13 @@ assert.strictEqual(ctx.runDisplayStatus(cancelledRun), '已延期');
 assert.strictEqual(ctx.runDisplayStatusClass(cancelledRun), 'deferred');
 assert.strictEqual(ctx.runDisplayStatus({ status: 'cancelled' }), '已取消');
 assert.strictEqual(ctx.runDisplayStatusClass({ status: 'cancelled' }), 'cancelled');
+// The runs list badge shows deferred with its own label, clock icon and info tone.
+const deferredBadge = ctx.runStatusBadgeHTML(cancelledRun);
+assert.ok(deferredBadge.includes('>已延期</span>') || deferredBadge.endsWith('已延期</span>'), deferredBadge);
+assert.ok(deferredBadge.includes('data-run-icon="clock"') && deferredBadge.includes('data-tone="info"'), deferredBadge);
+assert.ok(deferredBadge.includes('data-status="deferred"') && !deferredBadge.includes('已取消'), deferredBadge);
+const cancelledBadge = ctx.runStatusBadgeHTML({ status: 'cancelled' });
+assert.ok(cancelledBadge.includes('已取消') && cancelledBadge.includes('data-run-icon="close"') && cancelledBadge.includes('data-tone="neutral"'), cancelledBadge);
 
 // The drawer overview renders the badge; the issue list does not paint it as a failure.
 assert.ok(fn('overviewPane').includes('${issueDeferralBadgeHTML(issue)}'), 'drawer shows the deferral badge');

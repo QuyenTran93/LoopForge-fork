@@ -362,6 +362,7 @@ html[data-theme="dark"] .issue-title-tag.tone-cyan{color:#67e8f9}
 .lane-dot.active{background:#5b8cff}
 .lane-dot.waiting{background:#fbbf24}
 .lane-dot.attention{background:#f87171}
+.lane-dot.deferred{background:#93c5fd}
 .lane-dot.succeeded,.lane-dot.closed{background:#34d399}
 .req-overall{border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px;background:var(--panel-2)}
 .req-overall b{display:block;font-size:14px;margin-bottom:4px}

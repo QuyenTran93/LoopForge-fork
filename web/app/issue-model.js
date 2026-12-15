@@ -100,7 +100,7 @@ function inferSOPLane(wf){
   return 'other';
 }
 function sopLaneLabel(lane){return ({product:'产品',frontend:'前端',backend:'后端',design:'设计',repair:'修复',other:'其他'})[lane]||'其他'}
-function laneStatusLabel(status){return ({not_started:'未开始',active:'进行中',waiting:'待确认',attention:'需要介入',succeeded:'已完成',closed:'已闭环'})[status]||status||'未开始'}
+function laneStatusLabel(status){return ({not_started:'未开始',active:'进行中',waiting:'待确认',deferred:lfT('已延期','Deferred'),attention:'需要介入',succeeded:'已完成',closed:'已闭环'})[status]||status||'未开始'}
 function isRequirementWorkItem(issue){
   const kind=String(issue?.kind||'').toLowerCase();
   const source=String(issue?.source||'').toLowerCase();
@@ -198,7 +198,9 @@ function clientIssueLanes(issue){
     lane.latestRunId=run.id;
     const nodeFailed=Object.values(run.nodes||{}).some(n=>n?.status==='failed');
     const nodeWait=Object.values(run.nodes||{}).some(n=>n?.status==='waiting_approval');
-    lane.status=run.status==='queued'?'active':nodeFailed||run.status==='failed'||normalizeRunStatus(run.status)==='cancelled'?'attention':nodeWait||run.status==='waiting'?'waiting':run.status==='succeeded'?'succeeded':['running','queued'].includes(run.status)?'active':'active';
+    // A deferred run waits for its prerequisites and reruns on its own; it needs no attention.
+    const deferred=(issueRunDeferred(issue,run)||Boolean(run.deferral))&&normalizeRunStatus(run.status)==='cancelled';
+    lane.status=deferred?'deferred':run.status==='queued'?'active':nodeFailed||run.status==='failed'||normalizeRunStatus(run.status)==='cancelled'?'attention':nodeWait||run.status==='waiting'?'waiting':run.status==='succeeded'?'succeeded':['running','queued'].includes(run.status)?'active':'active';
   });
   tasks.forEach(task=>{
     if(!task.workflowId)return;

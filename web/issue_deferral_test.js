@@ -108,6 +108,31 @@ assert.ok(deferredBadge.includes('data-status="deferred"') && !deferredBadge.inc
 const cancelledBadge = ctx.runStatusBadgeHTML({ status: 'cancelled' });
 assert.ok(cancelledBadge.includes('已取消') && cancelledBadge.includes('data-run-icon="close"') && cancelledBadge.includes('data-tone="neutral"'), cancelledBadge);
 
+// The runs list 已取消 filter leaves deferred runs out; plain cancelled runs stay in.
+vm.runInContext(fn('runMatchesFilter'), ctx);
+assert.strictEqual(ctx.runMatchesFilter(cancelledRun, 'cancelled'), false, 'deferred run is not listed under cancelled');
+assert.strictEqual(ctx.runMatchesFilter({ status: 'cancelled' }, 'cancelled'), true);
+assert.strictEqual(ctx.runMatchesFilter({ status: 'canceled' }, 'cancelled'), true);
+assert.strictEqual(ctx.runMatchesFilter(cancelledRun, 'all'), true);
+
+// The SOP lane of a deferred run is "deferred", not "attention"; a plain cancelled run still needs attention.
+ctx.inferSOPLane = () => 'backend';
+ctx.effectiveIssueSOPBindings = () => [{ id: 'sop-default', workflowId: 'wf', order: 1 }];
+ctx.plannedSOPNodes = () => [];
+for (const name of ['clientIssueLanes', 'collapseSingleSOPLane', 'laneStatusLabel']) vm.runInContext(fn(name), ctx);
+const laneOf = (issue, run) => {
+  ctx.state.data.workflows = [{ id: 'wf', name: 'Dev' }];
+  ctx.state.data.tasks = [];
+  ctx.state.data.runs = [{ workflowId: 'wf', executionContext: { issueId: issue.id }, nodes: {}, ...run }];
+  return ctx.clientIssueLanes(issue)[0];
+};
+assert.strictEqual(laneOf(deferred, { id: 'run-def', status: 'cancelled' }).status, 'deferred');
+assert.strictEqual(laneOf(plain, { id: 'run-x', status: 'cancelled', deferral: { count: 1 } }).status, 'deferred');
+assert.strictEqual(laneOf(plain, { id: 'run-y', status: 'cancelled' }).status, 'attention');
+assert.strictEqual(laneOf(deferred, { id: 'run-new', status: 'running' }).status, 'active');
+assert.strictEqual(ctx.laneStatusLabel('deferred'), '已延期');
+ctx.state.data.runs = [];
+
 // The drawer overview renders the badge; the issue list does not paint it as a failure.
 assert.ok(fn('overviewPane').includes('${issueDeferralBadgeHTML(issue)}'), 'drawer shows the deferral badge');
 assert.ok(fn('issueRow').includes('!issueRunDeferred(i,run)'), 'list row is not marked failed');

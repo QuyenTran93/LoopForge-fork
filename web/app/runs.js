@@ -286,6 +286,8 @@ function runMatchesFilter(r,key){
   if(key==='paused')return Boolean(r.pauseRequested||r.status==='paused');
   if(key==='waiting')return runAwaitsConfirmation(r)&&!runHasFailedStep(r);
   if(key==='failedstep')return runHasFailedStep(r);
+  // A deferred run is parked, not cancelled: keep it out of the 已取消 filter.
+  if(key==='cancelled')return normalizeRunStatus(r.status)==='cancelled'&&!runIsDeferred(r);
   return normalizeRunStatus(r.status)===key;
 }
 function hydrateRunIcons(root){

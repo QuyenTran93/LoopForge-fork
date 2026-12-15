@@ -303,3 +303,37 @@ func TestRejectStillResetsThroughSharedHelper(t *testing.T) {
 		t.Fatalf("rejected run = %+v", got.Nodes)
 	}
 }
+
+// A rewind can restart a terminal run, so its linked issue and task leave the
+// failed state the same way Retry moves them, and only once the run persisted.
+func TestRefreshRunSOPRewindOfFailedRunReopensIssueAndTask(t *testing.T) {
+	issue := domain.Issue{ID: "rewind-issue", ProjectID: "platform", Title: "Rewind", Status: "failed"}
+	task := domain.Task{ID: "rewind-task", IssueID: issue.ID, RunID: "run-rewind", Status: "failed"}
+	f := newRewindFixture(t, func(_, _ *domain.WorkflowDefinition, run *domain.Run) {
+		run.Status = "failed"
+		run.Nodes["ci-gate"].Status = "failed"
+		run.ExecutionContext.IssueID, run.ExecutionContext.TaskID = issue.ID, task.ID
+	})
+	if err := f.s.PutIssue(issue); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.PutTask(task); err != nil {
+		t.Fatal(err)
+	}
+	// A rejected rewind leaves the relations alone.
+	requireRewindRejected(t, f.e.RefreshRunSOPWith(f.run.ID, RefreshSOPOptions{RewindTo: "ci-gate"}), "")
+	if got, _ := f.s.Task(task.ID); got.Status != "failed" {
+		t.Fatalf("rejected rewind changed task: %+v", got)
+	}
+	if err := f.e.RefreshRunSOPWith(f.run.ID, RefreshSOPOptions{RewindTo: "vote-route"}); err != nil {
+		t.Fatal(err)
+	}
+	gotIssue, _ := f.s.Issue(issue.ID)
+	gotTask, _ := f.s.Task(task.ID)
+	if gotIssue.Status != "in_progress" || gotTask.Status != "running" {
+		t.Fatalf("issue=%s task=%s, want in_progress/running", gotIssue.Status, gotTask.Status)
+	}
+	if got, _ := f.s.Run(f.run.ID); got.Status != "running" {
+		t.Fatalf("run status = %s", got.Status)
+	}
+}

@@ -206,3 +206,48 @@ func TestWorkflowSaveValidatesApprovers(t *testing.T) {
 		t.Fatalf("saved role approvers = %+v", got)
 	}
 }
+
+// A rewind of a failed run has no waiting gate, yet it still discards the
+// approval node's decision, so only that node's approvers may rewind to it.
+func TestRefreshSOPRewindOfTerminalRunRequiresApprover(t *testing.T) {
+	f := newApproverFixture(t)
+	wf := func(version int) domain.WorkflowDefinition {
+		return domain.WorkflowDefinition{ID: "rewind-accept", Name: "Accept", Version: version, Revision: 1, Nodes: []domain.WorkflowNode{
+			{ID: "build", Name: "Build", Type: "script"},
+			{ID: "gate", Name: "产品验收", Type: "approval", RejectTo: "build", Approvers: &domain.NodeApprovers{UserIDs: []int64{f.designated.ID}}},
+			{ID: "deploy", Name: "Deploy", Type: "script"},
+		}, Edges: []domain.WorkflowEdge{
+			{ID: "e1", Source: "build", Target: "gate", When: "success"},
+			{ID: "e2", Source: "gate", Target: "deploy", When: "success"},
+		}}
+	}
+	if err := f.store.PutWorkflow(wf(2)); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	run := domain.Run{ID: "rewind-terminal-run", WorkflowID: "rewind-accept", WorkflowSnapshot: wf(1), Status: "failed", CreatedAt: now, UpdatedAt: now,
+		ExecutionContext: domain.TelemetryContext{ProjectID: "approver-project"},
+		Nodes: map[string]*domain.NodeRun{
+			"build":  {NodeID: "build", Status: "succeeded", Attempt: 1},
+			"gate":   {NodeID: "gate", Status: "succeeded", Attempt: 1},
+			"deploy": {NodeID: "deploy", Status: "failed", Attempt: 1},
+		}}
+	if err := f.store.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := f.store.Run(run.ID)
+	path := "/api/runs/" + run.ID + "/refresh-sop"
+	for _, user := range []domain.User{f.bystander, f.owner} {
+		resp := requestJSONAuthed[map[string]any](t, f.api, user, http.MethodPost, path, map[string]any{"rewindTo": "gate"}, http.StatusForbidden)
+		if msg, _ := resp["error"].(string); !strings.Contains(msg, "产品验收") {
+			t.Fatalf("rewind by %s: %v", user.LoginName, resp)
+		}
+	}
+	if got, _ := f.store.Run(run.ID); got.Revision != before.Revision || got.Status != "failed" || got.WorkflowSnapshot.Version != 1 {
+		t.Fatalf("denied rewind changed the run: %+v", got)
+	}
+	requestJSONAuthed[map[string]any](t, f.api, f.designated, http.MethodPost, path, map[string]any{"rewindTo": "gate"}, http.StatusOK)
+	if got, _ := f.store.Run(run.ID); got.Status != "running" || got.WorkflowSnapshot.Version != 2 || got.Nodes["gate"].Status != "pending" {
+		t.Fatalf("designated rewind = %s %+v", got.Status, got.Nodes)
+	}
+}

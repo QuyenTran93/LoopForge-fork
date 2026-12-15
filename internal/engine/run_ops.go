@@ -1033,8 +1033,14 @@ func (e *Engine) RefreshRunSOPWith(runID string, opts RefreshSOPOptions) error {
 	appendControlTelemetry(&r, rewindTo, "run.workflow_refreshed", message)
 	if rewindTo != "" {
 		r.Status = "running"
+		if err := e.persistControlDecision(runID, r, false); err != nil {
+			return err
+		}
+		// The run resumes, so a failed/cancelled issue and task go back to
+		// in progress, as for Retry and Pass. Done only once the run persisted.
+		markRunRelationsRunning(e.repo, r)
 		e.cancelLiveChildRuns(stale)
-		return e.persistControlDecision(runID, r, false)
+		return nil
 	}
 	if err := e.repo.PutRun(r); err != nil {
 		return err

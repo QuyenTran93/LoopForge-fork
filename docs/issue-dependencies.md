@@ -90,7 +90,7 @@ The recommended way to let a whole breakdown run by itself is a **trigger job** 
 - `maxDispatch` (1–10, default 10) caps successful starts per execution.
 - Schedule with `intervalSec` (e.g. `600`) or a 5-field `cron` (Asia/Shanghai).
 
-How it orders the work: on every execution the job scans the matching issues and **skips any issue that has no LOOP, already has a task, is locked/closed/finished/ignored, or still has `unmetPrerequisites`**. A skipped issue does not use up `maxDispatch`, is not recorded as a blocker and does not put the job into `waiting`. When its prerequisites reach `done`/`closed`, the next execution picks it up. As a result, issues without dependencies run first, and dependent issues run in later executions, wave by wave, without anyone dispatching them.
+How it orders the work: on every execution the job scans the matching issues and **skips any issue that has no LOOP, already has a task (except a deferred one that is ready to rerun, see below), is locked/closed/finished/ignored, or still has `unmetPrerequisites`**. An issue skipped for `unmetPrerequisites` does not use up `maxDispatch` and does not put the job into `waiting`, but it **is** recorded as a `kind: "dependency"` blocker (`ScheduleJobBlocker`: `issueId`, `issueNumber`, `prerequisites`; at most 50 per execution, the real count is `dependencyWaitingTotal`), so the job list shows what waits for what. Issues skipped for any other reason are not recorded. When its prerequisites reach `done`/`closed`, the next execution picks it up. As a result, issues without dependencies run first, and dependent issues run in later executions, wave by wave, without anyone dispatching them.
 
 Comparison:
 
@@ -98,11 +98,64 @@ Comparison:
 | --- | --- | --- | --- |
 | Scope | Every matching issue of the project | Per issue (opt-in field) | One issue |
 | When it checks | On the job's schedule | Every 30 seconds | When someone clicks / calls `issues_dispatch` |
-| Issue with unmet prerequisites | Skipped silently, picked up by a later run | Waits, starts when all are complete | Rejected with `409` and the waiting reason |
+| Issue with unmet prerequisites | Skipped and listed as a dependency blocker, picked up by a later run; with `promotePrerequisites` the job starts the prerequisites first | Waits, starts when all are complete | Rejected with `409` and the waiting reason |
 | Issue without prerequisites | Started | Not started by `autoDispatch` (needs at least one prerequisite) | Started |
+| Deferred issue (`defer`) | Reruns within one cycle after its prerequisites are done (needs `todo` in `issueStatuses`) | Reruns within 30 seconds | Rerun by hand like any task |
+| Backlog prerequisite | Started only with `promotePrerequisites: true` | Never | Started |
 | Limits | `issueStatuses`, `maxDispatch`, baseline guard | none besides the prerequisite rule | — |
 
 Use the trigger job for a planned breakdown. `autoDispatch` is useful for a single requirement that should start the moment its prerequisites finish (no need to wait for the next schedule). Do not rely on both for the same issue unless you accept that whichever checks first starts it (the task reservation prevents a double start).
+
+## Deferring and rerunning automatically
+
+An agent that finds, before changing anything, that a prerequisite is missing from the base branch must not ask a human. It ends its step with the gate decision **`defer`** (`submit_gate_result`): `decision: "defer"`, `reason`, and `waitFor` (1–10 LoopForge ids `issue-…` or `#n` numbers of the same project). The engine offers `defer` only to runners whose gate server supports it (see [runner-agent-done.md](runner-agent-done.md#gate-decisions)).
+
+The platform accepts it only when all of these hold; otherwise it turns the decision into `human` and says why in `actionRequired`:
+
+- the run belongs to an issue and every `waitFor` resolves to an issue of the same project;
+- at least one `waitFor` entry is not completed yet;
+- adding them to `dependsOn` creates no cycle or invalid relation;
+- the issue has been deferred fewer than **3** consecutive times (`MaxIssueDeferrals`).
+
+On acceptance, the platform adds `waitFor` to the issue's `dependsOn`, writes an operation, stops the running nodes and ends the run as `cancelled` with `Run.deferral` (`nodeId`, `reason`, `at`, `waitFor`, `workBranches`). The task becomes `deferred` and the issue goes back to **`todo`** (not `cancelled`, so issues that depend on it keep waiting correctly). A manual cancel is unchanged. While the newest task is deferred, the read-only `Issue.deferral` shows `taskId`, `runId`, `count` and the current state of each `waitFor`.
+
+Rerun happens once per deferral, when the newest task is `deferred`, `unmetPrerequisites` is empty and fewer than 3 deferrals happened in a row:
+
+- the **trigger job** reruns it within one cycle (the issue must match the job's filters, so `issueStatuses` includes `todo`), or
+- **`autoDispatch`** reruns it within 30 seconds, independently of the job filters.
+
+The rerun task id is deterministic (`task-rerun-<deferredTaskId>`), so the job, `autoDispatch` and several instances never start it twice. The rerun reuses the work branch recorded in `Run.deferral.workBranches`; without one, the branch is created as for a normal dispatch. A third deferral in a row is turned into `human`.
+
+## Promoting prerequisites
+
+By default a job never starts what is outside its filters, so a `todo` issue that waits for a `backlog` prerequisite waits until someone starts it. A trigger job with **`promotePrerequisites: true`** (default `false`; trigger jobs only) starts those prerequisites itself:
+
+- For each waiting issue (by number) it walks the unfinished prerequisites and children, **deepest first**, then by issue number, and dispatches the ones that can start now.
+- A prerequisite can be promoted when it is in the same project, not completed, not `cancelled`/`blocked`/ignored/locked/without a LOOP, a workflow resolves, and it has **no task yet** — or its newest task is a deferral ready to rerun. Prerequisites that are running, failed or awaiting approval are left alone and appear in the blocker's `stuck` list with the reason.
+- Order inside one execution: promoted prerequisites first, then the normal eligible issues (including reruns). They share `maxDispatch`; each issue starts at most once per execution; the baseline guard applies to promoted issues too.
+- Operations: the prerequisite gets "aiSchedule `<job>` ran first because #A waits for it", the waiting issue gets "aiSchedule `<job>` started prerequisite #B". Nothing is written when nothing is dispatched.
+- The dependency blocker of the waiting issue carries `promoted` (`issueId`, `issueNumber`, `runId`), `stuck` (`issueId`, `reason`) and `rerun`.
+
+**Consequence for owners:** by convention `backlog` means "do not start automatically". Turning this on lets the job start a `backlog` issue when a `todo` issue depends on it. Enable it only if the project owner accepts that.
+
+Recommended job for a plan's issues: `issueStatuses: ["todo"]` plus `promotePrerequisites: true` (when backlog prerequisites may run), so the set runs in dependency order and deferred issues rerun without anyone touching them:
+
+```json
+{
+  "name": "Run plan issues",
+  "projectId": "platform",
+  "enabled": true,
+  "skipDispatch": false,
+  "workflowId": "wf-dev",
+  "useIssueWorkflow": true,
+  "issueStatuses": ["todo"],
+  "promotePrerequisites": true,
+  "maxDispatch": 3,
+  "cron": "*/10 * * * *"
+}
+```
+
+Sample agent prompts that create `dependsOn` and use `defer` are in [plan-issue-creator](agent-prompts/plan-issue-creator.dependencies.md) and [implement](agent-prompts/implement.prerequisites.md). Applying them to the platform agents is a manual step outside this repository.
 
 ## Convention: creating issues from a plan
 

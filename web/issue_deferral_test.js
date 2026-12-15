@@ -149,6 +149,17 @@ execution.a = {};
 assert.ok(!ctx.triggerSOPButton(deferred).includes('data-dispatch-issue'), 'deferral alone hides the trigger');
 assert.ok(fn('overviewPane').includes("normalizeRunStatus(run?.status)==='cancelled')actions=triggerSOPButton(issue)"), 'cancelled branch goes through triggerSOPButton');
 
+// The issue list/kanban action button follows the same rule: view only, never 触发.
+vm.runInContext(fn('issueActionButtons'), ctx);
+execution.a = {};
+const deferredActions = ctx.issueActionButtons(deferred);
+assert.ok(!deferredActions.includes('data-trigger-issue') && deferredActions.includes('data-open-issue="a"'), deferredActions);
+assert.ok(ctx.issueActionButtons(plain).includes('data-trigger-issue'), 'plain issue without a run keeps 触发');
+execution.a = { run: cancelledRun };
+const deferredRunActions = ctx.issueActionButtons(deferred);
+assert.ok(!deferredRunActions.includes('data-trigger-issue') && deferredRunActions.includes('data-view-run="run-def"'), deferredRunActions);
+execution.a = {};
+
 // Vietnamese + English copy.
 for (const [file, global] of [['i18n-vi.js', 'LF_I18N_VI'], ['i18n-en.js', 'LF_I18N_EN']]) {
   const win = {};

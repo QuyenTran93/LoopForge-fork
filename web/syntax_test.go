@@ -84,6 +84,8 @@ const deliveryLocked = () => false;
 const issueClarifying = () => false;
 const clarificationNeedsConfirm = () => false;
 const conversationWorkspaceIssue = () => false;
+const issueRunDeferred = () => false;
+const issueDeferralText = () => '';
 const isScriptWorkflowNode = node => node?.type==='script'||node?.type==='command';
 const cachedRun = () => null;
 let projectWritable = true;

@@ -6429,12 +6429,15 @@ components:
         taskId: {type: string}
         runId: {type: string}
         at: {type: string, format: date-time}
-        count: {type: integer, description: Consecutive deferred tasks, 1 to 3.}
+        count: {type: integer, minimum: 1, maximum: 3, description: Consecutive deferred tasks, 1 to 3 (MaxIssueDeferrals).}
         waitFor:
           type: array
+          maxItems: 10
           items:
             $ref: "#/components/schemas/IssuePrerequisite"
-          description: Current state of each requirement the deferral waits for.
+          description: >-
+            Current state of each requirement the deferral waits for (at most 10, the defer decision limit). Empty when the
+            deferred run's waitFor could not be read.
     ScheduleJobBlocker:
       type: object
       readOnly: true
@@ -6443,7 +6446,10 @@ components:
         repository baseline conflict; kind dependency is a requirement the job skipped because a prerequisite or child is unfinished.
       required: [reason]
       properties:
-        kind: {type: string, enum: [baseline, dependency]}
+        kind:
+          type: string
+          enum: ["", baseline, dependency]
+          description: Omitted or empty on blockers stored before the field existed; both mean baseline.
         reason: {type: string}
         since: {type: string, format: date-time}
         repositoryId: {type: string, description: Baseline blockers.}
@@ -7029,8 +7035,12 @@ components:
         at: {type: string, format: date-time}
         waitFor:
           type: array
+          minItems: 1
+          maxItems: 10
           items: {type: string}
-          description: LoopForge issue ids the run waits for (resolved from the ids or #numbers the agent sent).
+          description: >-
+            LoopForge issue ids the run waits for (resolved from the ids or #numbers the agent sent). A defer decision lists
+            1 to 10 requirements.
         workBranches:
           type: object
           additionalProperties: {type: string}
@@ -7370,7 +7380,9 @@ components:
             even when they are backlog or outside issueStatuses. A prerequisite is dispatched only when it is in the same project,
             not done, cancelled, blocked, ignored, locked or without a LOOP, and has no task yet (or its newest task is a deferral
             that is ready to rerun). Promoted issues use maxDispatch first and respect the baseline guard. Each dispatch writes an
-            operation on the prerequisite and on the waiting requirement. Omitted or false keeps the previous behavior.
+            operation on the prerequisite and on the waiting requirement. false dispatches only matched requirements (the previous
+            behavior). On create, omitting the field saves false. On update (PUT with an existing id), omitting the field keeps
+            the saved value, so clients that do not know the field do not reset it; send false explicitly to turn it off.
         maxDispatch:
           type: integer
           minimum: 0

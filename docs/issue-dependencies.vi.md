@@ -128,7 +128,7 @@ Task id rerun tất định (`task-rerun-<deferredTaskId>`) nên job, `autoDispa
 
 ## Đẩy prerequisite
 
-Mặc định job không bao giờ chạy cái nằm ngoài bộ lọc, nên issue `todo` chờ prerequisite `backlog` sẽ đợi đến khi có người chạy nó. Trigger job có **`promotePrerequisites: true`** (mặc định `false`; chỉ trigger job) sẽ tự chạy các prerequisite đó:
+Mặc định job không bao giờ chạy cái nằm ngoài bộ lọc, nên issue `todo` chờ prerequisite `backlog` sẽ đợi đến khi có người chạy nó. Trigger job có **`promotePrerequisites: true`** (mặc định `false` khi tạo; khi cập nhật mà bỏ trống thì giữ giá trị đã lưu, muốn tắt phải gửi `false`; chỉ trigger job) sẽ tự chạy các prerequisite đó:
 
 - Với mỗi issue đang chờ (theo số), job duyệt các prerequisite và issue con chưa xong, **sâu nhất trước**, rồi theo số issue, và dispatch những cái chạy được ngay.
 - Prerequisite được đẩy khi cùng project, chưa xong, không `cancelled`/`blocked`/bị bỏ qua/bị khoá/thiếu LOOP, resolve được workflow, và **chưa có task** — hoặc task mới nhất là hoãn đã đủ điều kiện rerun. Prerequisite đang chạy, lỗi hoặc chờ duyệt không bị đụng, hiện trong danh sách `stuck` của blocker kèm lý do.

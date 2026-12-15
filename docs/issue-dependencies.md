@@ -128,7 +128,7 @@ The rerun task id is deterministic (`task-rerun-<deferredTaskId>`), so the job, 
 
 ## Promoting prerequisites
 
-By default a job never starts what is outside its filters, so a `todo` issue that waits for a `backlog` prerequisite waits until someone starts it. A trigger job with **`promotePrerequisites: true`** (default `false`; trigger jobs only) starts those prerequisites itself:
+By default a job never starts what is outside its filters, so a `todo` issue that waits for a `backlog` prerequisite waits until someone starts it. A trigger job with **`promotePrerequisites: true`** (default `false` on create; omitting it on update keeps the saved value, so send `false` to turn it off; trigger jobs only) starts those prerequisites itself:
 
 - For each waiting issue (by number) it walks the unfinished prerequisites and children, **deepest first**, then by issue number, and dispatches the ones that can start now.
 - A prerequisite can be promoted when it is in the same project, not completed, not `cancelled`/`blocked`/ignored/locked/without a LOOP, a workflow resolves, and it has **no task yet** — or its newest task is a deferral ready to rerun. Prerequisites that are running, failed or awaiting approval are left alone and appear in the blocker's `stuck` list with the reason.

@@ -1,0 +1,118 @@
+// Deferred LOOPs (plan 2026-12-10 D6): an issue whose newest task is deferred
+// carries issue.deferral from the server and shows "Deferred – waiting for
+// #n… (k/3), reruns automatically" with a link to the deferred run. Task and
+// run lists label status "deferred" on its own, never as a failure.
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+const path = require('path');
+
+const src = fs.readFileSync(process.argv[2], 'utf8');
+function slice(from, to) {
+  const start = src.indexOf(from);
+  assert.ok(start >= 0, `${from} not found`);
+  const end = src.indexOf(to, start);
+  assert.ok(end > start, `${to} not found after ${from}`);
+  return src.slice(start, end);
+}
+function fn(name) {
+  const start = src.search(new RegExp(`\\n(async )?function ${name}\\(`));
+  assert.ok(start >= 0, `${name} not found`);
+  const rest = src.slice(start + 1);
+  const end = rest.search(/\n(async function |function |const |let |var |\/\/ )/);
+  return end > 0 ? rest.slice(0, end) : rest;
+}
+
+const escapeHTML = v => String(v ?? '').replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
+const execution = {};
+const ctx = {
+  state: { data: { issues: [], projects: [{ id: 'p1', key: 'AF' }] } },
+  escapeHTML,
+  lfT: (zh, en) => zh,
+  issueKeyLabel: i => `AF-${i.number}`,
+  issueStatusLabel: s => ({ backlog: '待规划', todo: '待处理', in_progress: '进行中' }[s] || s),
+  issueExecution: i => execution[i.id] || {},
+  issueManuallyClosed: () => false, issueTrackerClosed: () => false, issueMergedDelivery: () => false,
+  gongfengIssueClosed: () => false, deliveryLocked: () => false, deliveryLockedLabel: () => '',
+  conversationWorkspaceIssue: () => false, issueExecutionBlocked: () => '', isGhostRun: () => false,
+  issueClarifying: () => false, clarificationNeedsConfirm: () => false, issueLaneStage: () => null,
+  issueNestedWaitingStage: () => null, issueWithoutSOP: () => false, latestIssueTask: () => null,
+  runNodeForDisplay: (r, n) => n, issueHasFailedNode: r => Object.values(r?.nodes || {}).some(n => n.status === 'failed'),
+  runFailurePhase: () => '', runAwaitsConfirmation: () => false, runHasFailedStep: () => false,
+};
+ctx.latestIssueRun = i => (execution[i.id] || {}).run;
+vm.createContext(ctx);
+vm.runInContext(slice('function issueStatusCompleted(', 'function closedTrackerHint('), ctx);
+for (const name of ['normalizeRunStatus', 'runStatus', 'runDisplayStatus', 'runDisplayStatusClass', 'taskStatusLabel',
+  'issueRunHealth', 'issueCurrentStage', 'issueOutcome', 'issueStageTone', 'issueChildren', 'issueRelationChips']) {
+  vm.runInContext(fn(name), ctx);
+}
+
+const B = { id: 'b', projectId: 'p1', number: 2, title: '登录接口', status: 'in_progress' };
+const plain = { id: 'a', projectId: 'p1', number: 1, title: '登录页', status: 'todo' };
+const deferral = { taskId: 'task-1', runId: 'run-def', at: '2026-12-15T00:00:00Z', count: 2,
+  waitFor: [{ id: 'b', number: 2, title: '登录接口', status: 'in_progress', relation: 'dependency' }] };
+const deferred = { ...plain, deferral };
+ctx.state.data.issues = [B, plain];
+const cancelledRun = { id: 'run-def', status: 'cancelled', deferral: { nodeId: 'implement', reason: 'needs #2', waitFor: ['b'] }, nodes: { implement: { status: 'cancelled' } } };
+
+// Issue without deferral: nothing changes.
+assert.strictEqual(ctx.issueDeferral(plain), null);
+assert.strictEqual(ctx.issueDeferralBadgeHTML(plain), '');
+assert.strictEqual(ctx.issueRunDeferred(plain, null), false);
+execution.a = { run: { id: 'run-x', status: 'cancelled', nodes: { implement: { status: 'cancelled' } } } };
+assert.strictEqual(ctx.issueCurrentStage(plain).key, 'attention', 'a manual cancel still reads as cancelled');
+assert.ok(!ctx.issueRelationChips(plain).includes('已延期'));
+
+// Issue with deferral: badge, run link and its own stage.
+assert.strictEqual(ctx.issueDeferralText(deferred), '已延期 – 等待 AF-2（第 2/3 次），完成后自动重跑');
+const badge = ctx.issueDeferralBadgeHTML(deferred);
+assert.ok(badge.includes('已延期 – 等待 AF-2（第 2/3 次），完成后自动重跑'), badge);
+assert.ok(badge.includes('data-open-run="run-def"') && badge.includes('查看延期的运行'), badge);
+assert.ok(badge.includes('title="AF-2 登录接口（进行中）"'), badge);
+execution.a = { run: cancelledRun };
+let stage = ctx.issueCurrentStage(deferred);
+assert.strictEqual(stage.key, 'deferred');
+assert.strictEqual(stage.label, '已延期');
+assert.strictEqual(JSON.stringify(ctx.issueStageTone(stage)), JSON.stringify({ tone: 'info', icon: 'clock' }));
+assert.notStrictEqual(ctx.issueRunHealth(deferred), 'attention', 'a deferral is not a failure');
+assert.strictEqual(ctx.issueOutcome(deferred).key, 'deferred');
+assert.ok(ctx.issueRelationChips(deferred).includes('已延期'));
+// Without the run loaded the server field alone is enough.
+execution.a = {};
+assert.strictEqual(ctx.issueCurrentStage(deferred).key, 'deferred');
+// A newer rerun that is running is not shown as deferred.
+execution.a = { run: { id: 'run-new', status: 'running', nodes: { implement: { status: 'running' } } } };
+assert.strictEqual(ctx.issueRunDeferred(deferred, execution.a.run), false);
+
+// More than three requirements waited for are cut with "…".
+const many = { ...plain, deferral: { ...deferral, count: 1, waitFor: [2, 3, 4, 5].map(n => ({ id: `i${n}`, number: n, title: `t${n}`, status: 'todo' })) } };
+assert.strictEqual(ctx.issueDeferralText(many), '已延期 – 等待 AF-2、AF-3、AF-4…（第 1/3 次），完成后自动重跑');
+
+// Task and run lists label deferred apart from cancelled/failed.
+assert.strictEqual(ctx.taskStatusLabel('deferred'), '已延期');
+assert.strictEqual(ctx.taskStatusLabel('failed'), '失败');
+assert.strictEqual(ctx.runDisplayStatus(cancelledRun), '已延期');
+assert.strictEqual(ctx.runDisplayStatusClass(cancelledRun), 'deferred');
+assert.strictEqual(ctx.runDisplayStatus({ status: 'cancelled' }), '已取消');
+assert.strictEqual(ctx.runDisplayStatusClass({ status: 'cancelled' }), 'cancelled');
+
+// The drawer overview renders the badge; the issue list does not paint it as a failure.
+assert.ok(fn('overviewPane').includes('${issueDeferralBadgeHTML(issue)}'), 'drawer shows the deferral badge');
+assert.ok(fn('issueRow').includes('!issueRunDeferred(i,run)'), 'list row is not marked failed');
+assert.ok(fn('issueKanbanCard').includes('!issueRunDeferred(i,run)'), 'kanban card is not marked failed');
+
+// Vietnamese + English copy.
+for (const [file, global] of [['i18n-vi.js', 'LF_I18N_VI'], ['i18n-en.js', 'LF_I18N_EN']]) {
+  const win = {};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, file), 'utf8'), { window: win });
+  for (const key of ['已延期', '已延期，等待前置需求', '查看延期的运行', '已延期 – 等待 %s（第 %s/%s 次），完成后自动重跑', '已延期（第 %s/%s 次），完成后自动重跑']) {
+    const value = win[global][key];
+    assert.ok(typeof value === 'string' && value && !/[㐀-鿿]/.test(value), `missing ${file} for ${key}`);
+  }
+}
+const vi = {};
+vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'i18n-vi.js'), 'utf8'), { window: vi });
+assert.strictEqual(vi.LF_I18N_VI['已延期'], 'Đã hoãn');
+
+console.log('issue deferral ok');

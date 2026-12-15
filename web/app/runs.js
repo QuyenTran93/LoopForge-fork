@@ -520,6 +520,8 @@ async function syncRunControlState(runId){
 function runDisplayStatus(r){
   if(r?.pauseRequested||r?.status==='paused')return '已暂停';
   if(r?.kind==='workspace')return '对话工作区';
+  // A cancelled run with a deferral waits for other requirements and reruns on its own.
+  if(r?.deferral&&normalizeRunStatus(r.status)==='cancelled')return lfT('已延期','Deferred');
   const failure=runFailurePhase(r);
   if(failure==='settling')return lfT('节点失败，正在收尾','A step failed. Finishing the run.');
   if((failure==='parallel'||r?.status==='waiting')&&runAwaitsConfirmation(r)&&runHasFailedStep(r))return lfT('待确认 · 有节点失败','Awaiting confirmation · a step failed');
@@ -551,6 +553,7 @@ function runLiveState(r){
 }
 function runDisplayStatusClass(r){
   if(r?.pauseRequested||r?.status==='paused')return 'paused';
+  if(r?.deferral&&normalizeRunStatus(r.status)==='cancelled')return 'deferred';
   if(runHasFailedStep(r))return 'failed';
   if(runFailurePhase(r)==='settling'||runAwaitsConfirmation(r))return 'waiting';
   return normalizeRunStatus(r?.status)||'';

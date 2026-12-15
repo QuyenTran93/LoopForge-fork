@@ -345,7 +345,7 @@ function issueKanbanCard(i){
   const key=issueKeyLabel(i);
   const convo=conversationIssueProgress(i,run);
   // 对话工作区在会话删除后会被取消，那不是失败。
-  const isFailed=!conversationWorkspaceIssue(i,run)&&Boolean(run&&(['failed','cancelled'].includes(run.status)||issueHasFailedNode(run)));
+  const isFailed=!conversationWorkspaceIssue(i,run)&&!issueRunDeferred(i,run)&&Boolean(run&&(['failed','cancelled'].includes(run.status)||issueHasFailedNode(run)));
   const needsConfirm=clarificationNeedsConfirm(i);
   const cardTone=needsConfirm?' needs-confirm':(isFailed?' needs-attention':'');
   return `<article class="kanban-card${cardTone}" draggable="${issueProjectWritable(i.projectId)}" data-id="${escapeHTML(i.id)}">
@@ -419,6 +419,7 @@ function issueStageTone(stage){
   if(key==='confirm')return {tone:'warn',icon:'pending-review'};
   if(key==='clarifying')return {tone:'warn',icon:'user-hold'};
   if(key==='prerequisites')return {tone:'warn',icon:'clock'};
+  if(key==='deferred')return {tone:'info',icon:'clock'};
   if(key==='attention')return {tone:'error',icon:'alert'};
   if(key==='closed')return ['已完成','交付闭环','MR 已合入','已合入基线'].includes(label)?{tone:'success',icon:'check'}:{tone:'neutral',icon:'close'};
   return {tone:'neutral',icon:'circle'};
@@ -495,7 +496,7 @@ function issueMatchesStatusFilter(issue,filter){
   return !filter||issueStatusBucket(issue)===filter;
 }
 function issuePriorityLabel(value){return ({urgent:'紧急',high:'高',medium:'中',low:'低'}[value]||value||'—')}
-function taskStatusLabel(value){return ({queued:'排队中',dispatched:'已调度',running:'运行中',completed:'已完成',failed:'失败',cancelled:'已取消'}[value]||value||'—')}
+function taskStatusLabel(value){if(value==='deferred')return lfT('已延期','Deferred');return ({queued:'排队中',dispatched:'已调度',running:'运行中',completed:'已完成',failed:'失败',cancelled:'已取消'}[value]||value||'—')}
 function issueKeyLabel(i){
   return issueKeyFor(i,(state.data.projects||[]).find(x=>x.id===i?.projectId));
 }
@@ -546,6 +547,7 @@ function issueRelationChips(i){
     const unmet=Math.min(deps.length,issueServerPrerequisites(i).filter(p=>p.relation==='dependency').length);
     chips.push(`<span class="issue-title-tag issue-relation-tag tone-${unmet?'warn':'neutral'}" title="${escapeHTML(unmet?issuePrerequisiteBlockReason(i):lfT('前置需求均已完成','All prerequisites finished'))}">${escapeHTML(lfT(`前置 ${deps.length-unmet}/${deps.length}`,`Prerequisites ${deps.length-unmet}/${deps.length}`,`Tiên quyết ${deps.length-unmet}/${deps.length}`))}</span>`);
   }
+  if(issueDeferral(i))chips.push(`<span class="issue-title-tag issue-relation-tag issue-deferral-tag tone-accent" title="${escapeHTML(issueDeferralText(i))}">${escapeHTML(lfT('已延期','Deferred'))}</span>`);
   return chips.length?`<span class="issue-relation-tags">${chips.join('')}</span>`:'';
 }
 function issueListProgress(i,run,w){
@@ -562,7 +564,7 @@ function issueRow(i){
   const sop=issueSOPLabel(i);
   const laneDots=issueLaneDots(i);
   const convo=conversationIssueProgress(i,run);
-  const isFailed=!conversationWorkspaceIssue(i,run)&&Boolean(run&&(['failed','cancelled'].includes(run.status)||issueHasFailedNode(run)));
+  const isFailed=!conversationWorkspaceIssue(i,run)&&!issueRunDeferred(i,run)&&Boolean(run&&(['failed','cancelled'].includes(run.status)||issueHasFailedNode(run)));
   const needsConfirm=clarificationNeedsConfirm(i);
   let progressText=`${progress.pct}%`;
   let progressCls='';
@@ -573,6 +575,10 @@ function issueRow(i){
     progressCls=convo.done?' done':convo.ended?' ended':'';
     trackWidth=convo.width;
     progressTitle=convo.title;
+  }else if(issueRunDeferred(i,run)){
+    progressText=lfT('已延期','Deferred');
+    progressCls=' deferred';
+    progressTitle=issueDeferralText(i);
   }else if(isFailed){
     progressText='失败';
     progressCls=' fail';

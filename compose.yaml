@@ -8,7 +8,19 @@ services:
       MYSQL_USER: loopforge
       MYSQL_PASSWORD: ${LOOPFORGE_DB_PASSWORD:?Run scripts/configure.sh first}
       MYSQL_ROOT_PASSWORD: ${LOOPFORGE_DB_ROOT_PASSWORD:?Run scripts/configure.sh first}
-    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    command:
+      - "--character-set-server=utf8mb4"
+      - "--collation-server=utf8mb4_unicode_ci"
+      # Keep MySQL's memory/cache footprint bounded.
+      - "--innodb-buffer-pool-size=${LOOPFORGE_MYSQL_BUFFER_POOL:-128M}"
+      - "--performance-schema=OFF"
+      - "--innodb-log-buffer-size=16M"
+      - "--tmp-table-size=16M"
+      - "--max-heap-table-size=16M"
+      # Per-session, allocated only while sorting; rows in runs/evo tables are large.
+      - "--sort-buffer-size=${LOOPFORGE_MYSQL_SORT_BUFFER:-1M}"
+    # Cgroup cap: also bounds the page cache charged to this container.
+    mem_limit: ${LOOPFORGE_MYSQL_MEM_LIMIT:-768m}
     ports:
       - "127.0.0.1:${LOOPFORGE_MYSQL_PORT:-33315}:3306"
     volumes:

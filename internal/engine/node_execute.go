@@ -1186,6 +1186,9 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 					warnMCPSkipped(warning)
 				}
 			}
+			for _, ref := range assets.MissingMCPServers {
+				warnMCPSkipped("Role MCP " + ref + " is not configured for this project or the responsible user (checked: project MCP with this key, personal MCP with this key, the referenced asset); skipped")
+			}
 			options := runtime.InvocationOptions{Language: current.ExecutionContext.Language, LocalizeBuiltinAssets: wf.Generic, RunID: runID, NodeID: node.ID, ResumeSessionID: resumeSessionID, Repositories: current.RepositoryContexts()}
 			if ex.Kind == "codex" {
 				options.CodexContextWindow = runtime.CodexModelContextWindow(sb.credentialSnapshot().Codex.Models, ex.Model)
@@ -1232,6 +1235,10 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			}
 			if bindErr != nil {
 				return "", bindErr
+			}
+			boundAssets, rejected := runtime.CheckHTTPMCP(ctx, boundAssets, 0)
+			for _, warning := range rejected {
+				warnMCPSkipped(warning)
 			}
 			result, runErr := e.runner.Run(ctx, sb, invocationID, ex, agent, boundAssets, prompt, options, sink)
 			if ex.Kind == "codebuddy" && ctx.Err() == nil {

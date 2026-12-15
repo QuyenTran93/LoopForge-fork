@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -72,10 +74,15 @@ type SkillFileRef struct {
 }
 
 type MCPServerDefinition struct {
-	ID               string            `json:"id"`
-	Name             string            `json:"name"`
-	ProjectID        string            `json:"projectId,omitempty"`
-	MarketID         string            `json:"marketId,omitempty"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	ProjectID string `json:"projectId,omitempty"`
+	MarketID  string `json:"marketId,omitempty"`
+	// Key is the stable logical name a role uses to reference this MCP across
+	// projects and users (the identifier typed when the custom MCP was added,
+	// e.g. "review-auto"). The stored ID gets a scope/owner suffix, so roles
+	// reference the key instead. See MCPServerKey for legacy assets.
+	Key              string            `json:"key,omitempty"`
 	Scope            string            `json:"scope,omitempty"` // project, personal; empty is a legacy shared asset
 	OwnerUserID      int64             `json:"ownerUserId,omitempty"`
 	IconURL          string            `json:"iconUrl,omitempty"`
@@ -97,6 +104,39 @@ type MCPServerDefinition struct {
 	CredentialKind string    `json:"credentialKind,omitempty"`
 	TimeoutSec     int       `json:"timeoutSec"`
 	UpdatedAt      time.Time `json:"updatedAt"`
+	// AssetID is the stored asset's ID when a run attaches the asset under
+	// the role's key instead (ID then holds the key, so tool names such as
+	// mcp__review-auto__* are the same in every project and for every user).
+	// Never stored on an asset.
+	AssetID string `json:"assetId,omitempty"`
+	// ProbedTools lists the tool names the server reported to the check made
+	// before an agent starts; the agent is given them so it can load them by
+	// exact name. Never stored on an asset.
+	ProbedTools []string `json:"probedTools,omitempty"`
+}
+
+// StoredMCPID is the ID of the stored asset behind a run's server.
+func (s MCPServerDefinition) StoredMCPID() string {
+	if s.AssetID != "" {
+		return s.AssetID
+	}
+	return s.ID
+}
+
+// MCPAssetKey is the logical key of the stored asset behind a run's server,
+// also after the run attached it under another name.
+func MCPAssetKey(s MCPServerDefinition) string {
+	s.ID = s.StoredMCPID()
+	return MCPServerKey(s)
+}
+
+// ReservedRuntimeMCPName reports whether the runtime adds a server with this
+// name itself (gate, browser, knowledge), so a role key cannot take it.
+// agentflow-platform is not reserved here: a role copy keyed that way
+// replaces the built-in platform server on purpose.
+func ReservedRuntimeMCPName(name string) bool {
+	name = strings.ToLower(strings.TrimSpace(name))
+	return name == "agentflow-gate" || name == "agentflow-browser" || name == KnowledgeMCPServerID || strings.HasPrefix(name, KnowledgeMCPServerID+"-")
 }
 
 type MCPFileRef struct {
@@ -116,6 +156,74 @@ type AgentAssetBundle struct {
 	// runner machines can materialize them into the sandbox.
 	SkillFiles map[string]map[string][]byte `json:"skillFiles,omitempty"`
 	MCPFiles   map[string]map[string][]byte `json:"mcpFiles,omitempty"`
+	// MissingMCPServers lists role MCP references that resolved to no server
+	// for this project/user; the node logs them and the agent is told.
+	MissingMCPServers []string `json:"missingMcpServers,omitempty"`
+	// UnavailableMCPReasons says why each entry of MissingMCPServers is
+	// unavailable (not configured, rejected the run's credentials, ...).
+	UnavailableMCPReasons map[string]string `json:"unavailableMcpReasons,omitempty"`
+}
+
+// MissingMCPRuleID is the injected rule telling an agent which role MCP
+// servers are unavailable in the current run.
+const MissingMCPRuleID = "loopforge-missing-mcp"
+
+// MarkMCPUnavailable records that the MCP server name cannot be used in this
+// run and rewrites the single MissingMCPRuleID rule, which tells the agent
+// once, with the reasons, instead of letting it search for or retry them; what
+// the node does without them stays with the role's own instructions. Each name is
+// listed once; the first reason given for it is kept. Slices and maps are
+// copied, so a bundle copied by value can be marked without touching the
+// original.
+func (b *AgentAssetBundle) MarkMCPUnavailable(name, reason string) {
+	name = strings.TrimSpace(name)
+	if b == nil || name == "" {
+		return
+	}
+	reasons := make(map[string]string, len(b.UnavailableMCPReasons)+1)
+	for k, v := range b.UnavailableMCPReasons {
+		reasons[k] = v
+	}
+	missing := append([]string(nil), b.MissingMCPServers...)
+	known := false
+	for _, v := range missing {
+		known = known || v == name
+	}
+	if !known {
+		missing = append(missing, name)
+	}
+	if _, ok := reasons[name]; !ok && strings.TrimSpace(reason) != "" {
+		reasons[name] = strings.TrimSpace(reason)
+	}
+	b.MissingMCPServers, b.UnavailableMCPReasons = missing, reasons
+
+	rules := make([]RuleDefinition, 0, len(b.Rules)+1)
+	for _, rule := range b.Rules {
+		if rule.ID != MissingMCPRuleID {
+			rules = append(rules, rule)
+		}
+	}
+	b.Rules = append(rules, unavailableMCPRule(missing, reasons))
+}
+
+func unavailableMCPRule(names []string, reasons map[string]string) RuleDefinition {
+	entries := make([]string, 0, len(names))
+	for _, name := range names {
+		if reason := reasons[name]; reason != "" {
+			entries = append(entries, name+" ("+reason+")")
+		} else {
+			entries = append(entries, name)
+		}
+	}
+	return RuleDefinition{
+		ID:          MissingMCPRuleID,
+		Name:        "Unavailable MCP servers",
+		Description: "MCP servers the role needs that cannot be used in this run",
+		Content: "These MCP servers are NOT available in this run, so their tools are missing: " + strings.Join(entries, "; ") + ".\n" +
+			"- Do not search for, reconnect to, or call their tools.\n" +
+			"- Treat them as missing: follow your role's instructions for when these MCP servers or their tools are not available, and name the server and the reason above in your result.",
+		Priority: 70,
+	}
 }
 
 // DockerfileDefinition is the build recipe a runner spec carries for a docker
@@ -556,4 +664,50 @@ func ParseMCPImport(raw json.RawMessage) ([]MCPServerDefinition, error) {
 		return out, nil
 	}
 	return nil, fmt.Errorf("JSON is not an MCP object, array, or mcpServers map")
+}
+
+var mcpKeyUnsafe = regexp.MustCompile(`[^a-z0-9_-]+`)
+var mcpKeyHashSuffix = regexp.MustCompile(`-[0-9a-f]{12}$`)
+
+// NormalizeMCPKey lowercases a role/asset MCP key and keeps only the
+// characters the install ID keeps.
+func NormalizeMCPKey(v string) string {
+	return strings.Trim(mcpKeyUnsafe.ReplaceAllString(strings.ToLower(strings.TrimSpace(v)), "-"), "-")
+}
+
+// MCPServerKey returns the logical key of an MCP asset: its explicit Key, else
+// its market ID, else the identifier recovered from a custom install ID
+// (mcp-custom-<key>[-<hash>]-<scope>-<owner>). Empty when none applies.
+func MCPServerKey(s MCPServerDefinition) string {
+	if k := NormalizeMCPKey(s.Key); k != "" {
+		return k
+	}
+	if k := NormalizeMCPKey(s.MarketID); k != "" {
+		return k
+	}
+	id := strings.ToLower(strings.TrimSpace(s.ID))
+	const prefix = "mcp-custom-"
+	if !strings.HasPrefix(id, prefix) {
+		return ""
+	}
+	rest := strings.TrimPrefix(id, prefix)
+	owner := strings.TrimSpace(s.ProjectID)
+	if strings.TrimSpace(s.Scope) == "personal" {
+		owner = strconv.FormatInt(s.OwnerUserID, 10)
+	}
+	suffix := "-" + NormalizeMCPKey(s.Scope) + "-" + NormalizeMCPKey(owner)
+	if !strings.HasSuffix(rest, suffix) {
+		return "" // truncated/hashed long ID: the key is not recoverable
+	}
+	rest = mcpKeyHashSuffix.ReplaceAllString(strings.TrimSuffix(rest, suffix), "")
+	return NormalizeMCPKey(rest)
+}
+
+// MCPKeySelection is the selection-set entry for "every visible MCP with this
+// key"; an empty key never selects anything.
+func MCPKeySelection(key string) string {
+	if key == "" {
+		return ""
+	}
+	return "key:" + key
 }

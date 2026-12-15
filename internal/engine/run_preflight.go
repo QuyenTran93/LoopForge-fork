@@ -296,16 +296,13 @@ func (e *Engine) preflightSOPRequirements(wf domain.WorkflowDefinition, ec domai
 			agent, ok := workflowAgent(e.repo, wf, nodes[check.NodeID].AgentID)
 			if ok {
 				check.Status = "missing"
-				for _, id := range agent.MCPServers {
-					server, found := e.repo.MCPServer(id)
-					if found {
-						found = roleMCPServerVisible(server, ec.ProjectID, ec.ResponsibleUserID)
-					} else {
-						server, found = e.projectMarketMCP(id, ec.ProjectID)
-					}
-					identity := strings.ToLower(strings.Join([]string{id, server.Name, server.MarketID, server.URL}, " "))
-					alias := strings.TrimSuffix(check.Key, "-mcp")
-					if found && (strings.Contains(identity, alias) || (alias == "gongfeng" && strings.Contains(identity, "工蜂"))) {
+				// Same resolution as the node uses (key → project, personal, role asset).
+				var resolved domain.AgentAssetBundle
+				e.resolveRoleMCPServers(&resolved, agent.MCPServers, ec.ProjectID, ec.ResponsibleUserID)
+				alias := strings.TrimSuffix(check.Key, "-mcp")
+				for _, server := range resolved.MCPServers {
+					identity := strings.ToLower(strings.Join([]string{server.ID, server.Key, server.Name, server.MarketID, server.URL}, " "))
+					if strings.Contains(identity, alias) || (alias == "gongfeng" && strings.Contains(identity, "工蜂")) {
 						check.Status = "configured"
 						break
 					}

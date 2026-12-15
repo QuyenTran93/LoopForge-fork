@@ -279,11 +279,17 @@ func (h *catalogHandlers) resolveGenericTemplateMCP(ids []string, projectID stri
 		}
 		item, found := marketItem(id)
 		if !found {
+			matched := false
 			for _, server := range h.repo.MCPServers() {
 				if server.ProjectID == projectID && server.Scope == "project" && (strings.EqualFold(server.Name, id) || strings.HasPrefix(strings.ToLower(server.Name), strings.ToLower(id)+" ")) {
 					out = append(out, server.ID)
+					matched = true
 					break
 				}
+			}
+			if !matched && mcpKeyInUse(h.repo.MCPServers(), id) {
+				// Keep a logical key: it resolves per project/user at run time.
+				out = append(out, id)
 			}
 			continue
 		}

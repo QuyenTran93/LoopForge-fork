@@ -667,6 +667,11 @@ func (h *catalogHandlers) cloneAgentMCPServers(ids []string, projectID string, u
 	for _, id := range ids {
 		source, ok := h.repo.MCPServer(id)
 		if !ok {
+			// A logical key (e.g. "review-auto") that some MCP carries resolves
+			// per project/user at run time; keep it. Unknown refs are dropped.
+			if mcpKeyInUse(h.repo.MCPServers(), id) && !slices.Contains(out, id) {
+				out = append(out, id)
+			}
 			continue
 		}
 		switch source.Scope {
@@ -676,6 +681,9 @@ func (h *catalogHandlers) cloneAgentMCPServers(ids []string, projectID string, u
 			}
 			if source.OwnerUserID == userID {
 				out = append(out, source.ID)
+			} else if key := domain.MCPServerKey(source); key != "" && !slices.Contains(out, key) {
+				// Another user's copy: keep the key so each user's own copy resolves.
+				out = append(out, key)
 			}
 			continue
 		case "project":
@@ -1489,7 +1497,7 @@ func (h *catalogHandlers) workflow(c *gin.Context) {
 			c.JSON(http.StatusConflict, map[string]string{"error": lang.Text("通用模板不可删除，平台管理员请直接保存修改", "Built-in templates cannot be deleted. Platform administrators can edit and save them directly.")})
 			return
 		}
-		for _, run := range h.repo.Runs() {
+		for _, run := range h.repo.RunsWithStatus("running", "waiting") {
 			if run.WorkflowID == id && (run.Status == "running" || run.Status == "waiting") {
 				c.JSON(409, map[string]string{"error": lang.Text("该 LOOP 还有进行中的运行，请先终止后再删除", "This LOOP still has active runs. Stop them before deleting.")})
 				return
@@ -1766,4 +1774,16 @@ func workflowHasNotifications(workflow domain.WorkflowDefinition) bool {
 		}
 	}
 	return false
+}
+
+// mcpKeyInUse reports whether ref is a logical MCP key some asset carries, so a
+// role reference to it is meaningful even though no asset has that ID.
+func mcpKeyInUse(servers []domain.MCPServerDefinition, ref string) bool {
+	key := domain.NormalizeMCPKey(ref)
+	if key == "" || strings.HasPrefix(key, "mcp-") {
+		return false
+	}
+	return slices.ContainsFunc(servers, func(server domain.MCPServerDefinition) bool {
+		return domain.MCPServerKey(server) == key
+	})
 }

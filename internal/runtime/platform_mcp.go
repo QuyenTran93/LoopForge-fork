@@ -71,6 +71,12 @@ func PrepareMCPServers(assets domain.AgentAssetBundle, target MCPTarget) (domain
 	return assets, warnings, nil
 }
 
+// isServedByPlatform is IsPlatformMCP for a run's server: a stored asset
+// attached under a reserved name (AssetID set) keeps its own URL.
+func isServedByPlatform(server domain.MCPServerDefinition) bool {
+	return server.AssetID == "" && IsPlatformMCP(server.ID)
+}
+
 // IsPlatformMCP reports whether the server is served by the AgentFlow
 // deployment itself rather than a third party. Its URL is only meaningful
 // relative to the address the execution side uses to reach the platform.
@@ -81,7 +87,7 @@ func IsPlatformMCP(id string) bool {
 func rebasePlatformMCP(servers []domain.MCPServerDefinition, base string) []domain.MCPServerDefinition {
 	out := make([]domain.MCPServerDefinition, len(servers))
 	for i, server := range servers {
-		if IsPlatformMCP(server.ID) {
+		if isServedByPlatform(server) {
 			server.URL = base + platformMCPPath(server.URL)
 		}
 		out[i] = server
@@ -91,7 +97,7 @@ func rebasePlatformMCP(servers []domain.MCPServerDefinition, base string) []doma
 
 func dropUnreachablePlatformMCP(servers []domain.MCPServerDefinition) (kept []domain.MCPServerDefinition, dropped []string) {
 	for _, server := range servers {
-		if IsPlatformMCP(server.ID) && !strings.Contains(server.URL, "://") {
+		if isServedByPlatform(server) && !strings.Contains(server.URL, "://") {
 			dropped = append(dropped, server.ID)
 			continue
 		}

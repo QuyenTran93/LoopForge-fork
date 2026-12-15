@@ -282,7 +282,7 @@ func (h *agentToolGateway) buildCatalog(ctx context.Context, session *AgentToolS
 			}
 		}
 		for _, server := range session.MCPServers {
-			if !session.SelectedMCPIDs[server.ID] {
+			if !session.SelectedMCPIDs[server.ID] && !session.SelectedMCPIDs[domain.MCPKeySelection(domain.MCPServerKey(server))] {
 				continue
 			}
 			kind := classifyClarifyMCP(server)

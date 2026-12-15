@@ -90,7 +90,7 @@ Cách nên dùng để cả bộ issue tự chạy là tạo một **trigger job
 - `maxDispatch` (1–10, mặc định 10) giới hạn số lần chạy thành công mỗi lần thực thi.
 - Lịch chạy dùng `intervalSec` (ví dụ `600`) hoặc `cron` 5 trường (giờ Asia/Shanghai).
 
-Thứ tự hình thành thế nào: mỗi lần thực thi, job quét các issue khớp điều kiện và **bỏ qua issue không có LOOP, đã có task, bị khoá/đóng/đã xong/bị automation bỏ qua, hoặc còn `unmetPrerequisites`**. Issue bị bỏ qua không tốn suất `maxDispatch`, không bị ghi thành blocker và không làm job chuyển sang `waiting`. Khi prerequisite của nó thành `done`/`closed`, lần chạy sau sẽ nhận nó. Kết quả là issue không có dependency chạy trước, issue phụ thuộc chạy ở các lần sau, lần lượt theo từng đợt, không cần ai dispatch tay.
+Thứ tự hình thành thế nào: mỗi lần thực thi, job quét các issue khớp điều kiện và **bỏ qua issue không có LOOP, đã có task (trừ issue đã hoãn và đủ điều kiện rerun, xem bên dưới), bị khoá/đóng/đã xong/bị automation bỏ qua, hoặc còn `unmetPrerequisites`**. Issue bị bỏ qua vì `unmetPrerequisites` không tốn suất `maxDispatch` và không làm job chuyển sang `waiting`, nhưng **được ghi** thành blocker `kind: "dependency"` (`ScheduleJobBlocker`: `issueId`, `issueNumber`, `prerequisites`; tối đa 50 mỗi lần thực thi, số thật ở `dependencyWaitingTotal`) để bảng job cho thấy cái gì chờ cái gì. Issue bị bỏ qua vì lý do khác thì không ghi. Khi prerequisite của nó thành `done`/`closed`, lần chạy sau sẽ nhận nó. Kết quả là issue không có dependency chạy trước, issue phụ thuộc chạy ở các lần sau, lần lượt theo từng đợt, không cần ai dispatch tay.
 
 So sánh:
 
@@ -98,11 +98,64 @@ So sánh:
 | --- | --- | --- | --- |
 | Phạm vi | Mọi issue khớp điều kiện của project | Từng issue (bật bằng trường) | Một issue |
 | Khi nào kiểm tra | Theo lịch của job | Mỗi 30 giây | Khi người bấm / gọi `issues_dispatch` |
-| Issue còn prerequisite chưa xong | Bỏ qua, không báo; lần chạy sau nhận | Chờ, chạy khi tất cả xong | Bị từ chối `409` kèm lý do chờ |
+| Issue còn prerequisite chưa xong | Bỏ qua và ghi blocker dependency; lần chạy sau nhận; có `promotePrerequisites` thì job chạy prerequisite trước | Chờ, chạy khi tất cả xong | Bị từ chối `409` kèm lý do chờ |
 | Issue không có prerequisite | Được chạy | `autoDispatch` không chạy (cần ít nhất một prerequisite) | Được chạy |
+| Issue đã hoãn (`defer`) | Rerun trong ≤ 1 chu kỳ sau khi prerequisite xong (cần `todo` trong `issueStatuses`) | Rerun trong ≤ 30 giây | Rerun tay như task thường |
+| Prerequisite đang `backlog` | Chỉ chạy khi `promotePrerequisites: true` | Không bao giờ | Được chạy |
 | Giới hạn | `issueStatuses`, `maxDispatch`, cổng baseline | chỉ luật prerequisite | — |
 
 Dùng trigger job cho một bộ issue theo plan. `autoDispatch` hợp với một yêu cầu cần chạy ngay khi prerequisite xong (không đợi lịch kế tiếp). Không nên dựa vào cả hai cho cùng một issue trừ khi chấp nhận bên nào kiểm tra trước thì chạy trước (cơ chế giữ chỗ task ngăn chạy hai lần).
+
+## Hoãn và tự chạy lại
+
+Agent phát hiện, trước khi sửa gì, rằng prerequisite chưa có trên base branch thì không được hỏi người. Agent kết thúc bước bằng decision **`defer`** của `submit_gate_result`: `decision: "defer"`, `reason`, và `waitFor` (1–10 id LoopForge `issue-…` hoặc số `#n` cùng project). Engine chỉ đưa `defer` cho runner có gate server hỗ trợ (xem [runner-agent-done.md](runner-agent-done.md#gate-decisions)).
+
+Nền tảng chỉ nhận khi đủ mọi điều kiện, nếu không sẽ hạ thành `human` và nêu lý do ở `actionRequired`:
+
+- run gắn với một issue và mọi `waitFor` resolve được về issue cùng project;
+- ít nhất một phần tử `waitFor` chưa xong;
+- thêm vào `dependsOn` không tạo vòng hay quan hệ sai;
+- issue đã hoãn liên tiếp ít hơn **3** lần (`MaxIssueDeferrals`).
+
+Khi nhận, nền tảng thêm `waitFor` vào `dependsOn` của issue, ghi operation, dừng các node đang chạy và kết thúc run `cancelled` kèm `Run.deferral` (`nodeId`, `reason`, `at`, `waitFor`, `workBranches`). Task thành `deferred`, issue về **`todo`** (không phải `cancelled`, nên issue phụ thuộc nó vẫn chờ đúng). Huỷ tay không đổi. Khi task mới nhất là `deferred`, `Issue.deferral` (chỉ đọc) có `taskId`, `runId`, `count` và trạng thái hiện tại của từng `waitFor`.
+
+Rerun đúng một lần cho mỗi lần hoãn, khi task mới nhất là `deferred`, `unmetPrerequisites` rỗng và chưa hoãn liên tiếp 3 lần:
+
+- **trigger job** rerun trong ≤ 1 chu kỳ (issue phải khớp bộ lọc của job, nên `issueStatuses` có `todo`), hoặc
+- **`autoDispatch`** rerun trong ≤ 30 giây, không phụ thuộc bộ lọc job.
+
+Task id rerun tất định (`task-rerun-<deferredTaskId>`) nên job, `autoDispatch` và nhiều instance không bao giờ chạy trùng. Rerun dùng lại nhánh làm việc ghi trong `Run.deferral.workBranches`; không có thì tạo nhánh như dispatch thường. Lần hoãn thứ 3 liên tiếp bị hạ thành `human`.
+
+## Đẩy prerequisite
+
+Mặc định job không bao giờ chạy cái nằm ngoài bộ lọc, nên issue `todo` chờ prerequisite `backlog` sẽ đợi đến khi có người chạy nó. Trigger job có **`promotePrerequisites: true`** (mặc định `false` khi tạo; khi cập nhật mà bỏ trống thì giữ giá trị đã lưu, muốn tắt phải gửi `false`; chỉ trigger job) sẽ tự chạy các prerequisite đó:
+
+- Với mỗi issue đang chờ (theo số), job duyệt các prerequisite và issue con chưa xong, **sâu nhất trước**, rồi theo số issue, và dispatch những cái chạy được ngay.
+- Prerequisite được đẩy khi cùng project, chưa xong, không `cancelled`/`blocked`/bị bỏ qua/bị khoá/thiếu LOOP, resolve được workflow, và **chưa có task** — hoặc task mới nhất là hoãn đã đủ điều kiện rerun. Prerequisite đang chạy, lỗi hoặc chờ duyệt không bị đụng, hiện trong danh sách `stuck` của blocker kèm lý do.
+- Thứ tự trong một lần thực thi: prerequisite được đẩy trước, rồi các issue eligible thường (gồm rerun). Dùng chung `maxDispatch`; mỗi issue chạy tối đa một lần mỗi lần thực thi; cổng baseline áp cho cả issue được đẩy.
+- Operation: prerequisite ghi "aiSchedule `<job>` chạy trước vì #A đang chờ", issue chờ ghi "aiSchedule `<job>` đã chạy prerequisite #B". Không dispatch thì không ghi gì.
+- Blocker dependency của issue chờ có `promoted` (`issueId`, `issueNumber`, `runId`), `stuck` (`issueId`, `reason`) và `rerun`.
+
+**Hệ quả cho chủ project:** theo quy ước `backlog` nghĩa là "không tự chạy". Bật tùy chọn này cho phép job chạy issue `backlog` khi có issue `todo` phụ thuộc nó. Chỉ bật nếu chủ project chấp nhận.
+
+Job khuyến nghị cho bộ issue theo plan: `issueStatuses: ["todo"]` cùng `promotePrerequisites: true` (khi prerequisite `backlog` được phép chạy), để cả bộ chạy đúng thứ tự dependency và issue đã hoãn tự rerun:
+
+```json
+{
+  "name": "Chạy issue theo plan",
+  "projectId": "platform",
+  "enabled": true,
+  "skipDispatch": false,
+  "workflowId": "wf-dev",
+  "useIssueWorkflow": true,
+  "issueStatuses": ["todo"],
+  "promotePrerequisites": true,
+  "maxDispatch": 3,
+  "cron": "*/10 * * * *"
+}
+```
+
+Prompt mẫu cho agent tạo `dependsOn` và dùng `defer`: [plan-issue-creator](agent-prompts/plan-issue-creator.dependencies.md), [implement](agent-prompts/implement.prerequisites.md). Áp lên agent nền tảng là thao tác thủ công ngoài repo này.
 
 ## Quy ước tạo issue từ plan
 

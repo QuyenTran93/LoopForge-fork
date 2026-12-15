@@ -536,6 +536,9 @@ function issueRunDeferred(issue,run){
   if(!run)return true;
   return run.id===d.runId||!!run.deferral&&normalizeRunStatus(run.status)==='cancelled';
 }
+function deferredWaitHint(issue){
+  return `<span class="muted issue-deferred-hint" title="${escapeHTML(issueDeferralText(issue))}">${escapeHTML(lfT('完成后自动重跑','Reruns automatically once they finish'))}</span>`;
+}
 function closedTrackerHint(issue){const label=issue?.source==='gongfeng'?'工蜂':'外部工作项';return `<span class="muted" title="${label}已关闭，不能触发 LOOP">${label}已关闭，不能触发</span>`}
 function deliveredHint(issue){const label=deliveryLockedLabel(issue);return `<span class="muted" title="${escapeHTML(label)}，请在详情中重新打开后才可触发">${escapeHTML(label)}</span>`}
 function reopenDeliveredButton(issue,{cls='button primary small'}={}){if(issueTrackerClosed(issue)||(!issueManuallyClosed(issue)&&!deliveryLocked(issue)))return'';return `<button type="button" class="${cls}" data-reopen-issue="${escapeHTML(issue.id)}">重新打开</button>`}
@@ -558,6 +561,8 @@ function triggerSOPButton(issue,{ghost=false,cls='button primary small',text='�
   if(issueExecutionBlocked(issue))return issueTrackerClosed(issue)&&!issueManuallyClosed(issue)?closedTrackerHint(issue):deliveredHint(issue);
   if(clarificationNeedsConfirm(issue))return `<button class="${ghost?'button ghost small':cls}" data-start-clarify title="请先确认澄清结论并写回原单">去确认结论</button>`;
   if(issuePrerequisiteBlockReason(issue))return prerequisiteWaitHint(issue);
+  // A deferred LOOP reruns by itself once its prerequisites finish; a manual trigger here would race that rerun.
+  if(issueRunDeferred(issue,latestIssueRun(issue)))return deferredWaitHint(issue);
   return `<button class="${ghost?'button ghost small':cls}" data-dispatch-issue="${escapeHTML(issue.id)}">${text}</button>`;
 }
 function issueActionButtons(i){

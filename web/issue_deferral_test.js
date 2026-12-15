@@ -138,6 +138,17 @@ assert.ok(fn('overviewPane').includes('${issueDeferralBadgeHTML(issue)}'), 'draw
 assert.ok(fn('issueRow').includes('!issueRunDeferred(i,run)'), 'list row is not marked failed');
 assert.ok(fn('issueKanbanCard').includes('!issueRunDeferred(i,run)'), 'kanban card is not marked failed');
 
+// A deferred issue offers no manual trigger (its rerun is automatic); a plain cancelled one still does.
+ctx.issueProjectWritable = () => true;
+vm.runInContext(fn('triggerSOPButton'), ctx);
+execution.a = { run: { id: 'run-def', status: 'cancelled', nodes: {} } };
+const deferredTrigger = ctx.triggerSOPButton(deferred);
+assert.ok(!deferredTrigger.includes('data-dispatch-issue') && deferredTrigger.includes('完成后自动重跑'), deferredTrigger);
+assert.ok(ctx.triggerSOPButton(plain).includes('data-dispatch-issue'), 'plain cancelled issue keeps the trigger');
+execution.a = {};
+assert.ok(!ctx.triggerSOPButton(deferred).includes('data-dispatch-issue'), 'deferral alone hides the trigger');
+assert.ok(fn('overviewPane').includes("normalizeRunStatus(run?.status)==='cancelled')actions=triggerSOPButton(issue)"), 'cancelled branch goes through triggerSOPButton');
+
 // Vietnamese + English copy.
 for (const [file, global] of [['i18n-vi.js', 'LF_I18N_VI'], ['i18n-en.js', 'LF_I18N_EN']]) {
   const win = {};

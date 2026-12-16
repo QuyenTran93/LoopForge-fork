@@ -1090,11 +1090,10 @@ func (e *Engine) RefreshRunSOPWith(runID string, opts RefreshSOPOptions) error {
 		return nil
 	}
 	r.Status = "running"
-	if err := e.persistControlDecision(runID, r, false); err != nil {
-		return err
-	}
+	// Like Reject, stop the reset gates' child LOOPs before the run resumes so
+	// the replayed node never races a stale child that is still working.
 	e.cancelLiveChildRuns(stale)
-	return nil
+	return e.persistControlDecision(runID, r, false)
 }
 
 func isUserPausedNode(nr *domain.NodeRun) bool {

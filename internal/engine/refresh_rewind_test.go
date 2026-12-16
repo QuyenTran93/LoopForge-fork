@@ -142,6 +142,40 @@ func TestRefreshSOPWithRewindToRoutingNode(t *testing.T) {
 	}
 }
 
+// A reset gate's child LOOP is stale once the rewind replays the gate, so it
+// must be stopped, as Reject does, rather than keep working beside the replay.
+func TestRefreshSOPRewindCancelsStaleChildRun(t *testing.T) {
+	t.Parallel()
+	wf := incidentWorkflow("rewind-child")
+	run := incidentRun("run-rewind-child", wf)
+	run.Nodes["vote-route"].ChildRunID = "run-rewind-child-sub"
+	e, s := newRewindFixture(t, wf, run, incidentLatest(wf))
+	child := domain.Run{ID: "run-rewind-child-sub", WorkflowID: wf.ID, WorkflowSnapshot: wf, Status: "waiting",
+		ExecutionContext: domain.TelemetryContext{ParentRunID: run.ID},
+		Nodes:            map[string]*domain.NodeRun{"spec": {NodeID: "spec", Status: "waiting_approval"}}}
+	if err := s.PutRun(child); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.RefreshRunSOPWith(run.ID, RefreshSOPOptions{RewindTo: "vote-route"}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.Run(run.ID)
+	if got.Nodes["vote-route"].ChildRunID != "" {
+		t.Fatalf("vote-route still references child %q", got.Nodes["vote-route"].ChildRunID)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		sub, _ := s.RunState(child.ID)
+		if !isLiveStatus(sub.Status) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("stale child run still %s", sub.Status)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestRefreshSOPWithRewindToEarlierNode(t *testing.T) {
 	t.Parallel()
 	wf := incidentWorkflow("rewind-earlier")

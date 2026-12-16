@@ -4394,17 +4394,7 @@ paths:
                   rewindCandidates:
                     type: array
                     items:
-                      type: object
-                      required: [nodeId, name, resets]
-                      properties:
-                        nodeId:
-                          type: string
-                        name:
-                          type: string
-                        resets:
-                          type: array
-                          items:
-                            type: string
+                      $ref: "#/components/schemas/RewindCandidate"
                   defaultRewindTo:
                     type: string
                   rewindUnavailable:
@@ -4416,7 +4406,14 @@ paths:
     post:
       tags: [Runs]
       operationId: refreshPausedRunSOP
-      description: Update a stopped run to the latest LOOP. The body is optional. With rewindTo, that node and its downstream nodes are reset (one rework, reason passed as feedback), the LOOP is updated and the run continues, atomically; rewindTo requires the approver of any waiting node. A plain update blocked by a routing decision answers 409 with code, routedNodes, rewindCandidates and defaultRewindTo.
+      description: Update a stopped run to the latest LOOP. The body is optional. With rewindTo, that node and its downstream nodes are reset (one rework, reason passed as feedback), the LOOP is updated and the run continues, atomically; rewindTo requires the approver of any waiting node. A plain update blocked by a routing decision answers 409 with code, routedNodes, rewindCandidates and defaultRewindTo. With rewindTo and Prefer respond-async, a run workspace that must be restored first returns 202 workspaceRestore while restoring; poll GET /api/runs/{runId}/workspace/restore, then repeat the request when ready. Only 200 confirms the rewind and update. Without Prefer the restore runs synchronously. A plain update (no rewindTo) never restores the workspace.
+      parameters:
+        - in: header
+          name: Prefer
+          description: respond-async lets a rewindTo request return 202 while the run workspace is restored in the background.
+          schema:
+            type: string
+            example: respond-async
       requestBody:
         required: false
         content:
@@ -4435,10 +4432,35 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "202":
+          description: Workspace restoration accepted (rewindTo with Prefer respond-async); poll restore status before repeating the request
+          headers:
+            Preference-Applied:
+              schema:
+                type: string
+                example: respond-async
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workspaceRestore, retryAfterMs]
+                properties:
+                  workspaceRestore:
+                    type: object
+                    additionalProperties: true
+                  retryAfterMs:
+                    type: integer
         "403":
           $ref: "#/components/responses/Forbidden"
         "409":
-          $ref: "#/components/responses/Conflict"
+          description: The run cannot be updated in its current state. When a routing decision blocks the update (code routing_decision or pending_route) the body also carries routedNodes, rewindCandidates and defaultRewindTo, named as in the GET preview, so the client can offer a rewind. A failed or busy workspace restore answers 409 with workspaceRestore or code workspace_busy.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RefreshSOPConflict"
   /api/runs/{runId}/eval:
     parameters:
       - $ref: "#/components/parameters/RunId"
@@ -5894,6 +5916,44 @@ components:
       properties:
         error:
           type: string
+    RewindCandidate:
+      type: object
+      required: [nodeId, name, resets]
+      properties:
+        nodeId:
+          type: string
+        name:
+          type: string
+        resets:
+          type: array
+          description: Nodes the rewind resets, the candidate first, then its descendants.
+          items:
+            type: string
+    RefreshSOPConflict:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: Human-readable reason; a routing block still mentions "routing decision".
+        code:
+          type: string
+          description: "routing_decision, pending_route or other refresh block codes; workspace_busy for a busy restore"
+        routedNodes:
+          type: array
+          items:
+            type: string
+        rewindCandidates:
+          type: array
+          items:
+            $ref: "#/components/schemas/RewindCandidate"
+        defaultRewindTo:
+          type: string
+        workspaceRestore:
+          type: object
+          additionalProperties: true
+        retryAfterMs:
+          type: integer
     Ok:
       type: object
       required: [ok]

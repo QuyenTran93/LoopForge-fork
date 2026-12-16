@@ -1484,6 +1484,11 @@
         <textarea id="confirmPromptMultiline" class="input" rows="6" maxlength="65536" hidden></textarea>
       </div>
       <div id="rerunFromNodeFields" class="confirm-prompt-wrap" hidden>
+        <div id="rewindRefreshFields" hidden>
+          <label for="rewindRefreshNode">回到哪个节点</label>
+          <select id="rewindRefreshNode" class="select" data-i18n-skip></select>
+          <p id="rewindRefreshResets" class="rerun-node-hint" data-i18n-skip></p>
+        </div>
         <p id="rerunFromNodeHint" class="rerun-node-hint">会保留该节点之前的上游结果，从所选节点及其下游重跑。</p>
         <div id="rerunFromNodeContextFields">
           <label for="rerunFromNodeContext">给这次重跑的说明</label>
@@ -1492,6 +1497,7 @@
       </div>
       <div class="confirm-modal-footer">
         <button type="button" class="button ghost" id="confirmCancelBtn">取消</button>
+        <button type="button" class="button ghost" id="confirmAltBtn" hidden></button>
         <button type="button" class="button primary" id="confirmOkBtn">确定</button>
       </div>
     </div>

@@ -4365,9 +4365,69 @@ paths:
   /api/runs/{runId}/refresh-sop:
     parameters:
       - $ref: "#/components/parameters/RunId"
+    get:
+      tags: [Runs]
+      operationId: previewRunSOPRefresh
+      description: Read-only preview of updating the run to the latest LOOP. code is empty when the update can proceed; routing_decision or pending_route means a routing decision blocks it and rewindCandidates lists the nodes the run may rewind to (defaultRewindTo is preselected).
+      responses:
+        "200":
+          description: Refresh preview
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [upToDate, blocked, code, message, routedNodes, rewindCandidates, defaultRewindTo]
+                properties:
+                  upToDate:
+                    type: boolean
+                  blocked:
+                    type: boolean
+                  code:
+                    type: string
+                    description: "\"\", not_stopped, routing_decision, pending_route, conditional_approval or missing_route_decision"
+                  message:
+                    type: string
+                  routedNodes:
+                    type: array
+                    items:
+                      type: string
+                  rewindCandidates:
+                    type: array
+                    items:
+                      type: object
+                      required: [nodeId, name, resets]
+                      properties:
+                        nodeId:
+                          type: string
+                        name:
+                          type: string
+                        resets:
+                          type: array
+                          items:
+                            type: string
+                  defaultRewindTo:
+                    type: string
+                  rewindUnavailable:
+                    type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
     post:
       tags: [Runs]
       operationId: refreshPausedRunSOP
+      description: Update a stopped run to the latest LOOP. The body is optional. With rewindTo, that node and its downstream nodes are reset (one rework, reason passed as feedback), the LOOP is updated and the run continues, atomically; rewindTo requires the approver of any waiting node. A plain update blocked by a routing decision answers 409 with code, routedNodes, rewindCandidates and defaultRewindTo.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                rewindTo:
+                  type: string
+                reason:
+                  type: string
       responses:
         "200":
           $ref: "#/components/responses/Ok"
@@ -4375,6 +4435,10 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
   /api/runs/{runId}/eval:
     parameters:
       - $ref: "#/components/parameters/RunId"

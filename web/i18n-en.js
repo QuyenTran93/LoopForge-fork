@@ -6209,3 +6209,5 @@ Object.assign(window.LF_I18N_EN, {"按 SOP 交付":"Deliver with an SOP","按选
 // Issue dependency copy (D3): waiting reasons come from issue.unmetPrerequisites.
 Object.assign(window.LF_I18N_EN,{"前置需求未完成：":"Prerequisites not completed: ","子需求未完成：":"Child requirements not completed: ","等待前置需求":"Waiting for prerequisites"});
 Object.assign(window.LF_I18N_EN,{"人工批准（原失败）":"Approved despite failure","人工放行的失败":"Overridden failure","该节点执行失败，但已被人工批准继续下游。原失败原因：":"This step failed, but a human approved continuing downstream. Original failure:"});
+
+Object.assign(window.LF_I18N_EN,{"回到哪个节点":"Node to rewind to"});

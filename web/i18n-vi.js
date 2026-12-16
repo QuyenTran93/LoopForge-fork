@@ -11,3 +11,5 @@ window.LF_I18N_INLINE_VI = {"；":"; ","。":".","平台所有项目共用执行
 // Issue dependency copy (D3): waiting reasons come from issue.unmetPrerequisites.
 Object.assign(window.LF_I18N_VI,{"前置需求未完成：":"Yêu cầu tiên quyết chưa hoàn tất: ","子需求未完成：":"Yêu cầu con chưa hoàn tất: ","等待前置需求":"Đang chờ yêu cầu tiên quyết"});
 Object.assign(window.LF_I18N_VI,{"人工批准（原失败）":"Đã duyệt dù thất bại","人工放行的失败":"Lỗi đã được duyệt cho qua","该节点执行失败，但已被人工批准继续下游。原失败原因：":"Bước này đã thất bại nhưng được người duyệt cho chạy tiếp. Lỗi gốc:"});
+
+Object.assign(window.LF_I18N_VI,{"回到哪个节点":"Bước cần quay về"});

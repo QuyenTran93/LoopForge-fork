@@ -561,7 +561,7 @@ sending             → 停用 / 删除 → reply_unknown（bot_disabled_during_
 
 ### 8.2 飞书
 
-**依赖版本。** 官方 `github.com/larksuite/oapi-sdk-go/v3@v3.13.0`。阶段 A 已在 Go 1.26.11 下用探针模块验证，结论如下：
+**依赖版本。** 官方 `github.com/larksuite/oapi-sdk-go/v3@v3.13.0`。阶段 A 已在 Go 1.26.12 下用探针模块验证，结论如下：
 
 - `ws.Client.Start(ctx)` 会阻塞，context 取消后返回 `context canceled`；
 - 提供 `Close` 和 `CloseAndWait`；
@@ -738,7 +738,7 @@ WebSocket 读写循环、心跳和重连由适配器基于主模块已有的 `go
 
 MySQL 测试验证并发更新和唯一索引，SQLite 测试覆盖公共业务。租约竞态测试使用可控的数据库时钟和发送屏障，复现以下时序：旧进程在 `sending` 之后暂停，新进程接管，旧进程再恢复。
 
-开发使用仓库当前的 Go 版本：`go.mod` 要求 `1.26.11`。先跑改动涉及的包和相关前端测试，再按贡献要求和 `platform` CI 完成全量检查。 [贡献要求](../../CONTRIBUTING.zh-CN.md) · [平台 CI](../../.github/workflows/platform.yml)
+开发使用仓库当前的 Go 版本：`go.mod` 要求 `1.26.12`。先跑改动涉及的包和相关前端测试，再按贡献要求和 `platform` CI 完成全量检查。 [贡献要求](../../CONTRIBUTING.zh-CN.md) · [平台 CI](../../.github/workflows/platform.yml)
 
 ```bash
 # 在 IM 开发目录执行

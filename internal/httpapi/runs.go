@@ -534,7 +534,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			respond(c, err)
 		}
 	case "/api/runs/:id/refresh-sop":
-		respond(c, h.engine.RefreshRunSOP(id))
+		h.refreshRunSOP(c, id)
 	case "/api/runs/:id/pass":
 		var req domain.HumanDecision
 		if decode(c, &req) {
@@ -550,6 +550,38 @@ func (h *runsHandlers) run(c *gin.Context) {
 	default:
 		c.Status(http.StatusNotFound)
 	}
+}
+
+// refreshRunSOP serves the LOOP update of a stopped run. GET previews it
+// without changing the run; POST applies it, optionally rewinding to
+// rewindTo first. An empty POST body keeps the original contract.
+func (h *runsHandlers) refreshRunSOP(c *gin.Context, id string) {
+	if c.Request.Method == http.MethodGet {
+		preview, err := h.engine.RefreshSOPPreview(id)
+		if err != nil {
+			respond(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, preview)
+		return
+	}
+	var req engine.RefreshSOPOptions
+	if !decodeOptional(c, &req) {
+		return
+	}
+	req.RewindTo = strings.TrimSpace(req.RewindTo)
+	if req.RewindTo != "" {
+		// A rewind sends the waiting gate back like a reject, so it needs the
+		// same guards and the gate's approver.
+		if rejectBlockedIssueRun(h.deps, c, id) || !h.requireRunNodeApprover(c, id, h.engine.RefreshRewindApprovalNode(id, req.RewindTo)) {
+			return
+		}
+	}
+	err := h.engine.RefreshRunSOPWith(id, req)
+	if err == nil && req.RewindTo != "" {
+		h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, "", "Rewound and updated to the latest LOOP on the platform.")
+	}
+	respond(c, err)
 }
 
 // artifactFileName names a downloaded deliverable after the file it came from,

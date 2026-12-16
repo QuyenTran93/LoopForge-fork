@@ -1485,6 +1485,11 @@
       </div>
       <div id="rerunFromNodeFields" class="confirm-prompt-wrap" hidden>
         <p id="rerunFromNodeHint" class="rerun-node-hint">会保留该节点之前的上游结果，从所选节点及其下游重跑。</p>
+        <div id="refreshRewindFields" hidden>
+          <label for="refreshRewindTarget">回到节点</label>
+          <select id="refreshRewindTarget" class="select"></select>
+          <p id="refreshRewindResets" class="rerun-node-hint"></p>
+        </div>
         <div id="rerunFromNodeContextFields">
           <label for="rerunFromNodeContext">给这次重跑的说明</label>
           <textarea id="rerunFromNodeContext" class="input" rows="4" placeholder="例如：第二步输出偏了，请按验收标准重做，并带上某某约束"></textarea>

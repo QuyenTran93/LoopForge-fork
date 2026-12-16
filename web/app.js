@@ -98,7 +98,7 @@ async function api(path, options={}) {
     const res = await fetch(path, request);
     const body = await res.json().catch(()=>({}));
     if (!res.ok) {
-      const err=new Error(body.error || `HTTP ${res.status}`);err.code=body.code||'';
+      const err=new Error(body.error || `HTTP ${res.status}`);err.code=body.code||'';err.status=res.status;err.body=body;
       if(body.code==='repository_required'&&body.error)toastActions.set(body.error,{label:lfT('绑定仓库','Add repository'),run:()=>typeof openRepositoryModal==='function'&&openRepositoryModal()});
       throw err;
     }
@@ -217,6 +217,9 @@ function afNextDialog(){
   $('#confirmPromptWrap').hidden=true;
   const rerunFields=$('#rerunFromNodeFields');
   if(rerunFields)rerunFields.hidden=true;
+  const rewindFields=$('#refreshRewindFields');
+  if(rewindFields)rewindFields.hidden=true;
+  $('#confirmAltBtn')?.remove();
   const okBtn=$('#confirmOkBtn'),cancelBtn=$('#confirmCancelBtn');
   cancelBtn.hidden=false;
   // afConfirm/afPrompt({messageData,titleData}) mark the shared title, message and prompt

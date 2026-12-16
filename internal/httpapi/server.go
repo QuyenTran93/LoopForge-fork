@@ -671,6 +671,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.POST("/api/runs/:id/cancel", api.runs.run)
 	g.POST("/api/runs/:id/pause", api.runs.run)
 	g.POST("/api/runs/:id/resume", api.runs.run)
+	g.GET("/api/runs/:id/refresh-sop", api.runs.run)
 	g.POST("/api/runs/:id/refresh-sop", api.runs.run)
 	g.POST("/api/runs/:id/pass", api.runs.run)
 	g.POST("/api/runs/:id/eval", api.runs.startRunEval)

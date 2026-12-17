@@ -534,14 +534,27 @@ func (e *Engine) reviveCleanedWorkspace(ctx context.Context, r domain.Run) (doma
 	if e.ShouldDeferRestoreUntilAdmitted(r) {
 		return r, true, nil
 	}
+	r, err := e.reviveCleanedWorkspaceNow(ctx, r)
+	return r, false, err
+}
+
+// reviveCleanedWorkspaceNow is reviveCleanedWorkspace without the admission
+// deferral: the checkpoint is restored synchronously even when the run would
+// queue. Decisions that must not change the run unless the restore succeeded
+// (rewind+refresh) use it so a late restore failure can never strike after
+// nodes or the LOOP snapshot were already rewritten.
+func (e *Engine) reviveCleanedWorkspaceNow(ctx context.Context, r domain.Run) (domain.Run, error) {
+	if r.WorkspaceCleanedAt.IsZero() {
+		return r, nil
+	}
 	if err := e.restoreCheckpointBeforeExecution(ctx, r); err != nil {
-		return r, false, err
+		return r, err
 	}
 	if current, ok := e.repo.RunState(r.ID); ok {
 		r = current
 	}
 	if err := e.repo.ResetRunWorkspaceCleanup(r.ID); err != nil {
-		return r, false, err
+		return r, err
 	}
 	r.WorkspaceCleanedAt = time.Time{}
 	if e.executes() {
@@ -550,7 +563,7 @@ func (e *Engine) reviveCleanedWorkspace(ctx context.Context, r domain.Run) (doma
 		}
 		e.sandboxes.DiscardRunContainer(context.Background(), r.ID)
 	}
-	return r, false, nil
+	return r, nil
 }
 
 // ShouldDeferRestoreUntilAdmitted avoids opening a reclaimed checkout for a
@@ -1099,9 +1112,10 @@ func (e *Engine) RefreshRunSOPWithContext(ctx context.Context, runID string, opt
 			return err
 		}
 		rewind = &candidate
-		// Restore before any node is reset so a failed restore leaves the run
-		// exactly as it was.
-		if r, _, err = e.reviveCleanedWorkspace(ctx, r); err != nil {
+		// Restore synchronously before any node is reset, even when the run
+		// would queue, so a failed restore leaves the run exactly as it was
+		// instead of failing later at admission after the rewind was saved.
+		if r, err = e.reviveCleanedWorkspaceNow(ctx, r); err != nil {
 			return err
 		}
 		reset := map[string]bool{}

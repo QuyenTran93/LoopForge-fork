@@ -151,3 +151,36 @@ func TestRefreshSOPRewindRestoreFailureLeavesRunUnchanged(t *testing.T) {
 		t.Fatalf("failed restore left files behind: %v", err)
 	}
 }
+
+// A reclaimed run that would only queue must still be restored synchronously:
+// deferring the restore to admission would let it fail after the rewind had
+// already reset nodes and swapped the LOOP.
+func TestRefreshSOPRewindRestoresReclaimedWorkspaceEvenWhenQueued(t *testing.T) {
+	t.Parallel()
+	wf := incidentWorkflow("rewind-reclaimed-queued")
+	ec := domain.TelemetryContext{ProjectID: "rewind-queued", ExecutionMode: domain.ExecutionModeCloud}
+	run := incidentRun("run-rewind-reclaimed-queued", wf)
+	run.ExecutionContext = ec
+	e, s := newRewindFixture(t, wf, run, incidentLatest(wf))
+	id := run.ID
+	reclaimedRewindRun(t, e, s, run, true, false)
+	if released, err := s.ReleaseCleanedRunAdmission(id, ""); err != nil || !released {
+		t.Fatalf("release admission: %v, %v", released, err)
+	}
+	putSOPSlotHolders(t, s, ec, repo.ProjectRunLimit)
+	if current, _ := s.RunState(id); !e.ShouldDeferRestoreUntilAdmitted(current) {
+		t.Fatal("fixture run would not queue; the test needs a full bucket")
+	}
+
+	if err := e.RefreshRunSOPWithContext(context.Background(), id, RefreshSOPOptions{RewindTo: "vote-route"}); err != nil {
+		t.Fatalf("rewind on queued reclaimed run: %v", err)
+	}
+	body, err := os.ReadFile(filepath.Join(e.RunWorkspace(id), "retained.txt"))
+	if err != nil || string(body) != "saved work" {
+		t.Fatalf("workspace not restored before the rewind was saved: %q %v", body, err)
+	}
+	after, _ := s.RunState(id)
+	if !after.WorkspaceCleanedAt.IsZero() || after.WorkflowSnapshot.Version != 2 || after.Nodes["vote-route"].Status != "pending" {
+		t.Fatalf("queued rewind = status %s cleaned %v version %d", after.Status, after.WorkspaceCleanedAt, after.WorkflowSnapshot.Version)
+	}
+}

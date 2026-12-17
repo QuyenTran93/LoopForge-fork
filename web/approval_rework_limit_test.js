@@ -22,8 +22,8 @@ const ctx = {
   workflowStepDisplayName: (_wf, node) => node?.name || node?.id || '',
 };
 vm.createContext(ctx);
-for (const name of ['reworkTarget', 'reworkLimitBlock', 'hardFailureBlock', 'waitingActionButtons', 'reworkLimitQuestionHTML',
-  'approvalQuestionHTML', 'approvalActionScopeHTML']) vm.runInContext(source(name), ctx);
+for (const name of ['loopBackStep', 'reworkTarget', 'reworkLimitBlock', 'hardFailureBlock', 'waitingActionButtons', 'reworkLimitQuestionHTML',
+  'approvalQuestionHTML', 'approvalActionScopeHTML', 'approvalActionScopeNoteHTML', 'advancedScriptRecoveryHTML']) vm.runInContext(source(name), ctx);
 assert.match(bundle, /const REWORK_LIMIT_ACTIVITY='Rework budget exhausted; awaiting human decision'/,
   'the card keys off the activity the engine sets');
 
@@ -36,7 +36,7 @@ const gateResult = {
   findings: [{title: 'openapi.yaml is invalid YAML', severity: 'high'}, {title: 'Fails on main too', severity: 'info'}],
 };
 const run = {
-  id: 'r1', status: 'waiting', workflowSnapshot: {nodes},
+  id: 'r1', status: 'waiting', workflowSnapshot: {nodes, edges: [{source: 'implement', target: 'deliver', when: 'success'}]},
   nodes: {
     implement: {status: 'succeeded', reworkCount: 3, reworksBy: {'review-auto': 3, deliver: 2}},
     deliver: {status: 'waiting_approval', activity: ctx.REWORK_LIMIT_ACTIVITY, gateResult},
@@ -76,7 +76,7 @@ const engineMarkers = fs.readFileSync(require('node:path').join(__dirname, '..',
 assert.deepEqual(engineMarkers.join('|'), /const INFRA_FAILURE_PATTERN=\/([^/]+)\/i/.exec(bundle)[1],
   'web and engine agree on which failures are infrastructure');
 const mergeNode = {id: 'merge', name: 'Merge', type: 'script', rejectTo: 'implement', maxReworks: 5};
-const failedRun = (error) => ({id: 'r2', status: 'waiting', workflowSnapshot: {nodes: [nodes[0], mergeNode]},
+const failedRun = (error) => ({id: 'r2', status: 'waiting', workflowSnapshot: {nodes: [nodes[0], mergeNode], edges: [{source: 'implement', target: 'merge'}]},
   nodes: {implement: {status: 'succeeded'}, merge: {status: 'waiting_approval', attempt: 3, activity: ctx.HARD_FAILURE_ACTIVITY, error}}});
 const infra = failedRun('runner workspace unavailable');
 const infraButtons = ctx.waitingActionButtons('r2', 'merge', infra.nodes.merge, mergeNode, infra.workflowSnapshot.nodes, infra);
@@ -94,4 +94,39 @@ const codeQuestion = ctx.approvalQuestionHTML(code.nodes.merge, code, mergeNode,
 assert.match(codeQuestion, /still failed after 3 attempts\.[\s\S]*Run: exit status 1/);
 assert.doesNotMatch(codeQuestion, /second line/, 'only the first line of the error is shown');
 assert.match(ctx.approvalActionScopeHTML(code.nodes.merge, mergeNode, code), /only when the code caused the failure/);
+
+// A guard that only loops back (rejectTo, no success edge, the LOOP ends at
+// another node) offers no approve, skip or pass: nothing comes after it.
+const guard = {id: 'guard', name: 'Guard', type: 'script', rejectTo: 'implement', maxReworks: 3};
+const done = {id: 'done', name: 'Done', type: 'script'};
+const router = {id: 'router', name: 'Router', type: 'script'};
+const loopWf = {nodes: [nodes[0], router, guard, done], edges: [
+  {source: 'implement', target: 'router', when: 'success'},
+  {source: 'router', target: 'guard', when: 'success', condition: {type: 'route', values: ['red']}},
+  {source: 'router', target: 'done', when: 'success', condition: {type: 'route', values: ['green']}},
+]};
+assert.equal(ctx.loopBackStep({workflowSnapshot: loopWf}, 'guard'), true);
+assert.equal(ctx.loopBackStep({workflowSnapshot: loopWf}, 'done'), false, 'the real end is not a loop-back step');
+assert.equal(ctx.loopBackStep(run, 'deliver'), false, 'a final reviewing step can still be approved');
+const parallelWf = {nodes: [nodes[0], guard, done], edges: [{source: 'implement', target: 'guard'}, {source: 'implement', target: 'done'}]};
+assert.equal(ctx.loopBackStep({workflowSnapshot: parallelWf}, 'guard'), false, 'a step ending a parallel branch keeps approve');
+const loopRun = (guardRun) => ({id: 'r3', status: 'waiting', workflowSnapshot: loopWf,
+  nodes: {implement: {status: 'succeeded', reworksBy: {guard: 3}}, router: {status: 'succeeded'}, guard: {status: 'waiting_approval', attempt: 1, ...guardRun}, done: {status: 'pending'}}});
+for (const [label, guardRun] of [
+  ['ordinary gate', {}],
+  ['code failure', {activity: ctx.HARD_FAILURE_ACTIVITY, error: 'Run: exit status 1'}],
+  ['runner failure', {activity: ctx.HARD_FAILURE_ACTIVITY, error: 'runner workspace unavailable'}],
+  ['rework limit', {activity: ctx.REWORK_LIMIT_ACTIVITY, gateResult}],
+]) {
+  const r = loopRun(guardRun);
+  const html = ctx.waitingActionButtons('r3', 'guard', r.nodes.guard, guard, loopWf.nodes, r);
+  assert.doesNotMatch(html, /data-approve/, `${label}: no approve on a loop-back step`);
+  assert.match(html, /data-retry-node|data-reject/, `${label}: retry or send back stays available`);
+  assert.match(ctx.approvalActionScopeHTML(r.nodes.guard, guard, r), /cannot be approved or skipped/, label);
+  assert.doesNotMatch(ctx.approvalActionScopeHTML(r.nodes.guard, guard, r), /Accepting|Approving/, `${label}: the note does not mention approving`);
+}
+ctx.canRecoverScript = () => true;
+ctx.run = undefined;
+assert.equal(ctx.advancedScriptRecoveryHTML({id: 'r3', workflowSnapshot: loopWf}, guard), '', 'no skip-script recovery on a loop-back step');
+assert.match(ctx.advancedScriptRecoveryHTML({id: 'r3', workflowSnapshot: loopWf}, done), /data-pass-node/);
 console.log('ok');

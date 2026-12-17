@@ -183,6 +183,9 @@ func (e *Engine) Approve(runID, nodeID, humanContext string, expected ...NodeExp
 		return fmt.Errorf("%s", lang.Text("节点执行失败，请先恢复执行", "This step failed; recover the run before approving."))
 	}
 	wf := workflowForRun(e.repo, r)
+	if wf.LoopBackStep(nodeID) {
+		return errLoopBackApproval(lang)
+	}
 	if err := hardFailureApprovalBlocker(r, wf, e, nodeID); err != nil {
 		return err
 	}
@@ -245,6 +248,13 @@ func (e *Engine) Approve(runID, nodeID, humanContext string, expected ...NodeExp
 // when reject reworks are exhausted, or when a hard script is paused
 // mid-execution and retrying from scratch won't help (e.g. an environment
 // problem) — hard scripts can otherwise stall a run forever.
+// errLoopBackApproval refuses approving or passing a step that only sends
+// work back (WorkflowDefinition.LoopBackStep): its branch has nothing to
+// continue to, so "continue" would end the branch and skip the real end.
+func errLoopBackApproval(lang locale.Language) error {
+	return fmt.Errorf("%s", lang.Text("该步骤只用于退回上游，通过后没有可继续的步骤；请重试此步骤或退回上游。", "This step only sends work back upstream and has no next step to continue to. Retry it or send the work back instead."))
+}
+
 func (e *Engine) Pass(runID, nodeID, humanContext string, expected ...NodeExpectation) error {
 	if err := e.pass(runID, nodeID, humanContext, expected...); err != nil {
 		return err
@@ -298,6 +308,9 @@ func (e *Engine) pass(runID, nodeID, humanContext string, expected ...NodeExpect
 		}
 	}
 	wf := workflowForRun(e.repo, r)
+	if wf.LoopBackStep(nodeID) {
+		return errLoopBackApproval(lang)
+	}
 	var def domain.WorkflowNode
 	found := false
 	for _, node := range wf.Nodes {

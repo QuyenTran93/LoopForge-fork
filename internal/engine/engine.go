@@ -29,9 +29,11 @@ type Engine struct {
 	workspaceTerminals runtime.TerminalPool
 
 	checkpointTransfers runtime.CheckpointTransfers
-	// restoreTimings overrides workspace restore bounds in tests only.
-	restoreTimings    *workspaceRestoreTimings
-	conversationSaves sync.Map // background save token -> context.CancelFunc
+	// restoreTimings and restoreLeaseRenewer override workspace restore
+	// bounds and lease renewal in tests only.
+	restoreTimings      *workspaceRestoreTimings
+	restoreLeaseRenewer func(id, token string, now time.Time) error
+	conversationSaves   sync.Map // background save token -> context.CancelFunc
 	// workspaceFacts are the latest facts an execution machine reported
 	// per run, read where the engine used to inspect its own workspace copy.
 	workspaceFacts map[string]domain.RunnerWorkspaceFacts

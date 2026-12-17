@@ -79,12 +79,21 @@ func (e *Engine) StartWorkspaceRestore(id string) (domain.WorkspaceRestoreStatus
 // A large checkpoint can take longer than one workspace-use lease to reach a
 // Runner behind a slow link. The background restore therefore renews its lease
 // and is bounded by inactivity: it stops once no chunk has moved for idle, or
-// after max overall.
+// after max overall. idle matches the former wall-clock bound, so phases that
+// report no progress (contention waits, the inline restore RPC, the Runner's
+// commit) get at least as long as before.
 type workspaceRestoreTimings struct {
 	idle, max, renew time.Duration
 }
 
-var defaultWorkspaceRestoreTimings = workspaceRestoreTimings{idle: 5 * time.Minute, max: 2 * time.Hour, renew: time.Minute}
+var defaultWorkspaceRestoreTimings = workspaceRestoreTimings{idle: 10 * time.Minute, max: 2 * time.Hour, renew: time.Minute}
+
+func (e *Engine) renewRestoreLease(id, token string, now time.Time) error {
+	if e.restoreLeaseRenewer != nil {
+		return e.restoreLeaseRenewer(id, token, now)
+	}
+	return e.repo.RenewWorkspaceUse(id, token, now)
+}
 
 func (e *Engine) workspaceRestoreTimings() workspaceRestoreTimings {
 	if e.restoreTimings != nil {
@@ -109,7 +118,9 @@ func reportWorkspaceTransferProgress(ctx context.Context) {
 
 // progressBoundedRestoreContext cancels once no progress was reported for
 // idle, renews the workspace lease every renew interval while it is alive, and
-// cancels when the lease can no longer be renewed (another owner fenced it).
+// cancels when another owner fenced the lease. Other renewal errors (a lock
+// wait or a dropped connection) are retried on the next tick: the lease still
+// has most of its term left, so one failed write must not abort the transfer.
 func (e *Engine) progressBoundedRestoreContext(id, token string) (context.Context, context.CancelFunc) {
 	timings := e.workspaceRestoreTimings()
 	ctx, cancel := context.WithTimeoutCause(context.Background(), timings.max, errWorkspaceRestoreTooLong)
@@ -140,9 +151,13 @@ func (e *Engine) progressBoundedRestoreContext(id, token string) (context.Contex
 					return
 				}
 				if now.Sub(renewedAt) >= timings.renew {
-					if err := e.repo.RenewWorkspaceUse(id, token, now.UTC()); err != nil {
-						stopWatch(fmt.Errorf("renew workspace restore lease: %w", err))
-						return
+					if err := e.renewRestoreLease(id, token, now.UTC()); err != nil {
+						if errors.Is(err, repo.ErrWorkspaceInUse) {
+							stopWatch(fmt.Errorf("renew workspace restore lease: %w", err))
+							return
+						}
+						log.Printf("renew workspace restore lease %s: %v (retrying)", id, err)
+						continue
 					}
 					renewedAt = now
 				}

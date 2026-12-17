@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,6 +81,46 @@ func TestBackgroundWorkspaceRestoreStopsWhenTransferStalls(t *testing.T) {
 	}
 	if meta, _ := controller.repo.WorkspaceCheckpoint(id); meta.LeaseToken != "" {
 		t.Fatal("stalled restore kept its workspace lease")
+	}
+}
+
+// A failed lease write that is not a fence (lock wait, dropped connection)
+// must not abort a transfer that is still moving.
+func TestBackgroundWorkspaceRestoreSurvivesTransientRenewalError(t *testing.T) {
+	t.Parallel()
+	controller, id := runnerRestoreFixture(t, workspaceRestoreTimings{idle: 150 * time.Millisecond, max: 10 * time.Second, renew: 30 * time.Millisecond})
+	var renewals atomic.Int32
+	controller.restoreLeaseRenewer = func(id, token string, now time.Time) error {
+		if renewals.Add(1) == 1 {
+			return errors.New("Error 1205: Lock wait timeout exceeded")
+		}
+		return controller.repo.RenewWorkspaceUse(id, token, now)
+	}
+	controller.WorkspaceCheckpointTransport = func(ctx context.Context, _ domain.Run, req domain.RunnerWorkspaceRequest) (domain.RunnerWorkspaceResponse, error) {
+		switch req.Operation {
+		case domain.RunnerWorkspaceOperationCheckpointStatus:
+			return domain.RunnerWorkspaceResponse{Status: 404, Code: domain.WorkspaceErrorMissing, Error: "missing"}, nil
+		case domain.RunnerWorkspaceOperationRestore:
+			for i := 0; i < 6; i++ {
+				select {
+				case <-ctx.Done():
+					return domain.RunnerWorkspaceResponse{}, ctx.Err()
+				case <-time.After(50 * time.Millisecond):
+				}
+				reportWorkspaceTransferProgress(ctx)
+			}
+			return domain.RunnerWorkspaceResponse{Status: 200}, nil
+		}
+		return domain.RunnerWorkspaceResponse{}, errors.New("unexpected request: " + req.Operation)
+	}
+	if _, err := controller.StartWorkspaceRestore(id); err != nil {
+		t.Fatal(err)
+	}
+	if state := awaitWorkspaceRestore(t, controller, id); state.Status != "ready" {
+		t.Fatalf("transient renewal error aborted the restore: %+v", state)
+	}
+	if renewals.Load() < 2 {
+		t.Fatalf("renewal was not retried after a transient error: %d", renewals.Load())
 	}
 }
 

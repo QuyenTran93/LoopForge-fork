@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -191,5 +193,43 @@ func TestRefreshSOPHTTPEmptyBodyRefreshes(t *testing.T) {
 	got, _ := f.s.Run(run.ID)
 	if got.WorkflowSnapshot.Version != 2 || got.Status != "failed" || got.Nodes["b"].Status != "pending" {
 		t.Fatalf("refreshed run = %+v", got)
+	}
+}
+
+// Refresh never restores the workspace: even with Prefer respond-async a
+// rewind on a reclaimed workspace answers 409 workspace_reclaimed, not 202,
+// and neither the run nor its restore state changes.
+func TestRefreshSOPRewindReclaimedWorkspaceIgnoresPreferAsync(t *testing.T) {
+	f := cvBNewHTTPFixture(t)
+	f.e.ConfigureExecution("", "", 0, false)
+	run := refreshRewindHTTPRun(f, "run-refresh-rewind-reclaimed")
+	latest := run.WorkflowSnapshot
+	latest.Version = 2
+	if err := f.s.PutWorkflow(latest); err != nil {
+		t.Fatal(err)
+	}
+	run.WorkspaceCleanedAt = time.Now().UTC()
+	if err := f.s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := f.s.Run(run.ID)
+	restoreBefore, _ := f.e.WorkspaceRestoreStatus(run.ID)
+
+	raw, _ := json.Marshal(map[string]any{"rewindTo": "vote-route"})
+	req := httptest.NewRequest(http.MethodPost, "/api/runs/"+run.ID+"/refresh-sop", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Prefer", "respond-async")
+	req = authedRequest(t, req, f.user)
+	rec := httptest.NewRecorder()
+	f.h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"workspace_reclaimed"`) || rec.Header().Get("Preference-Applied") != "" {
+		t.Fatalf("reclaimed rewind = %d %s", rec.Code, rec.Body.String())
+	}
+	after, _ := f.s.Run(run.ID)
+	if after.Revision != before.Revision || after.WorkflowSnapshot.Version != 1 || after.WorkspaceCleanedAt.IsZero() {
+		t.Fatalf("reclaimed rewind changed run: revision %d -> %d", before.Revision, after.Revision)
+	}
+	if restoreAfter, _ := f.e.WorkspaceRestoreStatus(run.ID); restoreAfter.Status != restoreBefore.Status {
+		t.Fatalf("restore status %q -> %q", restoreBefore.Status, restoreAfter.Status)
 	}
 }

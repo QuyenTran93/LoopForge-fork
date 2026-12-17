@@ -13,7 +13,10 @@ import (
 // latest LOOP) and POST (the update). The POST body is optional: without
 // rewindTo it keeps the historical refresh; with rewindTo it resets that node
 // and its descendants before the update, which is a rework decision and so
-// takes the same guards as reject and retry.
+// takes the same approval guards as reject and retry. Neither form restores
+// the run workspace: a live workspace needs no restore and the engine refuses
+// a reclaimed one (409 workspace_reclaimed), so Prefer respond-async never
+// yields a 202 here.
 func (h *runsHandlers) refreshRunSOP(c *gin.Context, id string) {
 	if c.Request.Method == http.MethodGet {
 		preview, err := h.engine.RefreshSOPPreview(id)
@@ -43,11 +46,6 @@ func (h *runsHandlers) refreshRunSOP(c *gin.Context, id string) {
 			if nr != nil && nr.Status == "waiting_approval" && !h.requireRunNodeApprover(c, id, nodeID) {
 				return
 			}
-		}
-		// A reclaimed workspace is refused by the engine; restoring it here
-		// would only leave a revived checkout behind a rejected request.
-		if run.WorkspaceCleanedAt.IsZero() && h.prepareRunActivationWorkspace(c, id) {
-			return
 		}
 	}
 	respond(c, h.engine.RefreshRunSOPWith(id, req))

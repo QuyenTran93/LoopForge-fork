@@ -5,6 +5,7 @@ package dockercache
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -55,4 +56,21 @@ func RemoveTagsUnder(t testing.TB, dir string) {
 			t.Logf("removed test Docker cache tags: %v", result.Removed)
 		}
 	})
+}
+
+// SweepAfterMain removes cache tags whose namespace root was under dir and no
+// longer exists. TestMain calls it after m.Run and after the package temporary
+// directory has been deleted, so tags built by any test of the package (also
+// those not using IsolateTempDir, such as engine fixtures rooted in
+// t.TempDir) are reclaimed. Tags still used by a container are kept.
+func SweepAfterMain(dir string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	result, err := runtime.SweepOrphanedCacheImages(ctx, runtime.CacheSweepOptions{AllowedRoots: []string{dir}})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "remove test Docker cache tags: %v\n", err)
+	}
+	if len(result.Removed) > 0 {
+		fmt.Fprintf(os.Stderr, "removed %d test Docker cache tags (%d bytes)\n", len(result.Removed), result.ReclaimedBytes)
+	}
 }

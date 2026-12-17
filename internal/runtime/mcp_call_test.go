@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	goruntime "runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"agentflow/internal/domain"
 )
@@ -19,7 +21,34 @@ func TestMain(m *testing.M) {
 	if RunMCPCallCLI(os.Args[1:]) || RunGitHelperCLI(os.Args[1:]) {
 		return
 	}
-	os.Exit(m.Run())
+	os.Exit(runIsolatingDockerCache(m))
+}
+
+// runIsolatingDockerCache runs the package tests under a private TMPDIR and
+// then removes the cache tags built for Managers rooted inside it, which are
+// orphaned once the directory is deleted.
+func runIsolatingDockerCache(m *testing.M) int {
+	temp, err := os.MkdirTemp("", "agentflow-runtime-test-")
+	if err != nil {
+		return m.Run()
+	}
+	previous, had := os.LookupEnv("TMPDIR")
+	os.Setenv("TMPDIR", temp)
+	code := m.Run()
+	if had {
+		os.Setenv("TMPDIR", previous)
+	} else {
+		os.Unsetenv("TMPDIR")
+	}
+	_ = os.RemoveAll(temp)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if result, err := SweepOrphanedCacheImages(ctx, CacheSweepOptions{AllowedRoots: []string{temp}}); err != nil {
+		fmt.Fprintf(os.Stderr, "remove test Docker cache tags: %v\n", err)
+	} else if len(result.Removed) > 0 {
+		fmt.Fprintf(os.Stderr, "removed %d test Docker cache tags (%d bytes)\n", len(result.Removed), result.ReclaimedBytes)
+	}
+	return code
 }
 
 func TestMCPCallAliasesMatchURLAndInstallID(t *testing.T) {

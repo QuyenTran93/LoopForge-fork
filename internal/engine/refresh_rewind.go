@@ -166,17 +166,30 @@ func (e *Engine) refreshBlockedError(r domain.Run, latest domain.WorkflowDefinit
 	if !b.rewindable() {
 		return fmt.Errorf("%s", b.message)
 	}
-	candidates, def := e.rewindCandidates(r, latest)
+	// Offer exactly what the GET preview offers: a reclaimed workspace makes
+	// every rewind fail with workspace_reclaimed, so no candidate is listed.
+	candidates, def, unavailable := []RewindCandidate{}, "", ""
+	if !r.WorkspaceCleanedAt.IsZero() {
+		unavailable = rewindUnavailableReclaimed
+	} else {
+		candidates, def = e.rewindCandidates(r, latest)
+	}
 	message := b.message
 	if len(candidates) > 0 && b.code == refreshCodeRoutingDecision {
 		message = routingRewindMessage(r)
 	}
-	return apperr.New(apperr.Conflict, message).
+	err := apperr.New(apperr.Conflict, message).
 		With("code", b.code).
 		With("routedNodes", routedNodes(r)).
 		With("rewindCandidates", candidates).
 		With("defaultRewindTo", def)
+	if unavailable != "" {
+		err = err.With("rewindUnavailable", unavailable)
+	}
+	return err
 }
+
+const rewindUnavailableReclaimed = "The run workspace has been reclaimed; rerun from a node first to restore it, then update the LOOP"
 
 // RefreshSOPPreview reports what RefreshRunSOP would do for the run without
 // taking a lease or writing anything.
@@ -207,7 +220,7 @@ func (e *Engine) RefreshSOPPreview(runID string) (RefreshSOPPreview, error) {
 		return p, nil
 	}
 	if !r.WorkspaceCleanedAt.IsZero() {
-		p.RewindUnavailable = "The run workspace has been reclaimed; rerun from a node first to restore it, then update the LOOP"
+		p.RewindUnavailable = rewindUnavailableReclaimed
 		return p, nil
 	}
 	p.RewindCandidates, p.DefaultRewindTo = e.rewindCandidates(r, latest)

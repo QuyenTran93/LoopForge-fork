@@ -356,6 +356,15 @@ func TestRefreshSOPRewindStateGuards(t *testing.T) {
 	if p, err := e.RefreshSOPPreview(cleaned.ID); err != nil || p.Code != "routing_decision" || len(p.RewindCandidates) != 0 || p.RewindUnavailable == "" {
 		t.Fatalf("reclaimed preview = %+v, %v", p, err)
 	}
+	// A plain refresh must offer the same (empty) rewind choices as the preview.
+	plain := e.RefreshRunSOP(cleaned.ID)
+	ae, ok := apperr.As(plain)
+	if !ok || ae.Kind != apperr.Conflict || ae.Fields["code"] != "routing_decision" || ae.Fields["defaultRewindTo"] != "" || ae.Fields["rewindUnavailable"] == "" {
+		t.Fatalf("reclaimed plain refresh error = %#v", plain)
+	}
+	if got := ae.Fields["rewindCandidates"].([]RewindCandidate); len(got) != 0 {
+		t.Fatalf("reclaimed plain refresh candidates = %v", got)
+	}
 
 	current := incidentRun("run-rewind-current", latest)
 	if err := s.PutRun(current); err != nil {

@@ -186,6 +186,7 @@ func (e *Engine) downloadConversationCheckpoint(ctx context.Context, run domain.
 			return err
 		}
 		offset += int64(len(chunk.Data))
+		reportWorkspaceTransferProgress(ctx)
 	}
 	if hex.EncodeToString(hash.Sum(nil)) != manifest.SHA256 {
 		return fmt.Errorf("checkpoint download checksum mismatch")
@@ -308,6 +309,7 @@ func (e *Engine) restoreConversationCheckpoint(ctx context.Context, run domain.R
 		if ack.ID != manifest.ID || ack.Offset != offset {
 			return fmt.Errorf("invalid checkpoint upload acknowledgement")
 		}
+		reportWorkspaceTransferProgress(ctx)
 	}
 	_, err = e.checkpointTransferRequest(ctx, run, domain.RunnerWorkspaceOperationCheckpointCommit, &domain.WorkspaceCheckpointTransfer{ID: manifest.ID})
 	return err

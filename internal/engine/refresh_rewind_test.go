@@ -119,7 +119,7 @@ func TestRefreshSOPWithRewindToRoutingNode(t *testing.T) {
 			t.Fatalf("%s = %+v, want clean pending", id, nr)
 		}
 	}
-	if got.Nodes["vote-route"].ReworkCount != 1 || !strings.Contains(got.Nodes["vote-route"].Feedback, "CI moved") {
+	if got.Nodes["vote-route"].ReworkCount != 1 || got.Nodes["vote-route"].ReworksBy["ci-gate"] != 1 || !strings.Contains(got.Nodes["vote-route"].Feedback, "CI moved") {
 		t.Fatalf("vote-route = %+v", got.Nodes["vote-route"])
 	}
 	if got.Nodes["spec"].Status != "succeeded" || got.Nodes["spec"].Output != "spec output" || got.Nodes["implement"].Status != "succeeded" || got.Nodes["implement"].Output != "implement output" {
@@ -272,7 +272,9 @@ func TestRefreshSOPRewindRespectsReworkLimits(t *testing.T) {
 	wf := incidentWorkflow("rewind-limit")
 	wf.Nodes[3].MaxReworks = 1 // ci-gate is the waiting node sending the run back
 	run := incidentRun("run-rewind-limit", wf)
+	// Only ci-gate's own sends count against ci-gate's budget.
 	run.Nodes["vote-route"].ReworkCount = 1
+	run.Nodes["vote-route"].ReworksBy = map[string]int{"ci-gate": 1}
 	e, s := newRewindFixture(t, wf, run, incidentLatest(wf))
 	assertRewindRejected(t, e, s, run.ID, "vote-route", "rework limit")
 	p, err := e.RefreshSOPPreview(run.ID)
@@ -289,6 +291,17 @@ func TestRefreshSOPRewindRespectsReworkLimits(t *testing.T) {
 	ownRun.Nodes["implement"].ReworkCount = 2
 	e2, s2 := newRewindFixture(t, own, ownRun, incidentLatest(own))
 	assertRewindRejected(t, e2, s2, ownRun.ID, "implement", "rework limit")
+
+	// Reworks another gate asked for do not spend ci-gate's budget.
+	other := incidentWorkflow("rewind-other-gate")
+	other.Nodes[3].MaxReworks = 1
+	otherRun := incidentRun("run-rewind-other-gate", other)
+	otherRun.Nodes["vote-route"].ReworkCount = 1
+	otherRun.Nodes["vote-route"].ReworksBy = map[string]int{"review-auto": 1}
+	e3, _ := newRewindFixture(t, other, otherRun, incidentLatest(other))
+	if err := e3.RefreshRunSOPWith(otherRun.ID, RefreshSOPOptions{RewindTo: "vote-route"}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRefreshSOPRewindRejectsTargetMissingFromLatest(t *testing.T) {

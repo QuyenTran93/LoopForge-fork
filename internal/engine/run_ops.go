@@ -184,6 +184,9 @@ func (e *Engine) Approve(runID, nodeID, humanContext string, expected ...NodeExp
 		return fmt.Errorf("%s", lang.Text("节点执行失败，请先恢复执行", "This step failed; recover the run before approving."))
 	}
 	wf := workflowForRun(e.repo, r)
+	if wf.LoopBackStep(nodeID) {
+		return errLoopBackApproval(lang)
+	}
 	if err := hardFailureApprovalBlocker(r, wf, e, nodeID); err != nil {
 		return err
 	}
@@ -246,6 +249,13 @@ func (e *Engine) Approve(runID, nodeID, humanContext string, expected ...NodeExp
 // when reject reworks are exhausted, or when a hard script is paused
 // mid-execution and retrying from scratch won't help (e.g. an environment
 // problem) — hard scripts can otherwise stall a run forever.
+// errLoopBackApproval refuses approving or passing a step that only sends
+// work back (WorkflowDefinition.LoopBackStep): its branch has nothing to
+// continue to, so "continue" would end the branch and skip the real end.
+func errLoopBackApproval(lang locale.Language) error {
+	return fmt.Errorf("%s", lang.Text("该步骤只用于退回上游，通过后没有可继续的步骤；请重试此步骤或退回上游。", "This step only sends work back upstream and has no next step to continue to. Retry it or send the work back instead."))
+}
+
 func (e *Engine) Pass(runID, nodeID, humanContext string, expected ...NodeExpectation) error {
 	if err := e.pass(runID, nodeID, humanContext, expected...); err != nil {
 		return err
@@ -299,6 +309,9 @@ func (e *Engine) pass(runID, nodeID, humanContext string, expected ...NodeExpect
 		}
 	}
 	wf := workflowForRun(e.repo, r)
+	if wf.LoopBackStep(nodeID) {
+		return errLoopBackApproval(lang)
+	}
 	var def domain.WorkflowNode
 	found := false
 	for _, node := range wf.Nodes {
@@ -341,7 +354,33 @@ func (e *Engine) pass(runID, nodeID, humanContext string, expected ...NodeExpect
 	return e.persistControlDecision(runID, r, len(expected) > 0)
 }
 
+// Reject is an operator's decision. On a gate parked because its agent asked
+// for rework after spending the gate's MaxReworks budget, the operator may
+// send the work back once more: the budget only stops agents from looping
+// with nobody watching, and that parked gate offers this very action. The
+// rework still counts against the gate, so the next agent verdict asking for
+// rework parks on a human again. Every other gate keeps its budget, so a
+// failed step cannot be sent upstream without limit.
 func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...NodeExpectation) error {
+	return e.reject(runID, req, false, expected...)
+}
+
+// rejectWithinBudget is the agent-driven path and stays within the gate's
+// MaxReworks.
+func (e *Engine) rejectWithinBudget(runID string, req domain.RejectRequest, expected ...NodeExpectation) error {
+	return e.reject(runID, req, true, expected...)
+}
+
+// gateReworks is how often gate has sent target back in this run. Runs
+// recorded before per-gate counting start every gate at zero.
+func gateReworks(r domain.Run, target, gate string) int {
+	if nr := r.Nodes[target]; nr != nil {
+		return nr.ReworksBy[gate]
+	}
+	return 0
+}
+
+func (e *Engine) reject(runID string, req domain.RejectRequest, enforceBudget bool, expected ...NodeExpectation) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	r, ok := e.repo.RunState(runID)
@@ -379,8 +418,9 @@ func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...Node
 	if r.Nodes[target] == nil {
 		return fmt.Errorf("reject target not found")
 	}
+	override := !enforceBudget && r.Nodes[req.NodeID] != nil && r.Nodes[req.NodeID].Status == "waiting_approval" && r.Nodes[req.NodeID].Activity == reworkLimitActivity
 	for _, n := range wf.Nodes {
-		if n.ID == req.NodeID && n.MaxReworks > 0 && r.Nodes[target].ReworkCount >= n.MaxReworks {
+		if !override && n.ID == req.NodeID && n.MaxReworks > 0 && gateReworks(r, target, n.ID) >= n.MaxReworks {
 			return fmt.Errorf("rework limit reached")
 		}
 	}
@@ -401,7 +441,7 @@ func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...Node
 	markLegacyRoutingReplays(&r, reset)
 	overlayLatestNodeBindings(e.repo, &r, reset)
 	feedback := recordHumanContext(&r, req.NodeID, req.Reason, req.Context)
-	stale, interrupted := resetNodesForRework(&r, reset, target, feedback)
+	stale, interrupted := resetNodesForRework(&r, reset, target, req.NodeID, feedback)
 	e.event(&r, req.NodeID, "gate.rejected", fmt.Sprintf("Rejected back to %s: %s", target, req.Reason))
 	appendControlTelemetry(&r, req.NodeID, "gate.rejected", fmt.Sprintf("Rejected back to %s: %s", target, req.Reason))
 	r.Status = "running"
@@ -416,9 +456,10 @@ func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...Node
 // resetNodesForRework returns every node in reset to pending so it runs again,
 // counting one rework on target and handing it feedback. It reports the child
 // LOOP runs the reset abandons and the nodes whose live attempt it interrupts.
-// Reject and the rewind before a LOOP refresh share it so a reset means the
-// same thing on both paths.
-func resetNodesForRework(r *domain.Run, reset map[string]bool, target, feedback string) (stale []string, interrupted map[string]bool) {
+// When gate is set, the rework is also charged to that gate's own budget
+// (ReworksBy). Reject and the rewind before a LOOP refresh share it so a
+// reset means the same thing on both paths.
+func resetNodesForRework(r *domain.Run, reset map[string]bool, target, gate, feedback string) (stale []string, interrupted map[string]bool) {
 	interrupted = map[string]bool{}
 	for id := range reset {
 		nr := r.Nodes[id]
@@ -444,6 +485,15 @@ func resetNodesForRework(r *domain.Run, reset map[string]bool, target, feedback 
 		nr.FinishedAt = time.Time{}
 		if id == target {
 			nr.ReworkCount++
+			if gate != "" {
+				// Copy before writing: run snapshots share node maps.
+				by := make(map[string]int, len(nr.ReworksBy)+1)
+				for g, n := range nr.ReworksBy {
+					by[g] = n
+				}
+				by[gate]++
+				nr.ReworksBy = by
+			}
 			nr.Feedback = feedback
 		} else {
 			nr.Feedback = ""
@@ -1030,7 +1080,7 @@ func (e *Engine) RefreshRunSOPWith(runID string, opts RefreshSOPOptions) error {
 			reason = "Rewound to update the LOOP"
 		}
 		markLegacyRoutingReplays(&r, reset)
-		stale, _ = resetNodesForRework(&r, reset, rewindTo, recordHumanContext(&r, rewindTo, reason, ""))
+		stale, _ = resetNodesForRework(&r, reset, rewindTo, candidate.gate, recordHumanContext(&r, rewindTo, reason, ""))
 	}
 	// Routing decisions refer to edges of the frozen snapshot; see
 	// refreshBlockers. After a rewind they must all be gone, which the server

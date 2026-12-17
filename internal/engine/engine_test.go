@@ -1606,14 +1606,14 @@ func TestSubmitReworkBudgetExhaustedWaitsForHuman(t *testing.T) {
 	}
 	waitFor(t, s, run.ID, "waiting")
 	current, _ := s.Run(run.ID)
-	if repair := current.Nodes["repair"]; repair.ReworkCount != 1 {
+	if repair := current.Nodes["repair"]; repair.ReworkCount != 1 || repair.ReworksBy["review"] != 1 {
 		t.Fatalf("exactly one upstream rework must happen before the budget is spent: repair reworkCount=%d", repair.ReworkCount)
 	}
 	review := current.Nodes["review"]
 	if review.Status != "waiting_approval" {
 		t.Fatalf("review status = %s", review.Status)
 	}
-	if !strings.Contains(review.Error, "has no rework attempts left") || !strings.Contains(review.Error, "MaxReworks=1") {
+	if !strings.Contains(review.Error, "already done so 1 of 1 times") || !strings.Contains(review.Error, "MaxReworks=1") {
 		t.Fatalf("budget-exhausted rework must explain itself: %q", review.Error)
 	}
 	// A human approval accepts the upstream output and completes the run.

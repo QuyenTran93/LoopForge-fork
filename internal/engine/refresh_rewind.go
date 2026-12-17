@@ -22,6 +22,9 @@ type RewindCandidate struct {
 	NodeID string   `json:"nodeId"`
 	Name   string   `json:"name"`
 	Resets []string `json:"resets"`
+	// gate is the node waiting for approval inside the reset range that sends
+	// the run back, charged one rework like a Reject from that gate.
+	gate string
 }
 
 // RefreshSOPPreview describes, without changing the run, what a LOOP refresh
@@ -284,12 +287,17 @@ func (e *Engine) checkRewindCandidate(r domain.Run, latest domain.WorkflowDefini
 	}
 	// The node waiting for approval is the one sending the run back, exactly as
 	// with Reject, so its rework limit applies too.
+	// Like Reject, only the gate's own reworks of the target (ReworksBy) count.
+	gate := ""
 	for _, node := range wf.Nodes {
 		waiting := r.Nodes[node.ID]
-		if !reset[node.ID] || waiting == nil || waiting.Status != "waiting_approval" || node.MaxReworks <= 0 {
+		if !reset[node.ID] || waiting == nil || waiting.Status != "waiting_approval" {
 			continue
 		}
-		if nr.ReworkCount >= node.MaxReworks {
+		if gate == "" {
+			gate = node.ID
+		}
+		if node.MaxReworks > 0 && gateReworks(r, nodeID, node.ID) >= node.MaxReworks {
 			return RewindCandidate{}, invalid("rework limit reached: %s allows %d reworks", node.ID, node.MaxReworks)
 		}
 	}
@@ -301,7 +309,7 @@ func (e *Engine) checkRewindCandidate(r domain.Run, latest domain.WorkflowDefini
 			trial.Nodes[id] = &cp
 		}
 	}
-	resetNodesForRework(&trial, reset, nodeID, "")
+	resetNodesForRework(&trial, reset, nodeID, gate, "")
 	if b := refreshBlockers(trial, latest); b != nil {
 		return RewindCandidate{}, invalid("Rewinding to %s does not clear what blocks the LOOP update: %s", nodeID, b.message)
 	}
@@ -321,7 +329,7 @@ func (e *Engine) checkRewindCandidate(r domain.Run, latest domain.WorkflowDefini
 	if name == "" {
 		name = nodeID
 	}
-	return RewindCandidate{NodeID: nodeID, Name: name, Resets: resets}, nil
+	return RewindCandidate{NodeID: nodeID, Name: name, Resets: resets, gate: gate}, nil
 }
 
 func workflowNodeByID(wf domain.WorkflowDefinition, id string) (domain.WorkflowNode, bool) {

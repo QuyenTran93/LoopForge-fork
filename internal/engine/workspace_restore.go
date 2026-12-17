@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"agentflow/internal/domain"
@@ -75,10 +76,104 @@ func (e *Engine) StartWorkspaceRestore(id string) (domain.WorkspaceRestoreStatus
 	return e.WorkspaceRestoreStatus(id)
 }
 
+// A large checkpoint can take longer than one workspace-use lease to reach a
+// Runner behind a slow link. The background restore therefore renews its lease
+// and is bounded by inactivity: it stops once no chunk has moved for idle, or
+// after max overall. idle matches the former wall-clock bound, so phases that
+// report no progress (contention waits, the inline restore RPC, the Runner's
+// commit) get at least as long as before.
+type workspaceRestoreTimings struct {
+	idle, max, renew time.Duration
+}
+
+var defaultWorkspaceRestoreTimings = workspaceRestoreTimings{idle: 10 * time.Minute, max: 2 * time.Hour, renew: time.Minute}
+
+func (e *Engine) renewRestoreLease(id, token string, now time.Time) error {
+	if e.restoreLeaseRenewer != nil {
+		return e.restoreLeaseRenewer(id, token, now)
+	}
+	return e.repo.RenewWorkspaceUse(id, token, now)
+}
+
+func (e *Engine) workspaceRestoreTimings() workspaceRestoreTimings {
+	if e.restoreTimings != nil {
+		return *e.restoreTimings
+	}
+	return defaultWorkspaceRestoreTimings
+}
+
+type workspaceTransferProgressKey struct{}
+
+// withWorkspaceTransferProgress lets checkpoint transfers report each chunk
+// that moved, so a progress-bounded caller can keep a slow transfer alive.
+func withWorkspaceTransferProgress(ctx context.Context, report func()) context.Context {
+	return context.WithValue(ctx, workspaceTransferProgressKey{}, report)
+}
+
+func reportWorkspaceTransferProgress(ctx context.Context) {
+	if report, ok := ctx.Value(workspaceTransferProgressKey{}).(func()); ok {
+		report()
+	}
+}
+
+// progressBoundedRestoreContext cancels once no progress was reported for
+// idle, renews the workspace lease every renew interval while it is alive, and
+// cancels when another owner fenced the lease. Other renewal errors (a lock
+// wait or a dropped connection) are retried on the next tick: the lease still
+// has most of its term left, so one failed write must not abort the transfer.
+func (e *Engine) progressBoundedRestoreContext(id, token string) (context.Context, context.CancelFunc) {
+	timings := e.workspaceRestoreTimings()
+	ctx, cancel := context.WithTimeoutCause(context.Background(), timings.max, errWorkspaceRestoreTooLong)
+	var mu sync.Mutex
+	last := time.Now()
+	ctx = withWorkspaceTransferProgress(ctx, func() {
+		mu.Lock()
+		last = time.Now()
+		mu.Unlock()
+	})
+	watchCtx, stopWatch := context.WithCancelCause(ctx)
+	idle := timings.idle
+	tick := min(timings.renew, idle/2)
+	go func() {
+		ticker := time.NewTicker(tick)
+		defer ticker.Stop()
+		renewedAt := time.Now()
+		for {
+			select {
+			case <-watchCtx.Done():
+				return
+			case now := <-ticker.C:
+				mu.Lock()
+				quiet := now.Sub(last)
+				mu.Unlock()
+				if quiet >= idle {
+					stopWatch(errWorkspaceRestoreStalled)
+					return
+				}
+				if now.Sub(renewedAt) >= timings.renew {
+					if err := e.renewRestoreLease(id, token, now.UTC()); err != nil {
+						if errors.Is(err, repo.ErrWorkspaceInUse) {
+							stopWatch(fmt.Errorf("renew workspace restore lease: %w", err))
+							return
+						}
+						log.Printf("renew workspace restore lease %s: %v (retrying)", id, err)
+						continue
+					}
+					renewedAt = now
+				}
+			}
+		}
+	}()
+	return watchCtx, func() { stopWatch(context.Canceled); cancel() }
+}
+
+var (
+	errWorkspaceRestoreStalled = errors.New("workspace restore made no progress; retry")
+	errWorkspaceRestoreTooLong = errors.New("workspace restore exceeded its maximum duration")
+)
+
 func (e *Engine) restoreWorkspaceInBackground(id, token string) {
-	// Workspace-use leases last 15 minutes. Keep the whole operation bounded
-	// below that TTL, including retries while an older Runner RPC finishes.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := e.progressBoundedRestoreContext(id, token)
 	defer cancel()
 	ctx = WithConversationWorkspaceToken(ctx, token, id)
 	var err error
@@ -97,6 +192,9 @@ func (e *Engine) restoreWorkspaceInBackground(id, token string) {
 	}
 	message := ""
 	if err != nil {
+		if cause := context.Cause(ctx); cause != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			err = cause
+		}
 		message = err.Error()
 	}
 	if finishErr := e.repo.FinishWorkspaceRestore(id, token, time.Now().UTC(), message); finishErr != nil {

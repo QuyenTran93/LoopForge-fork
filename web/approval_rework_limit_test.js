@@ -22,7 +22,7 @@ const ctx = {
   workflowStepDisplayName: (_wf, node) => node?.name || node?.id || '',
 };
 vm.createContext(ctx);
-for (const name of ['loopBackStep', 'reworkTarget', 'reworkLimitBlock', 'hardFailureBlock', 'waitingActionButtons', 'reworkLimitQuestionHTML',
+for (const name of ['sendBackSpent', 'loopBackStep', 'reworkTarget', 'reworkLimitBlock', 'hardFailureBlock', 'waitingActionButtons', 'reworkLimitQuestionHTML',
   'approvalQuestionHTML', 'approvalActionScopeHTML', 'approvalActionScopeNoteHTML', 'advancedScriptRecoveryHTML']) vm.runInContext(source(name), ctx);
 assert.match(bundle, /const REWORK_LIMIT_ACTIVITY='Rework budget exhausted; awaiting human decision'/,
   'the card keys off the activity the engine sets');
@@ -94,6 +94,22 @@ const codeQuestion = ctx.approvalQuestionHTML(code.nodes.merge, code, mergeNode,
 assert.match(codeQuestion, /still failed after 3 attempts\.[\s\S]*Run: exit status 1/);
 assert.doesNotMatch(codeQuestion, /second line/, 'only the first line of the error is shown');
 assert.match(ctx.approvalActionScopeHTML(code.nodes.merge, mergeNode, code), /only when the code caused the failure/);
+
+// Once this step has spent its maxReworks, the engine refuses another send
+// back, so neither the failure card nor an ordinary gate offers one.
+const spentRun = failedRun('Run: exit status 1');
+spentRun.nodes.implement.reworksBy = {merge: 5, deliver: 9};
+const spentButtons = ctx.waitingActionButtons('r2', 'merge', spentRun.nodes.merge, mergeNode, spentRun.workflowSnapshot.nodes, spentRun);
+assert.doesNotMatch(spentButtons, /data-reject/, 'no send back once the step spent its own budget');
+assert.match(spentButtons, /data-retry-node/);
+assert.match(ctx.approvalActionScopeHTML(spentRun.nodes.merge, mergeNode, spentRun), /already sent work back to “Implement” 5 of 5 times/);
+const almost = failedRun('Run: exit status 1');
+almost.nodes.implement.reworksBy = {merge: 4, deliver: 9};
+assert.match(ctx.waitingActionButtons('r2', 'merge', almost.nodes.merge, mergeNode, almost.workflowSnapshot.nodes, almost), /data-reject/,
+  'other gates\' reworks do not spend this step\'s budget');
+const ordinary = {...spentRun, nodes: {...spentRun.nodes, merge: {status: 'waiting_approval', attempt: 1}}};
+assert.doesNotMatch(ctx.waitingActionButtons('r2', 'merge', ordinary.nodes.merge, mergeNode, ordinary.workflowSnapshot.nodes, ordinary), /data-reject/,
+  'an ordinary gate with a spent budget offers no send back either');
 
 // A guard that only loops back (rejectTo, no success edge, the LOOP ends at
 // another node) offers no approve, skip or pass: nothing comes after it.

@@ -74,6 +74,16 @@ function loopBackStep(run,nodeId){
   if(!routed(nodeId))return false;
   return nodes.some(n=>n.id!==nodeId&&!continues.has(n.id)&&!String(n.rejectTo||'').trim());
 }
+// sendBackSpent mirrors the engine's reject limit for every gate except a
+// rework-limit gate: once this gate has sent work back maxReworks times
+// (reworksBy on the target), the server refuses another send back, so the
+// card must not offer one.
+function sendBackSpent(run,node,nodeId,target){
+  const limit=Number(node?.maxReworks)||0;
+  if(!target||limit<=0)return null;
+  const used=Number(run?.nodes?.[target.id]?.reworksBy?.[nodeId])||0;
+  return used>=limit?{used,limit}:null;
+}
 function queuedRunActionBlocked(runId){if(cachedRun(runId)?.status!=='queued')return false;toast(lfT('运行正在排队，请先取消排队','This run is queued — cancel the queue first'),'err');return true}
 function waitingActionButtons(runId,nodeId,nr,node,nodes,run=cachedRun(runId),small=true){
   if(!runAcceptsApproval(run)||nr?.status!=='waiting_approval'||runRecoveryKind(nr))return '';
@@ -88,12 +98,14 @@ function waitingActionButtons(runId,nodeId,nr,node,nodes,run=cachedRun(runId),sm
   }
   const failed=hardFailureBlock(nr);
   if(failed){
-    const target=failed.infra?null:reworkTarget(node,nodes,run?.workflowSnapshot);
+    const candidate=failed.infra?null:reworkTarget(node,nodes,run?.workflowSnapshot);
+    const target=sendBackSpent(run,node,nodeId,candidate)?null:candidate;
     const t=target?escapeHTML(target.name):'';
     const back=target?`<button class="button ghost${size}" data-reject="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-target="${escapeHTML(target.id)}" data-target-name="${t}" data-i18n-data>${lfT(`退回「${t}」修复代码`,`Send back to “${t}” to fix the code`,`Trả về “${t}” để sửa code`)}</button>`:'';
     return `<button class="button primary${size}" data-retry-node="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-i18n-data>${lfT('重试此步骤','Retry this step','Thử lại bước này')}</button>${back}${loopBack?'':`<button class="button ghost${size}" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-i18n-data>${lfT('跳过失败，继续下游','Skip the failure and continue','Bỏ qua lỗi, đi tiếp')}</button>`}`;
   }
-  const target=reworkTarget(node,nodes,run?.workflowSnapshot);
+  const candidate=reworkTarget(node,nodes,run?.workflowSnapshot);
+  const target=sendBackSpent(run,node,nodeId,candidate)?null:candidate;
   const rework=target?`<button class="button ghost${size}" data-reject="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-target="${escapeHTML(target.id)}" data-target-name="${escapeHTML(target.name)}" data-i18n-data>${lfT('退回上游「'+escapeHTML(target.name)+'」并重跑后续','Send back to “'+escapeHTML(target.name)+'” and rerun downstream')}</button>`:'';
   const retryLabel=isScriptWorkflowNode(node)?'重试当前节点':'补充信息，重跑当前节点';
   if(loopBack)return `<button class="button primary${size}" data-retry-node="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">${retryLabel}</button>${rework}`;
@@ -314,8 +326,11 @@ function approvalActionScopeNoteHTML(nr,node,run){
   const failed=hardFailureBlock(nr);
   if(failed){
     const target=failed.infra?null:reworkTarget(node,run?.workflowSnapshot?.nodes||[],run?.workflowSnapshot);
+    const spent=sendBackSpent(run,node,node?.id,target);
     const note=failed.infra
       ?lfT('重试会重新执行此步骤。退回上游无法修复执行机器的问题，所以这里不提供。','Retry runs this step again. Sending work back upstream cannot fix a runner problem, so it is not offered here.','Thử lại sẽ chạy lại bước này. Trả việc về bước trước không sửa được lỗi máy chạy nên không có nút đó ở đây.')
+      :spent
+        ?lfT(`重试会重新执行此步骤。此步骤已退回「${escapeHTML(target.name)}」${spent.used}/${spent.limit} 次，不能再退回。`,`Retry runs this step again. This step has already sent work back to “${escapeHTML(target.name)}” ${spent.used} of ${spent.limit} times, so it cannot send it back again.`,`Thử lại sẽ chạy lại bước này. Bước này đã trả việc về “${escapeHTML(target.name)}” ${spent.used}/${spent.limit} lần nên không trả về được nữa.`)
       :target
         ?lfT(`重试会重新执行此步骤。只有当失败是代码造成的（例如测试失败）时，才退回「${escapeHTML(target.name)}」。`,`Retry runs this step again. Send back to “${escapeHTML(target.name)}” only when the code caused the failure (for example, failing tests).`,`Thử lại sẽ chạy lại bước này. Chỉ trả về “${escapeHTML(target.name)}” khi lỗi do code gây ra (ví dụ test fail).`)
         :lfT('重试会重新执行此步骤。','Retry runs this step again.','Thử lại sẽ chạy lại bước này.');

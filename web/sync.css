@@ -431,3 +431,23 @@
 .schedule-latest-btn[data-tone="info"] { color:var(--hui-info);border-color:color-mix(in srgb,var(--hui-info) 30%,var(--hui-border));background:color-mix(in srgb,var(--hui-info) 8%,var(--hui-surface)); }
 .schedule-latest-btn[data-tone="success"] { color:var(--hui-success);border-color:color-mix(in srgb,var(--hui-success) 30%,var(--hui-border));background:color-mix(in srgb,var(--hui-success) 8%,var(--hui-surface)); }
 .schedule-latest-btn[data-tone="error"] { color:var(--hui-error);border-color:color-mix(in srgb,var(--hui-error) 30%,var(--hui-border));background:color-mix(in srgb,var(--hui-error) 8%,var(--hui-surface)); }
+/* Dependency blockers of a trigger job / execution: A waits for B (dispatched / stuck / reruns). */
+.schedule-dependency-card { display:flex;flex-direction:column;gap:6px;margin-top:6px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--hui-info,#2563eb) 28%,var(--line));border-left:3px solid var(--hui-info,#2563eb);border-radius:7px;background:color-mix(in srgb,var(--hui-info,#2563eb) 5%,var(--panel));font-size:10.5px;color:var(--text); }
+.schedule-dependency-title { color:var(--hui-info,#2563eb);font-size:11px; }
+.schedule-dependency-row { display:flex;flex-direction:column;gap:2px;min-width:0; }
+.schedule-dependency-head { display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0; }
+.schedule-dependency-head b { overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0; }
+.schedule-dependency-prereqs { margin:0;padding-left:18px;display:flex;flex-direction:column;gap:2px; }
+.schedule-dependency-prereqs li small { color:var(--muted-2); }
+.schedule-dependency-tag { display:inline-flex;align-items:center;gap:4px;margin-left:6px;padding:0 6px;border-radius:999px;font-size:10px;line-height:16px;border:1px solid var(--line);color:var(--muted-2); }
+.schedule-dependency-tag.is-promoted { color:var(--hui-success,#15803d);border-color:color-mix(in srgb,var(--hui-success,#15803d) 35%,var(--line)); }
+.schedule-dependency-tag.is-stuck { color:var(--warn,#b54708);border-color:color-mix(in srgb,var(--warn,#b54708) 35%,var(--line)); }
+.schedule-dependency-tag.is-rerun { margin-left:0;color:var(--hui-info,#2563eb);border-color:color-mix(in srgb,var(--hui-info,#2563eb) 35%,var(--line)); }
+.schedule-dependency-run { padding:0;border:0;background:none;color:inherit;font:inherit;text-decoration:underline;cursor:pointer; }
+.schedule-dependency-more { color:var(--muted-2); }
+/* Deferred LOOP: waits for prerequisites and reruns on its own; not an error. */
+.issue-deferral { display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px; }
+.issue-outcome.deferred { border-color:color-mix(in srgb,var(--hui-info,#2563eb) 30%,var(--line));background:color-mix(in srgb,var(--hui-info,#2563eb) 7%,var(--panel)); }
+.issue-outcome.deferred b { color:var(--hui-info,#2563eb); }
+.issue-progress-cell.deferred { color:var(--hui-info,#2563eb); }
+.status.deferred { background:color-mix(in srgb,var(--hui-info,#2563eb) 14%,transparent);color:var(--hui-info,#2563eb); }

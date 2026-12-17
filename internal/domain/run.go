@@ -214,6 +214,11 @@ type NodeRun struct {
 	// artifact router whose original role configuration was not recorded.
 	LegacyRoutingReplay bool `json:"legacyRoutingReplay,omitempty"`
 
+	// ReworksBy counts, per gate node, how often that gate sent this node
+	// back. Each gate spends its own MaxReworks budget, so one gate cannot
+	// use up the reworks another gate is still entitled to.
+	ReworksBy map[string]int `json:"reworksBy,omitempty"`
+
 	// Stream cursors are message-scoped; pending usage is already included in
 	// Usage until a session result replaces it with authoritative totals.
 	UsageStreamCursors map[string]TokenUsage `json:"usageStreamCursors,omitempty"`

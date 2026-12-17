@@ -74,8 +74,30 @@ func TestRunOpsApproveRejectRetryDecline(t *testing.T) {
 		"after": {NodeID: "after", Status: "pending"},
 	}
 	cvEPutRun(t, e, limit)
-	if err := e.Reject(limit.ID, domain.RejectRequest{NodeID: "gate"}); err == nil || !strings.Contains(err.Error(), "limit") {
+	// The total ReworkCount does not spend this gate's budget: only reworks
+	// this gate asked for do.
+	if err := e.rejectWithinBudget(limit.ID, domain.RejectRequest{NodeID: "gate"}); err != nil {
+		t.Fatalf("reworks from other gates spent this gate's budget: %v", err)
+	}
+
+	spent := base
+	spent.ID, spent.Status = "ops-limit-spent", "waiting"
+	spent.Nodes = map[string]*domain.NodeRun{
+		"fix":   {NodeID: "fix", Status: "succeeded", ReworkCount: 2, ReworksBy: map[string]int{"gate": 2}},
+		"gate":  {NodeID: "gate", Status: "waiting_approval"},
+		"after": {NodeID: "after", Status: "pending"},
+	}
+	cvEPutRun(t, e, spent)
+	if err := e.rejectWithinBudget(spent.ID, domain.RejectRequest{NodeID: "gate"}); err == nil || !strings.Contains(err.Error(), "limit") {
 		t.Fatalf("rework limit = %v", err)
+	}
+	// An operator may still send the work back; it counts against the gate.
+	if err := e.Reject(spent.ID, domain.RejectRequest{NodeID: "gate", Reason: "one more"}); err != nil {
+		t.Fatalf("human send back over budget: %v", err)
+	}
+	got, _ = e.repo.RunState(spent.ID)
+	if fix := got.Nodes["fix"]; fix.Status != "pending" || fix.ReworkCount != 3 || fix.ReworksBy["gate"] != 3 {
+		t.Fatalf("human send back = %+v", fix)
 	}
 
 	retry := base

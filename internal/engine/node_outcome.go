@@ -67,7 +67,7 @@ func (e *Engine) nodeFailedAt(runID string, node domain.WorkflowNode, attempt, g
 		nr.Error = err.Error()
 		nr.RecoveryState = domain.RunRecoveryForError(err)
 		nr.FinishedAt = time.Now().UTC()
-		reworkBudget := node.RejectTo != "" && r.Nodes[node.RejectTo] != nil && r.Nodes[node.RejectTo].ReworkCount >= max(1, node.MaxReworks)
+		reworkBudget := node.RejectTo != "" && r.Nodes[node.RejectTo] != nil && gateReworks(*r, node.RejectTo, node.ID) >= max(1, node.MaxReworks)
 		if shouldRetryFailedAttempt(node, nr.Attempt, err) && !gateReworkReject(allowReject, nr) {
 			// The retry gets a clean workspace, so carry the concrete failure into
 			// {{feedback}} instead of making the next attempt rediscover it.
@@ -84,7 +84,7 @@ func (e *Engine) nodeFailedAt(runID string, node domain.WorkflowNode, attempt, g
 			nr.Status = "waiting_approval"
 			nr.RecoveryState = domain.RunRecoveryNone
 			nr.Activity = "Rework budget exhausted; awaiting human decision"
-			nr.Error = fmt.Sprintf("Upstream node %s has no rework attempts left (MaxReworks=%d); cannot reject again. Awaiting human decision (approve = accept current result and continue downstream). Agent reason: %s", node.RejectTo, max(1, node.MaxReworks), err.Error())
+			nr.Error = fmt.Sprintf("This step asked to send the work back to %s, but it has already done so %d of %d times (MaxReworks=%d), so automatic rework stopped. Send back gives %s one more rework; approve accepts the current result and continues downstream. Agent reason: %s", node.RejectTo, gateReworks(*r, node.RejectTo, node.ID), max(1, node.MaxReworks), max(1, node.MaxReworks), node.RejectTo, err.Error())
 			e.event(r, node.ID, "gate.waiting", "Rework budget exhausted; awaiting human decision: "+err.Error())
 		} else if !configurationFailure && hardFailureRoutesToHuman(node, r.WorkflowSnapshot) {
 			// Opt-in: node onFailure=human, or SOP HardFailureHuman when the
@@ -126,7 +126,7 @@ func (e *Engine) nodeFailedAt(runID string, node domain.WorkflowNode, attempt, g
 			rejectFrom.Status = "failed"
 		}
 		req := domain.RejectRequest{NodeID: node.ID, TargetID: node.RejectTo, Reason: "Automatic reject after node failure: " + err.Error()}
-		if rejectErr := e.Reject(runID, req, rejectFrom); rejectErr != nil {
+		if rejectErr := e.rejectWithinBudget(runID, req, rejectFrom); rejectErr != nil {
 			log.Printf("automatically reject run %s node %s: %v", runID, node.ID, rejectErr)
 		}
 	}

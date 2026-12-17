@@ -24,11 +24,32 @@ function reworkTarget(node,nodes,workflow){
   if(!id)return null;
   return {id,name:workflowStepDisplayName(workflow,(nodes||[]).find(n=>n.id===id))||id};
 }
+// reworkLimitBlock describes a gate parked because it asked for rework after
+// spending its own MaxReworks budget (engine nodeFailedAt). The gate's verdict
+// is still "send it back", so the card leads with that choice instead of
+// showing the agent's fix instructions as if the person had to apply them.
+const REWORK_LIMIT_ACTIVITY='Rework budget exhausted; awaiting human decision';
+function reworkLimitBlock(run,nodeId,nr,node){
+  if(nr?.status!=='waiting_approval'||nr.activity!==REWORK_LIMIT_ACTIVITY)return null;
+  const nodes=run?.workflowSnapshot?.nodes||[];
+  const def=node||nodes.find(n=>n.id===nodeId);
+  const target=reworkTarget(def,nodes,run?.workflowSnapshot);
+  if(!target)return null;
+  const limit=Math.max(1,Number(def?.maxReworks)||0);
+  const used=Number(run?.nodes?.[target.id]?.reworksBy?.[nodeId])||limit;
+  return {target,used,limit,stepName:workflowStepDisplayName(run?.workflowSnapshot,def)||nodeId};
+}
 function queuedRunActionBlocked(runId){if(cachedRun(runId)?.status!=='queued')return false;toast(lfT('运行正在排队，请先取消排队','This run is queued — cancel the queue first'),'err');return true}
 function waitingActionButtons(runId,nodeId,nr,node,nodes,run=cachedRun(runId),small=true){
   if(!runAcceptsApproval(run)||nr?.status!=='waiting_approval'||runRecoveryKind(nr))return '';
   const size=small?' small':'';
   if(turnsExhausted(nr))return `<button class="button primary${size}" data-retry-node="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">重试本节点</button><button class="button danger-outline${size}" data-decline-retry="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">不重试</button>`;
+  const limited=reworkLimitBlock(run,nodeId,nr,node);
+  if(limited){
+    const t=escapeHTML(limited.target.name);
+    const fix=escapeHTML(String(nr?.gateResult?.actionRequired||'').trim());
+    return `<button class="button primary${size}" data-reject="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-target="${escapeHTML(limited.target.id)}" data-target-name="${t}" data-default-reason="${fix}" data-i18n-data>${lfT(`让「${t}」再修一次`,`Let “${t}” fix it once more`,`Cho “${t}” sửa thêm một lần`)}</button><button class="button danger-outline${size}" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-i18n-data>${lfT('仍接受当前结果，继续下游','Accept the current result anyway','Vẫn chấp nhận kết quả hiện tại')}</button>`;
+  }
   const target=reworkTarget(node,nodes,run?.workflowSnapshot);
   const rework=target?`<button class="button ghost${size}" data-reject="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-target="${escapeHTML(target.id)}" data-target-name="${escapeHTML(target.name)}" data-i18n-data>${lfT('退回上游「'+escapeHTML(target.name)+'」并重跑后续','Send back to “'+escapeHTML(target.name)+'” and rerun downstream')}</button>`:'';
   const retryLabel=isScriptWorkflowNode(node)?'重试当前节点':'补充信息，重跑当前节点';
@@ -181,7 +202,24 @@ function clarificationEvidenceHTML(run,kind='approval'){
   const cls=kind==='run'?'run-meta-chip run-clarification-evidence':'approval-clarification';
   return `<span class="${cls}" data-i18n-data>${label}${clarification.revision?` · <code>${escapeHTML(clarification.revision)}</code>`:''}</span>`;
 }
+function reworkLimitQuestionHTML(limited,nr,run,nodeId){
+  const gate=nr?.gateResult||{};
+  const step=escapeHTML(limited.stepName),t=escapeHTML(limited.target.name);
+  const summary=String(gate.summary||'').trim();
+  const items=(gate.findings||[]).filter(f=>!/^info$/i.test(String(f.severity||''))).map(f=>String(f.title||'').trim()).filter(Boolean);
+  return `<div class="approval-question">
+    <b data-i18n-data>${lfT('为什么停下','Why this stopped','Vì sao dừng lại')}</b>
+    <p data-i18n-data>${lfT(`「${step}」发现问题，想退回「${t}」修复；但它已退回过 ${limited.used}/${limited.limit} 次，自动返工已停止。不需要你自己修改代码，只需决定是否再给一次修复机会。`,
+      `“${step}” found problems and wants to send the work back to “${t}”, but it has already done so ${limited.used} of ${limited.limit} times, so automatic rework stopped. You don't need to fix anything yourself: decide whether to give it one more try.`,
+      `“${step}” tìm thấy lỗi và muốn trả việc về “${t}” để sửa, nhưng đã trả về ${limited.used}/${limited.limit} lần nên việc tự sửa dừng lại. Bạn không cần tự sửa code, chỉ cần quyết định có cho sửa thêm một lần nữa không.`)}</p>
+    ${items.length?`<div><b data-i18n-data>${lfT('需要修复的问题','Problems to fix','Lỗi cần sửa')}</b><ul class="callout-findings" data-i18n-data>${items.map(item=>`<li>${escapeHTML(item)}</li>`).join('')}</ul></div>`:''}
+    ${summary?`<div class="approval-summary"><b data-i18n-data>${lfT('结果摘要','Result summary','Tóm tắt kết quả')}</b><p data-i18n-data>${escapeHTML(summary)}</p></div>`:''}
+    ${nodeApproversHTML(run,nodeId)}
+  </div>`;
+}
 function approvalQuestionHTML(nr,run,node,nodeId=node?.id){
+  const limited=reworkLimitBlock(run,nodeId,nr,node);
+  if(limited)return reworkLimitQuestionHTML(limited,nr,run,nodeId);
   const gate=nr?.gateResult;
   const requested=String(gate?.actionRequired||'').trim();
   const exhausted=turnsExhausted(nr);
@@ -199,7 +237,14 @@ function approvalQuestionHTML(nr,run,node,nodeId=node?.id){
     ${clarificationEvidenceHTML(run)}
   </div>`;
 }
-function approvalActionScopeHTML(nr,node){
+function approvalActionScopeHTML(nr,node,run){
+  const limited=reworkLimitBlock(run,node?.id,nr,node);
+  if(limited){
+    const t=escapeHTML(limited.target.name);
+    return `<p class="approval-action-scope" data-i18n-data>${lfT(`再修一次：把上面的问题和修复说明交给「${t}」，并重跑它之后的步骤。接受当前结果：带着这些问题继续下游。`,
+      `Fix once more sends the problems above and the fix instructions to “${t}” and reruns the steps after it. Accepting continues downstream with these problems unfixed.`,
+      `Sửa thêm một lần: gửi các lỗi ở trên và hướng dẫn sửa cho “${t}”, rồi chạy lại các bước sau nó. Chấp nhận: đi tiếp mà các lỗi này vẫn còn.`)}</p>`;
+  }
   const note=turnsExhausted(nr)
     ? lfT('重试会重新执行此步骤。选择不重试会将其标记为失败。','Retry runs this step again. Declining marks it as failed.')
     : isScriptWorkflowNode(node)
@@ -431,7 +476,7 @@ function humanDecisionPanelHTML(runId,nodeId,nr,node,nodes,run=cachedRun(runId))
   if(run&&!run.pauseRequested&&runRecoveryKind(nr))return failedNodeRecoveryCalloutHTML(runId,node||{id:nodeId},nr,{run});
   const field=isScriptWorkflowNode(node)?'':humanContextFieldHTML(nr?.gateResult?.actionRequired||nr?.gateResult?.findings?.length||node?.taskPrompt);
   const buttons=waitingActionButtons(runId,nodeId,nr,node,nodes,run);
-  const actions=!nodeDecisionBlock(run,nodeId)?(buttons?`${field}<div class="ap-buttons">${buttons}</div>${approvalActionScopeHTML(nr,node)}`:''):runReadOnlyHTML(run,nodeId);
+  const actions=!nodeDecisionBlock(run,nodeId)?(buttons?`${field}<div class="ap-buttons">${buttons}</div>${approvalActionScopeHTML(nr,node,run)}`:''):runReadOnlyHTML(run,nodeId);
   return `<div class="human-decision" data-human-context-root>${approvalQuestionHTML(nr,run,node,nodeId)}${approvalReviewLinksHTML(run,node)}${actions}${humanGateSectionsHTML(nr)}</div>`;
 }
 function failedNodeId(run){
@@ -671,8 +716,8 @@ function approvalCalloutHTML(node,nr,nodes,run=state.activeRun){
   const nodeTitle=escapeHTML(node?.name||node?.id||'当前节点');
   const gate=nr?.gateResult;
   const buttons=waitingActionButtons(run?.id||'',node?.id||'',nr,node,nodes,run,false);
-  const title=turnsExhausted(nr)?'对话轮次已用尽':(gate?.decision==='human'?'等待人工确认':'需要人工判断');
-  const actions=!nodeDecisionBlock(run,node?.id)?(buttons?`${field}<div class="ap-buttons">${buttons}</div>${approvalActionScopeHTML(nr,node)}`:''):runReadOnlyHTML(run,node?.id);
+  const title=turnsExhausted(nr)?'对话轮次已用尽':reworkLimitBlock(run,node?.id,nr,node)?lfT('自动返工次数已用完','Automatic rework limit reached','Đã hết lượt tự sửa'):(gate?.decision==='human'?'等待人工确认':'需要人工判断');
+  const actions=!nodeDecisionBlock(run,node?.id)?(buttons?`${field}<div class="ap-buttons">${buttons}</div>${approvalActionScopeHTML(nr,node,run)}`:''):runReadOnlyHTML(run,node?.id);
   const approvalKey=JSON.stringify([node?.id,nr?.attempt||0,nr?.reworkCount||0,gate?.decision||'']);
   return `<div class="approval-callout human" data-human-context-root data-run-approval="${escapeHTML(approvalKey)}"><div class="callout-head"><div class="callout-title-row"><span class="callout-badge human">待确认</span><b class="callout-title">${title}</b><span class="callout-node-name">${lfT('步骤：','Step: ')}<b data-i18n-data>${nodeTitle}</b></span></div></div>${approvalQuestionHTML(nr,run,node,node?.id)}${approvalReviewLinksHTML(run,node)}${actions}${humanGateSectionsHTML(nr)}</div>`;
 }
@@ -788,7 +833,7 @@ async function cancelRunFlow(runId){
   try{await api(`/api/runs/${encodeURIComponent(runId)}/cancel`,{method:'POST'});toast('流程已取消','ok');await renderApprovals()}catch(e){toast(e.message,'err')}
 }
 async function approveRun(runId,nodeId,fromEl){if(queuedRunActionBlocked(runId))return;const run=cachedRun(runId),node=run?.nodes?.[nodeId];if(!runAcceptsApproval(run)||(node&&(node.status!=='waiting_approval'||runRecoveryKind(node)||turnsExhausted(node))))return toast(lfT('当前节点需要恢复或已经处理。请刷新运行。','This step needs recovery or has already been handled. Refresh the run.'),'err');try{await api(`/api/runs/${encodeURIComponent(runId)}/approve`,{method:'POST',body:JSON.stringify(withHumanContext({nodeId,context:readHumanContext(fromEl)}))});toast('已批准，流程继续','ok');await renderApprovals();if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}}
-async function rejectRun(runId,nodeId,fromEl){if(queuedRunActionBlocked(runId))return;const target=String(fromEl?.dataset?.target||'').trim(),targetName=String(fromEl?.dataset?.targetName||target).trim();if(!target)return toast(lfT('当前节点没有配置上游返工目标','This step has no upstream step to send work back to'),'err');const reason=await afPrompt({title:lfT(`退回上游「${targetName}」重做`,`Send work back to “${targetName}”`),titleData:true,message:lfT(`将重置「${targetName}」及其全部下游节点。请输入返工原因：`,`This resets “${targetName}” and everything after it. Enter the reason:`),messageData:true,defaultValue:lfT('验证未通过，请上游修复后重新提交','Verification failed — fix it upstream and resubmit')});if(reason===null||reason===undefined)return;try{await api(`/api/runs/${runId}/reject`,{method:'POST',body:JSON.stringify(withHumanContext({nodeId,targetId:target,reason,context:readHumanContext(fromEl)}))});toast(lfT(`已退回「${targetName}」，开始重跑后续流程`,`Sent back to “${targetName}”. Rerunning downstream`),'ok',undefined,{data:true});await renderApprovals();if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}}
+async function rejectRun(runId,nodeId,fromEl){if(queuedRunActionBlocked(runId))return;const target=String(fromEl?.dataset?.target||'').trim(),targetName=String(fromEl?.dataset?.targetName||target).trim();if(!target)return toast(lfT('当前节点没有配置上游返工目标','This step has no upstream step to send work back to'),'err');const reason=await afPrompt({title:lfT(`退回上游「${targetName}」重做`,`Send work back to “${targetName}”`),titleData:true,message:lfT(`将重置「${targetName}」及其全部下游节点。请输入返工原因：`,`This resets “${targetName}” and everything after it. Enter the reason:`),messageData:true,multiline:!!fromEl?.dataset?.defaultReason,defaultValue:String(fromEl?.dataset?.defaultReason||'').trim()||lfT('验证未通过，请上游修复后重新提交','Verification failed — fix it upstream and resubmit')});if(reason===null||reason===undefined)return;try{await api(`/api/runs/${runId}/reject`,{method:'POST',body:JSON.stringify(withHumanContext({nodeId,targetId:target,reason,context:readHumanContext(fromEl)}))});toast(lfT(`已退回「${targetName}」，开始重跑后续流程`,`Sent back to “${targetName}”. Rerunning downstream`),'ok',undefined,{data:true});await renderApprovals();if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}}
 function approvalStatusBadgeHTML(paused){
   const [tone,icon,label]=paused?['neutral','pause','已暂停']:['warn','pending-review','待确认'];
   return `<span class="hui-badge" data-tone="${tone}" data-stage-icon="${icon}">${huiIcon(icon)}<span class="hui-badge-label">${label}</span></span>`;

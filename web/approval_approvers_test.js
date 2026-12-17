@@ -17,11 +17,12 @@ function context(currentUser) {
     lfT: zh => zh, escapeHTML: v => String(v), scopedRuns: r => r,
     turnsExhausted: () => false, clarificationEvidenceHTML: () => '',
     REWORK_LIMIT_ACTIVITY: 'Rework budget exhausted; awaiting human decision', workflowStepDisplayName: () => '',
+    HARD_FAILURE_ACTIVITY: 'Execution failed; awaiting human decision', INFRA_FAILURE_PATTERN: /$^/,
   };
   vm.createContext(ctx);
   for (const name of ['userById', 'userDisplay', 'approverRoleOptions', 'approverUserIds', 'approverRoles', 'approversDesignated',
     'approversText', 'approversAllow', 'waitingNodeId', 'runWriteProjectId', 'runDecisionBlock', 'canDecideRun', 'nodeApprovers',
-    'nodeDecisionBlock', 'nodeApproversHTML', 'runReadOnlyHTML', 'approvalItems', 'reworkTarget', 'reworkLimitBlock', 'approvalQuestionHTML',
+    'nodeDecisionBlock', 'nodeApproversHTML', 'runReadOnlyHTML', 'approvalItems', 'reworkTarget', 'reworkLimitBlock', 'hardFailureBlock', 'approvalQuestionHTML',
     'flowApproverCandidates']) vm.runInContext(source(name), ctx);
   return ctx;
 }

@@ -340,11 +340,13 @@ func (e *Engine) pass(runID, nodeID, humanContext string, expected ...NodeExpect
 	return e.persistControlDecision(runID, r, len(expected) > 0)
 }
 
-// Reject is an operator's decision. It may send work back even after the
-// gate has spent its MaxReworks budget: that budget only stops agents from
-// looping with nobody watching, and the human gate it opens offers this very
-// action. The rework still counts against the gate, so the next agent verdict
-// asking for rework parks on a human again instead of looping.
+// Reject is an operator's decision. On a gate parked because its agent asked
+// for rework after spending the gate's MaxReworks budget, the operator may
+// send the work back once more: the budget only stops agents from looping
+// with nobody watching, and that parked gate offers this very action. The
+// rework still counts against the gate, so the next agent verdict asking for
+// rework parks on a human again. Every other gate keeps its budget, so a
+// failed step cannot be sent upstream without limit.
 func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...NodeExpectation) error {
 	return e.reject(runID, req, false, expected...)
 }
@@ -402,8 +404,9 @@ func (e *Engine) reject(runID string, req domain.RejectRequest, enforceBudget bo
 	if r.Nodes[target] == nil {
 		return fmt.Errorf("reject target not found")
 	}
+	override := !enforceBudget && r.Nodes[req.NodeID] != nil && r.Nodes[req.NodeID].Status == "waiting_approval" && r.Nodes[req.NodeID].Activity == reworkLimitActivity
 	for _, n := range wf.Nodes {
-		if enforceBudget && n.ID == req.NodeID && n.MaxReworks > 0 && gateReworks(r, target, n.ID) >= n.MaxReworks {
+		if !override && n.ID == req.NodeID && n.MaxReworks > 0 && gateReworks(r, target, n.ID) >= n.MaxReworks {
 			return fmt.Errorf("rework limit reached")
 		}
 	}

@@ -39,7 +39,8 @@ type RefreshSOPPreview struct {
 	RewindCandidates []RewindCandidate `json:"rewindCandidates"`
 	DefaultRewindTo  string            `json:"defaultRewindTo"`
 	// RewindUnavailable explains why no rewind is offered for a run that is
-	// blocked by a routing decision (for example a reclaimed workspace).
+	// blocked by a routing decision (for example a reclaimed workspace with
+	// no saved checkpoint).
 	RewindUnavailable string `json:"rewindUnavailable,omitempty"`
 }
 
@@ -169,10 +170,11 @@ func (e *Engine) refreshBlockedError(r domain.Run, latest domain.WorkflowDefinit
 	if !b.rewindable() {
 		return fmt.Errorf("%s", b.message)
 	}
-	// Offer exactly what the GET preview offers: a reclaimed workspace makes
-	// every rewind fail with workspace_reclaimed, so no candidate is listed.
+	// Offer exactly what the GET preview offers: a reclaimed workspace without
+	// a saved checkpoint makes every rewind fail with workspace_reclaimed, so
+	// no candidate is listed. A saved checkpoint is restored by the rewind.
 	candidates, def, unavailable := []RewindCandidate{}, "", ""
-	if !r.WorkspaceCleanedAt.IsZero() {
+	if e.reclaimedWithoutCheckpoint(r) {
 		unavailable = rewindUnavailableReclaimed
 	} else {
 		candidates, def = e.rewindCandidates(r, latest)
@@ -192,7 +194,14 @@ func (e *Engine) refreshBlockedError(r domain.Run, latest domain.WorkflowDefinit
 	return err
 }
 
-const rewindUnavailableReclaimed = "The run workspace has been reclaimed; rerun from a node first to restore it, then update the LOOP"
+const rewindUnavailableReclaimed = "The run workspace has been reclaimed and has no saved checkpoint; rerun from a node first to restore it, then update the LOOP"
+
+// reclaimedWithoutCheckpoint applies RetryContext's rule for a reclaimed run:
+// only a saved workspace checkpoint can bring the workspace back, so a rewind
+// is offered and allowed only when one exists.
+func (e *Engine) reclaimedWithoutCheckpoint(r domain.Run) bool {
+	return !r.WorkspaceCleanedAt.IsZero() && !e.hasSavedWorkspaceCheckpoint(r.ID)
+}
 
 // RefreshSOPPreview reports what RefreshRunSOP would do for the run without
 // taking a lease or writing anything.
@@ -222,7 +231,7 @@ func (e *Engine) RefreshSOPPreview(runID string) (RefreshSOPPreview, error) {
 	if !b.rewindable() {
 		return p, nil
 	}
-	if !r.WorkspaceCleanedAt.IsZero() {
+	if e.reclaimedWithoutCheckpoint(r) {
 		p.RewindUnavailable = rewindUnavailableReclaimed
 		return p, nil
 	}

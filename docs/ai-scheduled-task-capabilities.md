@@ -32,3 +32,7 @@
 触发配置仍可用于按状态扫描需求、执行基线门禁后自动派发 LOOP；AI 定时任务也可以按其提示词主动调用 LOOP。执行权限调整不依赖数据库迁移或实际环境变更。
 
 触发配置会跳过仍有未完成前置需求或子需求（`unmetPrerequisites` 非空）的需求：不派发、不占 `maxDispatch` 名额、不记 blocker，任务也不会因此进入 `waiting`；前置需求变为 `done`/`closed` 后，下一次执行自然会派发它。因此无依赖的需求先跑，依赖它们的需求在后续执行中依次跑。按计划拆分的需求建议把 `issueStatuses` 设为 `["todo"]`（默认包含 `backlog`），详见 [issue-dependencies.md](issue-dependencies.md)。
+
+触发配置可选 `promotePrerequisites`（默认 `false`，仅触发配置）：开启后，若匹配的需求在等待未完成的前置需求，任务会在同一次执行里先派发可启动的前置需求（最深的优先，其后按编号；`backlog` 的前置需求也会被启动，需项目负责人接受），再派发普通需求；两者共享 `maxDispatch`，并受基线门禁约束。无法派发的前置需求（运行中、失败、待审批等）记入 blocker 的 `stuck`，已派发的记入 `promoted`。
+
+Agent 在 LOOP 中发现前置需求缺失时可用 `defer` 决策（`waitFor`）结束本次运行：任务记为 `deferred`，需求回到 `todo`，前置需求完成后由触发配置（一个周期内，`issueStatuses` 需含 `todo`）或 `autoDispatch`（30 秒内）自动重跑一次，复用原工作分支；连续第 3 次推迟会转为人工处理。详见 [issue-dependencies.md](issue-dependencies.md)。

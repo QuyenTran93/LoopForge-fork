@@ -735,7 +735,8 @@ async function realignBaseline(runId){
   }catch(e){toast(e.message,'err')}
 }
 function scheduleBlockerHTML(j){
-  const blockers=Array.isArray(j.blockers)?j.blockers:[];
+  // Dependency blockers (kind=dependency) get their own section; this card is baseline-only.
+  const blockers=(Array.isArray(j.blockers)?j.blockers:[]).filter(b=>b&&b.kind!=='dependency');
   if(j.lastStatus!=='waiting'||!blockers.length)return '';
   const rows=blockers.map(b=>{
     const since=b.since?` · 已暂停 ${relativeTime(b.since)}`:'';

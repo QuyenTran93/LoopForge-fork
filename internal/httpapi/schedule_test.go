@@ -122,6 +122,37 @@ func TestScheduleJobCRUD(t *testing.T) {
 			t.Fatalf("maxDispatch update: response=%d stored=%d want=%d", updated.MaxDispatch, stored.MaxDispatch, limit)
 		}
 	}
+	if created.PromotePrerequisites || custom.PromotePrerequisites {
+		t.Fatalf("promotePrerequisites must default to false: %+v", custom)
+	}
+	for _, promote := range []bool{true, false} {
+		updated := requestJSON[domain.ScheduleJob](t, h, http.MethodPut, "/api/schedule-jobs", map[string]any{
+			"id": custom.ID, "name": custom.Name, "workflowId": custom.WorkflowID, "promotePrerequisites": promote,
+		}, http.StatusOK)
+		stored, _ := st.ScheduleJob(custom.ID)
+		if updated.PromotePrerequisites != promote || stored.PromotePrerequisites != promote {
+			t.Fatalf("promotePrerequisites update: response=%v stored=%v want=%v", updated.PromotePrerequisites, stored.PromotePrerequisites, promote)
+		}
+	}
+	requestJSON[domain.ScheduleJob](t, h, http.MethodPut, "/api/schedule-jobs", map[string]any{
+		"id": custom.ID, "name": custom.Name, "workflowId": custom.WorkflowID, "promotePrerequisites": true,
+	}, http.StatusOK)
+	kept := requestJSON[domain.ScheduleJob](t, h, http.MethodPut, "/api/schedule-jobs", map[string]any{
+		"id": custom.ID, "name": custom.Name, "workflowId": custom.WorkflowID,
+	}, http.StatusOK)
+	if stored, _ := st.ScheduleJob(custom.ID); !kept.PromotePrerequisites || !stored.PromotePrerequisites {
+		t.Fatalf("save without promotePrerequisites reset the saved flag: response=%v stored=%v", kept.PromotePrerequisites, stored.PromotePrerequisites)
+	}
+	requestJSON[domain.ScheduleJob](t, h, http.MethodPut, "/api/schedule-jobs", map[string]any{
+		"id": custom.ID, "name": custom.Name, "workflowId": custom.WorkflowID, "promotePrerequisites": false,
+	}, http.StatusOK)
+	aiPromote := requestJSON[domain.ScheduleJob](t, h, http.MethodPut, "/api/schedule-jobs", map[string]any{
+		"id": promptOnly.ID, "name": promptOnly.Name, "assistantPrompt": promptOnly.AssistantPrompt,
+		"skipDispatch": true, "promotePrerequisites": true,
+	}, http.StatusOK)
+	if stored, _ := st.ScheduleJob(promptOnly.ID); aiPromote.PromotePrerequisites || stored.PromotePrerequisites {
+		t.Fatalf("AI job kept promotePrerequisites: %+v", stored)
+	}
 	jobs := requestJSON[[]domain.ScheduleJob](t, h, http.MethodGet, "/api/schedule-jobs", nil, http.StatusOK)
 	if len(jobs) != 2 {
 		t.Fatalf("unexpected schedule jobs: %+v", jobs)

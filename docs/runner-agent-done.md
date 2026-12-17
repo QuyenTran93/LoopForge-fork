@@ -39,6 +39,24 @@ If the agent emitted its result but never called `submit_gate_result`, the
 task still completes after the drain. The engine finds no gate and takes the
 existing path: it resumes the same CLI session and asks the agent to submit one.
 
+## Gate decisions
+
+The node decision is read from the gate file written by `submit_gate_result`.
+The decisions are `pass`, `rework`, `fail`, `human` and `defer`.
+
+- `defer` means "a prerequisite requirement is not done yet; end this run and
+  rerun it when it is". It needs `reason` and `waitFor` (1–10 LoopForge issue
+  ids `issue-…` or `#n` numbers of the same project) and is forbidden for the
+  other decisions. The engine accepts it only for a run bound to an issue with
+  at least one unfinished `waitFor` entry, and at most 3 times in a row;
+  otherwise it turns it into `human`. See
+  [issue-dependencies.md](issue-dependencies.md#deferring-and-rerunning-automatically).
+- **Runner version:** the gate MCP server (`agentflow-gate-mcp`) ships with the
+  runner. Only runners at `0.13.7` or above (`RunnerVersionGateDefer`) accept
+  `defer`; the engine lists `defer` in the node instruction only for those
+  runners. An older runner keeps the four original decisions, so upgrade the
+  runner before relying on `defer`.
+
 ## What the operator sees
 
 - Run logs show `executor exited …` / `process.finished`. The node then

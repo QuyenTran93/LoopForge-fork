@@ -6408,6 +6408,8 @@ components:
             trigger jobs skip the requirement and autoDispatch does not start it.
           items:
             $ref: "#/components/schemas/IssuePrerequisite"
+        deferral:
+          $ref: "#/components/schemas/IssueDeferral"
         createdAt:
           type: string
           format: date-time
@@ -6416,6 +6418,78 @@ components:
           type: string
           format: date-time
           readOnly: true
+    IssueDeferral:
+      type: object
+      readOnly: true
+      description: >-
+        Present on issue responses only while the newest task of the issue is deferred. Never stored, ignored on input.
+        The issue is todo and reruns once every waitFor entry is done or closed (at most MaxIssueDeferrals = 3 consecutive deferrals).
+      required: [taskId, runId, at, count, waitFor]
+      properties:
+        taskId: {type: string}
+        runId: {type: string}
+        at: {type: string, format: date-time}
+        count: {type: integer, minimum: 1, maximum: 3, description: Consecutive deferred tasks, 1 to 3 (MaxIssueDeferrals).}
+        waitFor:
+          type: array
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/IssuePrerequisite"
+          description: >-
+            Current state of each requirement the deferral waits for (at most 10, the defer decision limit). Empty when the
+            deferred run's waitFor could not be read.
+    ScheduleJobBlocker:
+      type: object
+      readOnly: true
+      description: >-
+        Why a trigger job did not start something in its latest execution. kind baseline (also when kind is empty) is a
+        repository baseline conflict; kind dependency is a requirement the job skipped because a prerequisite or child is unfinished.
+      required: [reason]
+      properties:
+        kind:
+          type: string
+          enum: ["", baseline, dependency]
+          description: Omitted or empty on blockers stored before the field existed; both mean baseline.
+        reason: {type: string}
+        since: {type: string, format: date-time}
+        repositoryId: {type: string, description: Baseline blockers.}
+        repositoryName: {type: string}
+        integrateBranch: {type: string}
+        defaultBranch: {type: string}
+        conflictFiles: {type: array, items: {type: string}}
+        conflictBlocks: {type: array, items: {$ref: "#/components/schemas/OpenObject"}}
+        alignRunId: {type: string}
+        responsibleUserId: {type: integer, format: int64}
+        issueId: {type: string, description: Dependency blockers. The skipped requirement.}
+        issueNumber: {type: integer}
+        issueTitle: {type: string}
+        prerequisites:
+          type: array
+          items: {$ref: "#/components/schemas/IssuePrerequisite"}
+          description: Unfinished requirements the skipped requirement waits for.
+        promoted:
+          type: array
+          description: Prerequisites the job dispatched in this execution because the requirement waits for them (ScheduleJob.promotePrerequisites).
+          items:
+            type: object
+            required: [issueId]
+            properties:
+              issueId: {type: string}
+              issueNumber: {type: integer}
+              runId: {type: string}
+        stuck:
+          type: array
+          description: Prerequisites that could start next but the job could not dispatch, with the reason (running, failed, awaiting approval, cancelled, ignored, no LOOP, locked).
+          items:
+            type: object
+            required: [issueId, reason]
+            properties:
+              issueId: {type: string}
+              issueNumber: {type: integer}
+              reason: {type: string}
+        rerun:
+          type: boolean
+          description: The skipped requirement was deferred and reruns once its prerequisites are done.
     IssuePrerequisite:
       type: object
       readOnly: true
@@ -6542,7 +6616,11 @@ components:
           type: string
         status:
           type: string
-          enum: [queued, dispatched, running, completed, failed, cancelled]
+          enum: [queued, dispatched, running, completed, failed, cancelled, deferred]
+          description: >-
+            deferred is set only for a task whose run ended cancelled with a Run.deferral (the node submitted the defer
+            decision and waits for other requirements). The issue goes back to todo and the platform reruns it when the
+            prerequisites are done. A manual cancel stays cancelled.
         dispatchMode:
           type: string
           enum: [primary, scheduled, rerun]
@@ -6835,6 +6913,8 @@ components:
         status:
           type: string
           enum: [queued, running, waiting, succeeded, failed, cancelled]
+        deferral:
+          $ref: "#/components/schemas/RunDeferral"
         admissionState:
           type: string
           enum: [queued, held, unstarted, released]
@@ -6942,6 +7022,29 @@ components:
         path: {type: string}
         line: {type: integer, minimum: 1}
         preview: {type: string}
+    RunDeferral:
+      type: object
+      readOnly: true
+      description: >-
+        Set only when a node submitted a valid defer decision; the run then ends with status cancelled. Distinguishes a
+        deferral from a manual cancel or a failure.
+      required: [nodeId, reason, at, waitFor]
+      properties:
+        nodeId: {type: string, description: Node that submitted the defer decision.}
+        reason: {type: string}
+        at: {type: string, format: date-time}
+        waitFor:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items: {type: string}
+          description: >-
+            LoopForge issue ids the run waits for (resolved from the ids or #numbers the agent sent). A defer decision lists
+            1 to 10 requirements.
+        workBranches:
+          type: object
+          additionalProperties: {type: string}
+          description: Repository id to work branch already on the remote; the rerun continues that branch.
     NodeRun:
       type: object
       additionalProperties: true
@@ -7267,6 +7370,18 @@ components:
           description: >-
             Trigger jobs only. Issue statuses the job scans. Omitted or empty saves the default [backlog, todo]. Cleared on
             AI jobs. To run only requirements that are ready to go (for example issues created from a plan), send [todo].
+            A deferred requirement is back to todo, so the list needs todo for the job to rerun it.
+        promotePrerequisites:
+          type: boolean
+          description: >-
+            Trigger jobs only (ignored on AI jobs). When true, a matching requirement that waits for unfinished prerequisites
+            makes the job dispatch the next startable prerequisites itself (deepest first, then by number), in the same execution,
+            even when they are backlog or outside issueStatuses. A prerequisite is dispatched only when it is in the same project,
+            not done, cancelled, blocked, ignored, locked or without a LOOP, and has no task yet (or its newest task is a deferral
+            that is ready to rerun). Promoted issues use maxDispatch first and respect the baseline guard. Each dispatch writes an
+            operation on the prerequisite and on the waiting requirement. false dispatches only matched requirements (the previous
+            behavior). On create, omitting the field saves false. On update (PUT with an existing id), omitting the field keeps
+            the saved value, so clients that do not know the field do not reset it; send false explicitly to turn it off.
         maxDispatch:
           type: integer
           minimum: 0
@@ -7330,6 +7445,16 @@ components:
         lastError:
           type: string
           readOnly: true
+        blockers:
+          type: array
+          readOnly: true
+          description: Blockers of the latest execution (baseline conflicts and, for trigger jobs, dependency waits). Dependency blockers are capped at 50; see dependencyWaitingTotal.
+          items:
+            $ref: "#/components/schemas/ScheduleJobBlocker"
+        dependencyWaitingTotal:
+          type: integer
+          readOnly: true
+          description: How many requirements the latest execution skipped for unfinished prerequisites; blockers holds at most 50 of them.
         lastPulled:
           type: integer
           description: Candidate issues scanned in the project
@@ -7409,6 +7534,12 @@ components:
           type: integer
         assistantMessage:
           type: string
+        blockers:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScheduleJobBlocker"
+        dependencyWaitingTotal:
+          type: integer
         model:
           type: string
           description: Model used by this execution's AI generation.

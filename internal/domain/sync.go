@@ -46,6 +46,9 @@ type ConflictBlock struct {
 // for the schedule-job list warning card and the "Handle baseline conflict"
 // button that opens the align run.
 type ScheduleJobBlocker struct {
+	// Kind is ScheduleBlockerBaseline (empty on blockers stored before the
+	// field existed) or ScheduleBlockerDependency.
+	Kind              string          `json:"kind,omitempty"`
 	RepositoryID      string          `json:"repositoryId"`
 	RepositoryName    string          `json:"repositoryName,omitempty"`
 	IntegrateBranch   string          `json:"integrateBranch,omitempty"`
@@ -56,6 +59,56 @@ type ScheduleJobBlocker struct {
 	AlignRunID        string          `json:"alignRunId,omitempty"`
 	ResponsibleUserID int64           `json:"responsibleUserId,omitempty"`
 	Since             time.Time       `json:"since,omitempty"`
+	// IssueID, IssueNumber, IssueTitle and Prerequisites describe a
+	// dependency blocker: the requirement the job skipped and the unfinished
+	// requirements it still waits for.
+	IssueID       string              `json:"issueId,omitempty"`
+	IssueNumber   int                 `json:"issueNumber,omitempty"`
+	IssueTitle    string              `json:"issueTitle,omitempty"`
+	Prerequisites []IssuePrerequisite `json:"prerequisites,omitempty"`
+	// Promoted lists the prerequisites of a dependency blocker the job
+	// dispatched in this execution because the requirement waits for them
+	// (ScheduleJob.PromotePrerequisites).
+	Promoted []ScheduleBlockerPromotion `json:"promoted,omitempty"`
+	// Stuck lists the prerequisites that could start next but the job could
+	// not dispatch, with the reason.
+	Stuck []ScheduleBlockerStuck `json:"stuck,omitempty"`
+	// Rerun is set when the waiting requirement's LOOP was deferred: it runs
+	// again once its prerequisites are finished.
+	Rerun bool `json:"rerun,omitempty"`
+}
+
+// ScheduleBlockerPromotion is a prerequisite a job dispatched ahead of the
+// requirement waiting for it.
+type ScheduleBlockerPromotion struct {
+	IssueID     string `json:"issueId"`
+	IssueNumber int    `json:"issueNumber,omitempty"`
+	RunID       string `json:"runId,omitempty"`
+}
+
+// ScheduleBlockerStuck is a prerequisite a job could not dispatch ahead of
+// the requirement waiting for it.
+type ScheduleBlockerStuck struct {
+	IssueID     string `json:"issueId"`
+	IssueNumber int    `json:"issueNumber,omitempty"`
+	Reason      string `json:"reason"`
+}
+
+const (
+	// ScheduleBlockerBaseline is a repository blocker (baseline conflict);
+	// blockers stored with an empty Kind are baseline blockers too.
+	ScheduleBlockerBaseline = "baseline"
+	// ScheduleBlockerDependency is a requirement skipped because a
+	// prerequisite or child requirement is unfinished.
+	ScheduleBlockerDependency = "dependency"
+	// MaxScheduleDependencyBlockers bounds the dependency blockers one
+	// execution stores; DependencyWaitingTotal keeps the real count.
+	MaxScheduleDependencyBlockers = 50
+)
+
+// IsDependency reports whether the blocker is a dependency blocker.
+func (b ScheduleJobBlocker) IsDependency() bool {
+	return b.Kind == ScheduleBlockerDependency
 }
 
 type ScheduleJob struct {
@@ -83,10 +136,16 @@ type ScheduleJob struct {
 	// Empty means backlog + todo. AI jobs leave this unused.
 	IssueStatuses []string `json:"issueStatuses,omitempty"`
 	// MaxDispatch caps successful LOOP dispatches per execution. Zero defaults to 10.
-	MaxDispatch     int    `json:"maxDispatch,omitempty"`
-	IntervalSec     int    `json:"intervalSec"`
-	Cron            string `json:"cron,omitempty"`
-	AssistantPrompt string `json:"assistantPrompt,omitempty"`
+	MaxDispatch int `json:"maxDispatch,omitempty"`
+	// PromotePrerequisites lets a trigger job dispatch the unfinished
+	// prerequisites of the issues it finds waiting (in topological order,
+	// within MaxDispatch), even when they are outside IssueStatuses, e.g.
+	// backlog. False (the default and every job saved before the field) never
+	// dispatches an issue the job did not match. AI jobs ignore it.
+	PromotePrerequisites bool   `json:"promotePrerequisites,omitempty"`
+	IntervalSec          int    `json:"intervalSec"`
+	Cron                 string `json:"cron,omitempty"`
+	AssistantPrompt      string `json:"assistantPrompt,omitempty"`
 	// References are project assets selected for an AI scheduled task. The
 	// executor resolves them at run time so edits to the referenced assets are
 	// reflected on the next run.
@@ -135,8 +194,12 @@ type ScheduleJob struct {
 	// has been deleted or pruned by retention.
 	LastSessionGone bool                 `json:"lastSessionGone,omitempty"`
 	Blockers        []ScheduleJobBlocker `json:"blockers,omitempty"`
-	CreatedAt       time.Time            `json:"createdAt"`
-	UpdatedAt       time.Time            `json:"updatedAt"`
+	// DependencyWaitingTotal is how many requirements the latest execution
+	// skipped for unfinished prerequisites; Blockers keeps at most
+	// MaxScheduleDependencyBlockers of them.
+	DependencyWaitingTotal int       `json:"dependencyWaitingTotal,omitempty"`
+	CreatedAt              time.Time `json:"createdAt"`
+	UpdatedAt              time.Time `json:"updatedAt"`
 }
 
 // ResolveWorkflow picks the LOOP for a scheduled dispatch: the issue's bound

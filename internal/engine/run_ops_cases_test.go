@@ -91,7 +91,14 @@ func TestRunOpsApproveRejectRetryDecline(t *testing.T) {
 	if err := e.rejectWithinBudget(spent.ID, domain.RejectRequest{NodeID: "gate"}); err == nil || !strings.Contains(err.Error(), "limit") {
 		t.Fatalf("rework limit = %v", err)
 	}
-	// An operator may still send the work back; it counts against the gate.
+	// A gate parked for any other reason keeps its budget for operators too.
+	if err := e.Reject(spent.ID, domain.RejectRequest{NodeID: "gate"}); err == nil || !strings.Contains(err.Error(), "limit") {
+		t.Fatalf("operator sent back past the limit from an ordinary gate: %v", err)
+	}
+	// On a gate parked because its agent asked for rework past the budget, an
+	// operator may send the work back once more; it counts against the gate.
+	spent.Nodes["gate"].Activity = reworkLimitActivity
+	cvEPutRun(t, e, spent)
 	if err := e.Reject(spent.ID, domain.RejectRequest{NodeID: "gate", Reason: "one more"}); err != nil {
 		t.Fatalf("human send back over budget: %v", err)
 	}

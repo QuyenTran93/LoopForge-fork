@@ -39,20 +39,76 @@ function reworkLimitBlock(run,nodeId,nr,node){
   const used=Number(run?.nodes?.[target.id]?.reworksBy?.[nodeId])||limit;
   return {target,used,limit,stepName:workflowStepDisplayName(run?.workflowSnapshot,def)||nodeId};
 }
+// A step parked after a hard failure (crash or exhausted attempts, engine
+// hardFailureActivity). INFRA_FAILURE_PATTERN mirrors
+// infrastructureFailureMarkers in internal/engine/node_outcome.go: those
+// failures come from the runner or workspace, so sending correct work back
+// upstream cannot fix them.
+const HARD_FAILURE_ACTIVITY='Execution failed; awaiting human decision';
+const INFRA_FAILURE_PATTERN=/runner workspace unavailable|is offline; cannot route|lease expired|workspace checkpoint request failed|too many checkpoint transfers|workspace channel is unavailable/i;
+function hardFailureBlock(nr){
+  if(nr?.status!=='waiting_approval'||nr.activity!==HARD_FAILURE_ACTIVITY)return null;
+  const error=String(nr.error||'').trim();
+  return {error:error.split(/\r?\n/)[0],infra:INFRA_FAILURE_PATTERN.test(error),attempt:Number(nr.attempt)||0};
+}
+// loopBackStep mirrors domain.WorkflowDefinition.LoopBackStep: a step that
+// has rejectTo, no success edge to follow, is reached only through a routed
+// (conditional) edge, while the LOOP ends at another node (no outgoing edge,
+// no rejectTo). Approving or skipping it would end the run as done, so the
+// server refuses and the card offers no such button.
+function loopBackStep(run,nodeId){
+  const wf=run?.workflowSnapshot||{},nodes=wf.nodes||[],edges=wf.edges||[];
+  const node=nodes.find(n=>n.id===nodeId);
+  if(!node||!String(node.rejectTo||'').trim())return false;
+  const continues=new Set(edges.filter(e=>!e.when||e.when==='success').map(e=>e.source));
+  if(continues.has(nodeId))return false;
+  const seen=new Map();
+  const routed=id=>{
+    if(seen.has(id))return seen.get(id);
+    seen.set(id,false);
+    const incoming=edges.filter(e=>e.target===id);
+    const result=incoming.length>0&&incoming.every(e=>e.condition||routed(e.source));
+    seen.set(id,result);
+    return result;
+  };
+  if(!routed(nodeId))return false;
+  return nodes.some(n=>n.id!==nodeId&&!continues.has(n.id)&&!String(n.rejectTo||'').trim());
+}
+// sendBackSpent mirrors the engine's reject limit for every gate except a
+// rework-limit gate: once this gate has sent work back maxReworks times
+// (reworksBy on the target), the server refuses another send back, so the
+// card must not offer one.
+function sendBackSpent(run,node,nodeId,target){
+  const limit=Number(node?.maxReworks)||0;
+  if(!target||limit<=0)return null;
+  const used=Number(run?.nodes?.[target.id]?.reworksBy?.[nodeId])||0;
+  return used>=limit?{used,limit}:null;
+}
 function queuedRunActionBlocked(runId){if(cachedRun(runId)?.status!=='queued')return false;toast(lfT('运行正在排队，请先取消排队','This run is queued — cancel the queue first'),'err');return true}
 function waitingActionButtons(runId,nodeId,nr,node,nodes,run=cachedRun(runId),small=true){
   if(!runAcceptsApproval(run)||nr?.status!=='waiting_approval'||runRecoveryKind(nr))return '';
   const size=small?' small':'';
   if(turnsExhausted(nr))return `<button class="button primary${size}" data-retry-node="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">重试本节点</button><button class="button danger-outline${size}" data-decline-retry="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">不重试</button>`;
+  const loopBack=loopBackStep(run,nodeId);
   const limited=reworkLimitBlock(run,nodeId,nr,node);
   if(limited){
     const t=escapeHTML(limited.target.name);
     const fix=escapeHTML(String(nr?.gateResult?.actionRequired||'').trim());
-    return `<button class="button primary${size}" data-reject="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-target="${escapeHTML(limited.target.id)}" data-target-name="${t}" data-default-reason="${fix}" data-i18n-data>${lfT(`让「${t}」再修一次`,`Let “${t}” fix it once more`,`Cho “${t}” sửa thêm một lần`)}</button><button class="button danger-outline${size}" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-i18n-data>${lfT('仍接受当前结果，继续下游','Accept the current result anyway','Vẫn chấp nhận kết quả hiện tại')}</button>`;
+    return `<button class="button primary${size}" data-reject="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-target="${escapeHTML(limited.target.id)}" data-target-name="${t}" data-default-reason="${fix}" data-i18n-data>${lfT(`让「${t}」再修一次`,`Let “${t}” fix it once more`,`Cho “${t}” sửa thêm một lần`)}</button>${loopBack?'':`<button class="button danger-outline${size}" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-i18n-data>${lfT('仍接受当前结果，继续下游','Accept the current result anyway','Vẫn chấp nhận kết quả hiện tại')}</button>`}`;
   }
-  const target=reworkTarget(node,nodes,run?.workflowSnapshot);
+  const failed=hardFailureBlock(nr);
+  if(failed){
+    const candidate=failed.infra?null:reworkTarget(node,nodes,run?.workflowSnapshot);
+    const target=sendBackSpent(run,node,nodeId,candidate)?null:candidate;
+    const t=target?escapeHTML(target.name):'';
+    const back=target?`<button class="button ghost${size}" data-reject="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-target="${escapeHTML(target.id)}" data-target-name="${t}" data-i18n-data>${lfT(`退回「${t}」修复代码`,`Send back to “${t}” to fix the code`,`Trả về “${t}” để sửa code`)}</button>`:'';
+    return `<button class="button primary${size}" data-retry-node="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-i18n-data>${lfT('重试此步骤','Retry this step','Thử lại bước này')}</button>${back}${loopBack?'':`<button class="button ghost${size}" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-i18n-data>${lfT('跳过失败，继续下游','Skip the failure and continue','Bỏ qua lỗi, đi tiếp')}</button>`}`;
+  }
+  const candidate=reworkTarget(node,nodes,run?.workflowSnapshot);
+  const target=sendBackSpent(run,node,nodeId,candidate)?null:candidate;
   const rework=target?`<button class="button ghost${size}" data-reject="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-target="${escapeHTML(target.id)}" data-target-name="${escapeHTML(target.name)}" data-i18n-data>${lfT('退回上游「'+escapeHTML(target.name)+'」并重跑后续','Send back to “'+escapeHTML(target.name)+'” and rerun downstream')}</button>`:'';
   const retryLabel=isScriptWorkflowNode(node)?'重试当前节点':'补充信息，重跑当前节点';
+  if(loopBack)return `<button class="button primary${size}" data-retry-node="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">${retryLabel}</button>${rework}`;
   return `<button class="button primary${size}" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">确认通过，继续下游</button><button class="button ghost${size}" data-retry-node="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">${retryLabel}</button>${rework}`;
 }
 // approvalWaitReason explains why a human gate stopped: finished upstream steps
@@ -220,6 +276,17 @@ function reworkLimitQuestionHTML(limited,nr,run,nodeId){
 function approvalQuestionHTML(nr,run,node,nodeId=node?.id){
   const limited=reworkLimitBlock(run,nodeId,nr,node);
   if(limited)return reworkLimitQuestionHTML(limited,nr,run,nodeId);
+  const failed=hardFailureBlock(nr);
+  if(failed)return `<div class="approval-question">
+    <b data-i18n-data>${lfT('为什么停下','Why this stopped','Vì sao dừng lại')}</b>
+    <p data-i18n-data>${failed.infra
+      ?lfT(`此步骤在 ${failed.attempt} 次尝试后仍失败，原因是执行机器或工作区不可用，不是代码问题。请确认执行机器在线后重试此步骤。`,
+        `This step still failed after ${failed.attempt} attempts because the runner or its workspace was unavailable, not because of the code. Check that the runner is online, then retry this step.`,
+        `Bước này vẫn lỗi sau ${failed.attempt} lần thử vì máy chạy hoặc workspace không dùng được, không phải do code. Kiểm tra máy chạy đã online rồi thử lại bước này.`)
+      :lfT(`此步骤在 ${failed.attempt} 次尝试后仍失败。`,`This step still failed after ${failed.attempt} attempts.`,`Bước này vẫn lỗi sau ${failed.attempt} lần thử.`)}</p>
+    ${failed.error?`<div class="approval-summary"><b data-i18n-data>${lfT('错误','Error','Lỗi')}</b><p data-i18n-data>${escapeHTML(failed.error)}</p></div>`:''}
+    ${nodeApproversHTML(run,nodeId)}
+  </div>`;
   const gate=nr?.gateResult;
   const requested=String(gate?.actionRequired||'').trim();
   const exhausted=turnsExhausted(nr);
@@ -238,12 +305,36 @@ function approvalQuestionHTML(nr,run,node,nodeId=node?.id){
   </div>`;
 }
 function approvalActionScopeHTML(nr,node,run){
+  if(!loopBackStep(run,node?.id))return approvalActionScopeNoteHTML(nr,node,run);
+  const limited=reworkLimitBlock(run,node?.id,nr,node);
+  const target=limited?.target||reworkTarget(node,run?.workflowSnapshot?.nodes||[],run?.workflowSnapshot);
+  const t=target?escapeHTML(target.name):'';
+  const what=limited
+    ?lfT(`再修一次：把上面的问题和修复说明交给「${t}」，并重跑它之后的步骤。`,`Fix once more sends the problems above and the fix instructions to “${t}” and reruns the steps after it.`,`Sửa thêm một lần: gửi các lỗi ở trên và hướng dẫn sửa cho “${t}”, rồi chạy lại các bước sau nó.`)
+    :lfT('重试会重新执行此步骤。','Retry runs this step again.','Thử lại sẽ chạy lại bước này.');
+  const why=lfT('此步骤只用于退回上游，通过后没有可继续的步骤，所以不提供“通过/跳过”。','This step only sends work back upstream and has no next step, so it cannot be approved or skipped.','Bước này chỉ dùng để trả việc về bước trước và không có bước tiếp theo, nên không có nút phê duyệt hay bỏ qua.');
+  return `<p class="approval-action-scope" data-i18n-data>${what} ${why}</p>`;
+}
+function approvalActionScopeNoteHTML(nr,node,run){
   const limited=reworkLimitBlock(run,node?.id,nr,node);
   if(limited){
     const t=escapeHTML(limited.target.name);
     return `<p class="approval-action-scope" data-i18n-data>${lfT(`再修一次：把上面的问题和修复说明交给「${t}」，并重跑它之后的步骤。接受当前结果：带着这些问题继续下游。`,
       `Fix once more sends the problems above and the fix instructions to “${t}” and reruns the steps after it. Accepting continues downstream with these problems unfixed.`,
       `Sửa thêm một lần: gửi các lỗi ở trên và hướng dẫn sửa cho “${t}”, rồi chạy lại các bước sau nó. Chấp nhận: đi tiếp mà các lỗi này vẫn còn.`)}</p>`;
+  }
+  const failed=hardFailureBlock(nr);
+  if(failed){
+    const target=failed.infra?null:reworkTarget(node,run?.workflowSnapshot?.nodes||[],run?.workflowSnapshot);
+    const spent=sendBackSpent(run,node,node?.id,target);
+    const note=failed.infra
+      ?lfT('重试会重新执行此步骤。退回上游无法修复执行机器的问题，所以这里不提供。','Retry runs this step again. Sending work back upstream cannot fix a runner problem, so it is not offered here.','Thử lại sẽ chạy lại bước này. Trả việc về bước trước không sửa được lỗi máy chạy nên không có nút đó ở đây.')
+      :spent
+        ?lfT(`重试会重新执行此步骤。此步骤已退回「${escapeHTML(target.name)}」${spent.used}/${spent.limit} 次，不能再退回。`,`Retry runs this step again. This step has already sent work back to “${escapeHTML(target.name)}” ${spent.used} of ${spent.limit} times, so it cannot send it back again.`,`Thử lại sẽ chạy lại bước này. Bước này đã trả việc về “${escapeHTML(target.name)}” ${spent.used}/${spent.limit} lần nên không trả về được nữa.`)
+      :target
+        ?lfT(`重试会重新执行此步骤。只有当失败是代码造成的（例如测试失败）时，才退回「${escapeHTML(target.name)}」。`,`Retry runs this step again. Send back to “${escapeHTML(target.name)}” only when the code caused the failure (for example, failing tests).`,`Thử lại sẽ chạy lại bước này. Chỉ trả về “${escapeHTML(target.name)}” khi lỗi do code gây ra (ví dụ test fail).`)
+        :lfT('重试会重新执行此步骤。','Retry runs this step again.','Thử lại sẽ chạy lại bước này.');
+    return `<p class="approval-action-scope" data-i18n-data>${note}</p>`;
   }
   const note=turnsExhausted(nr)
     ? lfT('重试会重新执行此步骤。选择不重试会将其标记为失败。','Retry runs this step again. Declining marks it as failed.')
@@ -518,7 +609,7 @@ function canRecoverScript(run,node){
   return (failed||paused)&&!run.cancelRequested&&isScriptWorkflowNode(node)&&!nodeNeedsRoutingDecision(run,node)&&canDecideRun(run);
 }
 function advancedScriptRecoveryHTML(run,node){
-  if(!canRecoverScript(run,node))return '';
+  if(!canRecoverScript(run,node)||loopBackStep(run,node?.id))return '';
   const label=run.pauseRequested?lfT('跳过已暂停的脚本','Skip paused script'):lfT('跳过失败脚本','Skip failed script');
   return `<details class="run-advanced-recovery"><summary data-i18n-data>${lfT('高级恢复','Advanced recovery')}</summary><p data-i18n-data>${lfT('仅在你已独立核对脚本要求的结果时使用。此操作会记录一次人工跳过，并立即继续下游步骤。','Use this only after independently verifying the script’s required results. The override is recorded and downstream steps continue immediately.')}</p><button type="button" class="button danger-outline small" data-pass-node="${escapeHTML(run.id)}" data-node="${escapeHTML(node.id)}" data-i18n-data>${label}</button></details>`;
 }
@@ -716,7 +807,7 @@ function approvalCalloutHTML(node,nr,nodes,run=state.activeRun){
   const nodeTitle=escapeHTML(node?.name||node?.id||'当前节点');
   const gate=nr?.gateResult;
   const buttons=waitingActionButtons(run?.id||'',node?.id||'',nr,node,nodes,run,false);
-  const title=turnsExhausted(nr)?'对话轮次已用尽':reworkLimitBlock(run,node?.id,nr,node)?lfT('自动返工次数已用完','Automatic rework limit reached','Đã hết lượt tự sửa'):(gate?.decision==='human'?'等待人工确认':'需要人工判断');
+  const title=turnsExhausted(nr)?'对话轮次已用尽':reworkLimitBlock(run,node?.id,nr,node)?lfT('自动返工次数已用完','Automatic rework limit reached','Đã hết lượt tự sửa'):hardFailureBlock(nr)?lfT('步骤多次尝试后仍失败','Step failed after its retries','Bước lỗi sau khi hết lượt thử'):(gate?.decision==='human'?'等待人工确认':'需要人工判断');
   const actions=!nodeDecisionBlock(run,node?.id)?(buttons?`${field}<div class="ap-buttons">${buttons}</div>${approvalActionScopeHTML(nr,node,run)}`:''):runReadOnlyHTML(run,node?.id);
   const approvalKey=JSON.stringify([node?.id,nr?.attempt||0,nr?.reworkCount||0,gate?.decision||'']);
   return `<div class="approval-callout human" data-human-context-root data-run-approval="${escapeHTML(approvalKey)}"><div class="callout-head"><div class="callout-title-row"><span class="callout-badge human">待确认</span><b class="callout-title">${title}</b><span class="callout-node-name">${lfT('步骤：','Step: ')}<b data-i18n-data>${nodeTitle}</b></span></div></div>${approvalQuestionHTML(nr,run,node,node?.id)}${approvalReviewLinksHTML(run,node)}${actions}${humanGateSectionsHTML(nr)}</div>`;

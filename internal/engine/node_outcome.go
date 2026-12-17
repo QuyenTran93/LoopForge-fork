@@ -83,9 +83,9 @@ func (e *Engine) nodeFailedAt(runID string, node domain.WorkflowNode, attempt, g
 			// upstream output and continues; anything else stays a human call.
 			nr.Status = "waiting_approval"
 			nr.RecoveryState = domain.RunRecoveryNone
-			nr.Activity = "Rework budget exhausted; awaiting human decision"
+			nr.Activity = reworkLimitActivity
 			nr.Error = fmt.Sprintf("This step asked to send the work back to %s, but it has already done so %d of %d times (MaxReworks=%d), so automatic rework stopped. Send back gives %s one more rework; approve accepts the current result and continues downstream. Agent reason: %s", node.RejectTo, gateReworks(*r, node.RejectTo, node.ID), max(1, node.MaxReworks), max(1, node.MaxReworks), node.RejectTo, err.Error())
-			e.event(r, node.ID, "gate.waiting", "Rework budget exhausted; awaiting human decision: "+err.Error())
+			e.event(r, node.ID, "gate.waiting", reworkLimitActivity+": "+err.Error())
 		} else if !configurationFailure && hardFailureRoutesToHuman(node, r.WorkflowSnapshot) {
 			// Opt-in: node onFailure=human, or SOP HardFailureHuman when the
 			// node did not explicitly choose fail/reject. Crash and exhausted
@@ -99,7 +99,7 @@ func (e *Engine) nodeFailedAt(runID string, node domain.WorkflowNode, attempt, g
 			nr.Status = "failed"
 			e.event(r, node.ID, "node.failed", err.Error())
 		}
-		if !configurationFailure && allowReject && nr.Status == "failed" && node.RejectTo != "" &&
+		if !configurationFailure && !isInfrastructureFailure(err) && allowReject && nr.Status == "failed" && node.RejectTo != "" &&
 			r.Nodes[node.RejectTo] != nil && !reworkBudget {
 			rejectFrom = NodeExpectation{NodeID: node.ID, Status: previousStatus, Attempt: nr.Attempt, ReworkCount: nr.ReworkCount}
 		}
@@ -204,6 +204,39 @@ func forbidClosedGongfengIssue(st *repo.Store, r domain.Run) error {
 		return errGongfengIssueClosed
 	}
 	return nil
+}
+
+// reworkLimitActivity marks a gate whose agent asked for upstream rework
+// after the gate had spent its own MaxReworks budget.
+const reworkLimitActivity = "Rework budget exhausted; awaiting human decision"
+
+// infrastructureFailureMarkers name failures of the machinery around a node
+// (runner offline, workspace channel or checkpoint transfer, expired runner
+// task lease), not of the work it checks. Keep in step with
+// INFRA_FAILURE_PATTERN in web/app/approvals.js.
+var infrastructureFailureMarkers = []string{
+	"runner workspace unavailable",
+	"is offline; cannot route",
+	"lease expired",
+	"workspace checkpoint request failed",
+	"too many checkpoint transfers",
+	"workspace channel is unavailable",
+}
+
+// isInfrastructureFailure reports a failure that sending work upstream cannot
+// fix: the upstream rerun would redo correct work and then hit the same
+// broken runner or workspace.
+func isInfrastructureFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, marker := range infrastructureFailureMarkers {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func nodeRejects(node domain.WorkflowNode) bool {

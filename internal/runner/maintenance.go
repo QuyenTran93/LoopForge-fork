@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -12,7 +13,13 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/managedcli"
+	"agentflow/internal/runtime"
 )
+
+// defaultImageCacheSweepInterval spaces sweeps of orphaned Docker cache tags.
+// Orphans only appear when a short-lived root (a test temp dir) is deleted,
+// so a slow cadence is enough.
+const defaultImageCacheSweepInterval = 6 * time.Hour
 
 const runnerMaintenanceKey = "runner"
 
@@ -195,4 +202,50 @@ func (d *Daemon) applyManagedCLIUpdate(ctx context.Context, provider string) dom
 	}
 	log.Printf("manual CLI update (%s): %v", provider, err)
 	return domain.RunnerMaintenanceResult{Status: "failed", Message: "CLI update failed; check the runner machine logs"}
+}
+
+// imageCacheSweepLoop removes agentflow-cache tags whose namespace root was
+// deleted (typically by real-Docker tests run on this machine). It runs once at
+// startup and then periodically; it never prunes and never forces removal.
+func (d *Daemon) imageCacheSweepLoop(ctx context.Context) {
+	interval := d.cfg.ImageCacheSweepInterval
+	if interval < 0 {
+		return
+	}
+	if interval == 0 {
+		interval = defaultImageCacheSweepInterval
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		d.sweepImageCache(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (d *Daemon) imageCacheSweepRoots() []string {
+	roots := []string{os.TempDir(), d.cfg.DefaultWorkspaceRoot}
+	if d.workspaceRoots != nil {
+		d.workspaceRoots.mu.RLock()
+		roots = append(roots, d.workspaceRoots.legacy, d.workspaceRoots.current)
+		d.workspaceRoots.mu.RUnlock()
+	}
+	return roots
+}
+
+func (d *Daemon) sweepImageCache(ctx context.Context) runtime.CacheSweepResult {
+	sweepCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	result, err := runtime.SweepOrphanedCacheImages(sweepCtx, runtime.CacheSweepOptions{AllowedRoots: d.imageCacheSweepRoots()})
+	if err != nil && ctx.Err() == nil {
+		log.Printf("docker image cache sweep: %v", err)
+	}
+	if result.Labelled > 0 || len(result.Removed) > 0 {
+		log.Printf("docker image cache sweep: removed %d of %d labelled cache tags, reclaimed up to %d bytes", len(result.Removed), result.Labelled, result.ReclaimedBytes)
+	}
+	return result
 }

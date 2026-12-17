@@ -1243,8 +1243,12 @@ func waitDockerWorkspaceReady(ctx context.Context, name string) error {
 	}
 }
 
-func dockerBuildArgs(image, contextDir string) []string {
-	return []string{"build", "-t", image, contextDir}
+func dockerBuildArgs(image, contextDir string, labels ...string) []string {
+	args := []string{"build", "-t", image}
+	for _, label := range labels {
+		args = append(args, "--label", label)
+	}
+	return append(args, contextDir)
 }
 
 func prepareDockerfileBuildContext(workspace string, dockerfile domain.DockerfileDefinition) (string, error) {
@@ -1284,7 +1288,7 @@ func prepareDockerfileBuildContext(workspace string, dockerfile domain.Dockerfil
 	return root, nil
 }
 
-func ensureDockerImage(ctx context.Context, workspace string, dockerfile domain.DockerfileDefinition, image, legacyImage string) error {
+func ensureDockerImage(ctx context.Context, workspace string, dockerfile domain.DockerfileDefinition, image, legacyImage string, labels ...string) error {
 	if dockerImageExists(ctx, image) {
 		return nil
 	}
@@ -1306,7 +1310,7 @@ func ensureDockerImage(ctx context.Context, workspace string, dockerfile domain.
 	if err != nil {
 		return err
 	}
-	args := dockerBuildArgs(image, contextDir)
+	args := dockerBuildArgs(image, contextDir, labels...)
 	watch := dockerBuildWatch(dockerfile)
 	report := DockerBuildProgressObserver(ctx)
 	build := func(ctx context.Context) *exec.Cmd {

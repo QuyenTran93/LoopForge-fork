@@ -15,6 +15,7 @@ import (
 	"agentflow/internal/domain"
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
+	"agentflow/internal/testutil/dockercache"
 )
 
 const runnerAuthFixture = `#!/bin/sh
@@ -300,17 +301,5 @@ func TestRunnerSOPCLIAuthentication(t *testing.T) {
 // package directory when empty) for the rest of the test.
 func useTempDirOutsideTmp(t *testing.T, root string) {
 	t.Helper()
-	if root == "" {
-		root = "."
-	}
-	root, err := filepath.Abs(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	temp, err := os.MkdirTemp(root, ".runner-cli-auth-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(temp) })
-	t.Setenv("TMPDIR", temp)
+	dockercache.IsolateTempDir(t, root, ".runner-cli-auth-")
 }

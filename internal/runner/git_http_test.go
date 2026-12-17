@@ -11,6 +11,7 @@ import (
 	"agentflow/internal/gitwork"
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
+	"agentflow/internal/testutil/dockercache"
 )
 
 func TestMain(m *testing.M) {
@@ -18,8 +19,12 @@ func TestMain(m *testing.M) {
 		return
 	}
 	cleanup := repo.UseSandboxVisibleTempDir()
+	temp := os.TempDir()
 	code := m.Run()
 	cleanup()
+	// Tests build cache images for Managers rooted in t.TempDir; their
+	// namespaces are orphaned once the package temporary directory is gone.
+	dockercache.SweepAfterMain(temp)
 	os.Exit(code)
 }
 

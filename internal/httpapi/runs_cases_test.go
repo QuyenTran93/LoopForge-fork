@@ -1,7 +1,10 @@
 package httpapi
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -60,5 +63,173 @@ func TestRunReadAnalyticsAndActionBranches(t *testing.T) {
 		if rec.Code != tc.want {
 			t.Errorf("%s %s = %d want %d: %s", tc.method, tc.path, rec.Code, tc.want, rec.Body.String())
 		}
+	}
+}
+
+func refreshRewindHTTPRun(f cvBHTTPFixture, id string) domain.Run {
+	route := func(edgeID, target, value string) domain.WorkflowEdge {
+		return domain.WorkflowEdge{ID: edgeID, Source: "vote-route", Target: target, Condition: &domain.WorkflowCondition{Type: "route", Values: []string{value}}}
+	}
+	wf := domain.WorkflowDefinition{ID: "wf-refresh-rewind", Name: "Refresh rewind", Version: 1, Revision: 1, Nodes: []domain.WorkflowNode{
+		{ID: "spec", Name: "Spec", Type: "script"}, {ID: "vote-route", Name: "Vote route", Type: "script"},
+		{ID: "ci-gate", Name: "CI gate", Type: "approval"}, {ID: "ci-run", Name: "CI run", Type: "script"},
+	}, Edges: []domain.WorkflowEdge{{ID: "e1", Source: "spec", Target: "vote-route"}, route("skip", "ci-gate", "skip"), route("run", "ci-run", "run")}}
+	return domain.Run{ID: id, WorkflowID: wf.ID, WorkflowSnapshot: wf, Status: "waiting",
+		ExecutionContext: domain.TelemetryContext{ProjectID: "platform", ResponsibleUserID: f.user.ID},
+		Nodes: map[string]*domain.NodeRun{
+			"spec":       {NodeID: "spec", Status: "succeeded", Output: "spec", Attempt: 1},
+			"vote-route": {NodeID: "vote-route", Status: "succeeded", Attempt: 1, RouteDecision: &domain.RouteDecision{Values: domain.RouteValues{"skip"}, SelectedEdges: map[string]bool{"id:skip": true}, EdgeKeyVersion: 1}},
+			"ci-gate":    {NodeID: "ci-gate", Status: "waiting_approval", Attempt: 1},
+			"ci-run":     {NodeID: "ci-run", Status: "skipped"},
+		}}
+}
+
+func TestRefreshSOPPreviewAndRewindHTTP(t *testing.T) {
+	f := cvBNewHTTPFixture(t)
+	f.e.ConfigureExecution("", "", 0, false)
+	run := refreshRewindHTTPRun(f, "run-refresh-rewind-http")
+	latest := run.WorkflowSnapshot
+	latest.Version = 2
+	latest.Nodes = append(append([]domain.WorkflowNode(nil), latest.Nodes...), domain.WorkflowNode{ID: "ci-other", Name: "Other CI", Type: "script"})
+	latest.Edges = append(append([]domain.WorkflowEdge(nil), latest.Edges...), domain.WorkflowEdge{ID: "e9", Source: "ci-gate", Target: "ci-other"})
+	if err := f.s.PutWorkflow(latest); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := f.s.Run(run.ID)
+
+	rec := cvBRequest(t, f, http.MethodGet, "/api/runs/"+run.ID+"/refresh-sop", nil, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview = %d %s", rec.Code, rec.Body.String())
+	}
+	var preview struct {
+		UpToDate         *bool  `json:"upToDate"`
+		Blocked          bool   `json:"blocked"`
+		Code             string `json:"code"`
+		Message          string `json:"message"`
+		RoutedNodes      []string
+		RewindCandidates []struct {
+			NodeID string   `json:"nodeId"`
+			Name   string   `json:"name"`
+			Resets []string `json:"resets"`
+		} `json:"rewindCandidates"`
+		DefaultRewindTo string `json:"defaultRewindTo"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &preview); err != nil {
+		t.Fatal(err)
+	}
+	if preview.UpToDate == nil || *preview.UpToDate || !preview.Blocked || preview.Code != "routing_decision" || preview.DefaultRewindTo != "vote-route" || len(preview.RewindCandidates) != 2 || preview.RewindCandidates[1].Name != "Vote route" || len(preview.RewindCandidates[1].Resets) != 3 {
+		t.Fatalf("preview body = %s", rec.Body.String())
+	}
+	if after, _ := f.s.Run(run.ID); after.Revision != before.Revision {
+		t.Fatalf("preview changed revision %d -> %d", before.Revision, after.Revision)
+	}
+
+	// An empty body keeps the historical refresh and answers the block as 409.
+	rec = cvBRequest(t, f, http.MethodPost, "/api/runs/"+run.ID+"/refresh-sop", nil, true)
+	var blocked map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &blocked); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusConflict || !strings.Contains(blocked["error"].(string), "routing decision") || blocked["code"] != "routing_decision" || blocked["defaultRewindTo"] != "vote-route" || len(blocked["rewindCandidates"].([]any)) != 2 {
+		t.Fatalf("plain refresh = %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = cvBRequest(t, f, http.MethodPost, "/api/runs/"+run.ID+"/refresh-sop", map[string]any{"rewindTo": "ci-gate"}, true)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid rewind = %d %s", rec.Code, rec.Body.String())
+	}
+	if after, _ := f.s.Run(run.ID); after.Revision != before.Revision || after.WorkflowSnapshot.Version != 1 {
+		t.Fatalf("invalid rewind changed run: revision %d", after.Revision)
+	}
+	rec = cvBRequest(t, f, http.MethodPost, "/api/runs/"+run.ID+"/refresh-sop", "not-json", true)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("malformed body = %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = cvBRequest(t, f, http.MethodPost, "/api/runs/"+run.ID+"/refresh-sop", map[string]any{"rewindTo": "vote-route", "reason": "CI moved"}, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rewind = %d %s", rec.Code, rec.Body.String())
+	}
+	got, _ := f.s.Run(run.ID)
+	if got.Status != "running" || got.WorkflowSnapshot.Version != 2 || got.Nodes["vote-route"].Status != "pending" || got.Nodes["vote-route"].RouteDecision != nil || got.Nodes["vote-route"].ReworkCount != 1 || got.Nodes["spec"].Status != "succeeded" || got.Nodes["ci-other"] == nil {
+		t.Fatalf("rewound run = %+v", got.Nodes)
+	}
+
+	for _, tc := range []struct {
+		method string
+		want   int
+	}{{http.MethodGet, http.StatusNotFound}, {http.MethodPost, http.StatusBadRequest}} {
+		if rec := cvBRequest(t, f, tc.method, "/api/runs/missing/refresh-sop", nil, true); rec.Code != tc.want {
+			t.Errorf("%s missing = %d %s", tc.method, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestRefreshSOPHTTPEmptyBodyRefreshes(t *testing.T) {
+	f := cvBNewHTTPFixture(t)
+	f.e.ConfigureExecution("", "", 0, false)
+	old := domain.WorkflowDefinition{ID: "wf-refresh-plain", Name: "Refresh plain", Version: 1, Revision: 1, Nodes: []domain.WorkflowNode{{ID: "a", Name: "A", Type: "script"}}}
+	latest := old
+	latest.Version = 2
+	latest.Nodes = []domain.WorkflowNode{{ID: "a", Name: "A", Type: "script"}, {ID: "b", Name: "B", Type: "script"}}
+	if err := f.s.PutWorkflow(latest); err != nil {
+		t.Fatal(err)
+	}
+	run := domain.Run{ID: "run-refresh-plain-http", WorkflowID: old.ID, WorkflowSnapshot: old, Status: "failed",
+		ExecutionContext: domain.TelemetryContext{ProjectID: "platform", ResponsibleUserID: f.user.ID},
+		Nodes:            map[string]*domain.NodeRun{"a": {NodeID: "a", Status: "failed"}}}
+	if err := f.s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	if rec := cvBRequest(t, f, http.MethodGet, "/api/runs/"+run.ID+"/refresh-sop", nil, true); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"blocked":false`) {
+		t.Fatalf("preview = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := cvBRequest(t, f, http.MethodPost, "/api/runs/"+run.ID+"/refresh-sop", nil, true); rec.Code != http.StatusOK {
+		t.Fatalf("empty body refresh = %d %s", rec.Code, rec.Body.String())
+	}
+	got, _ := f.s.Run(run.ID)
+	if got.WorkflowSnapshot.Version != 2 || got.Status != "failed" || got.Nodes["b"].Status != "pending" {
+		t.Fatalf("refreshed run = %+v", got)
+	}
+}
+
+// Refresh never restores the workspace: even with Prefer respond-async a
+// rewind on a reclaimed workspace answers 409 workspace_reclaimed, not 202,
+// and neither the run nor its restore state changes.
+func TestRefreshSOPRewindReclaimedWorkspaceIgnoresPreferAsync(t *testing.T) {
+	f := cvBNewHTTPFixture(t)
+	f.e.ConfigureExecution("", "", 0, false)
+	run := refreshRewindHTTPRun(f, "run-refresh-rewind-reclaimed")
+	latest := run.WorkflowSnapshot
+	latest.Version = 2
+	if err := f.s.PutWorkflow(latest); err != nil {
+		t.Fatal(err)
+	}
+	run.WorkspaceCleanedAt = time.Now().UTC()
+	if err := f.s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := f.s.Run(run.ID)
+	restoreBefore, _ := f.e.WorkspaceRestoreStatus(run.ID)
+
+	raw, _ := json.Marshal(map[string]any{"rewindTo": "vote-route"})
+	req := httptest.NewRequest(http.MethodPost, "/api/runs/"+run.ID+"/refresh-sop", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Prefer", "respond-async")
+	req = authedRequest(t, req, f.user)
+	rec := httptest.NewRecorder()
+	f.h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"workspace_reclaimed"`) || rec.Header().Get("Preference-Applied") != "" {
+		t.Fatalf("reclaimed rewind = %d %s", rec.Code, rec.Body.String())
+	}
+	after, _ := f.s.Run(run.ID)
+	if after.Revision != before.Revision || after.WorkflowSnapshot.Version != 1 || after.WorkspaceCleanedAt.IsZero() {
+		t.Fatalf("reclaimed rewind changed run: revision %d -> %d", before.Revision, after.Revision)
+	}
+	if restoreAfter, _ := f.e.WorkspaceRestoreStatus(run.ID); restoreAfter.Status != restoreBefore.Status {
+		t.Fatalf("restore status %q -> %q", restoreBefore.Status, restoreAfter.Status)
 	}
 }

@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"agentflow/internal/application"
+
+	"github.com/goccy/go-yaml"
 )
 
 var pathParameterPattern = regexp.MustCompile(`\{[^}]+\}`)
@@ -64,4 +66,16 @@ func TestOpenAPIExcludesInternalControlPlane(t *testing.T) {
 
 func normalizePath(path string) string {
 	return pathParameterPattern.ReplaceAllString(path, "{}")
+}
+
+// The MCP tool schemas are derived from this file and silently fall back to
+// untyped bodies when it does not parse, so a YAML error must fail here.
+func TestOpenAPIIsValidYAML(t *testing.T) {
+	var contract map[string]any
+	if err := yaml.Unmarshal(OpenAPI, &contract); err != nil {
+		t.Fatalf("openapi.yaml does not parse: %v", err)
+	}
+	if paths, _ := contract["paths"].(map[string]any); len(paths) == 0 {
+		t.Fatal("openapi.yaml has no paths")
+	}
 }

@@ -866,24 +866,101 @@ function bindPausedResumeActions(root){
     button.onclick=()=>resumePausedRun(button.dataset.resumePaused,button);
   });
 }
+function refreshSOPPreview(runId){
+  return api(`/api/runs/${encodeURIComponent(runId)}/refresh-sop`,{silent:true});
+}
+// The server owns which nodes a run may rewind to (rewindCandidates); the UI only offers them.
+function rewindRefreshAvailable(preview){
+  return !!(preview?.blocked&&['routing_decision','pending_route'].includes(preview.code)&&(preview.rewindCandidates||[]).length);
+}
+async function reloadRunAfterSOPRefresh(runId){
+  const [run]=await Promise.all([api(`/api/runs/${encodeURIComponent(runId)}`),refreshIssues(),refreshRuns(true)]);
+  if(run?.id){
+    const index=(state.data.runs||[]).findIndex(r=>r.id===run.id);
+    if(index>=0)state.data.runs[index]=run;
+    if(state.selectedRun===runId){state.activeRun=run;renderRunDetail(run)}
+  }
+  if($('#approvalsView')?.classList.contains('active'))await renderApprovals(true);
+  if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop');
+}
 async function refreshRunSOP(runId){
   let current;
   try{current=await api(`/api/runs/${encodeURIComponent(runId)}`,{silent:true})}catch(e){return toast(e.message,'err')}
   const latest=(state.data.workflows||[]).find(w=>w.id===current?.workflowId);
   if(!latest)return toast('未找到最新 LOOP','err');
   if(Number(latest.version||0)===Number(current.workflowSnapshot?.version||0)&&Number(latest.revision||0)===Number(current.workflowSnapshot?.revision||0))return toast('当前运行已使用最新 LOOP');
+  let preview=null;
+  try{preview=await refreshSOPPreview(runId)}catch(_){preview=null}
+  if(rewindRefreshAvailable(preview))return openRewindRefreshDialog(current,preview);
   if(!await afConfirm({title:'更新 LOOP 确认',message:'确定把当前运行更新为最新 LOOP？已完成的同名节点和产物会保留，新节点会加入待执行；当前运行环境保持不变。',confirmText:'确认更新'}))return;
   try{
     await api(`/api/runs/${encodeURIComponent(runId)}/refresh-sop`,{method:'POST'});
-    const [run]=await Promise.all([api(`/api/runs/${encodeURIComponent(runId)}`),refreshIssues(),refreshRuns(true)]);
-    if(run?.id){
-      const index=(state.data.runs||[]).findIndex(r=>r.id===run.id);
-      if(index>=0)state.data.runs[index]=run;
-      if(state.selectedRun===runId){state.activeRun=run;renderRunDetail(run)}
-    }
-    if($('#approvalsView')?.classList.contains('active'))await renderApprovals(true);
-    if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop');
+    await reloadRunAfterSOPRefresh(runId);
     toast('已更新为最新 LOOP','ok');
+  }catch(e){
+    if(e.status===409&&rewindRefreshAvailable({blocked:true,...e.body}))return openRewindRefreshDialog(current,e.body);
+    toast(e.message,'err');
+  }
+}
+function rewindNodeName(run,preview,nodeId){
+  const candidate=(preview?.rewindCandidates||[]).find(c=>c.nodeId===nodeId);
+  if(candidate?.name)return candidate.name;
+  const node=(run?.workflowSnapshot?.nodes||[]).find(n=>n.id===nodeId);
+  return node?.name||nodeId;
+}
+// Asks which node to rewind to before updating the LOOP. Resolves {rewindTo, reason} or null.
+function afRewindRefreshDialog(run,preview){
+  const fields=$('#rerunFromNodeFields'),rewind=$('#rewindRefreshFields'),select=$('#rewindRefreshNode'),resets=$('#rewindRefreshResets');
+  const context=$('#rerunFromNodeContext'),contextFields=$('#rerunFromNodeContextFields'),hint=$('#rerunFromNodeHint');
+  const candidates=preview?.rewindCandidates||[];
+  if(!$('#confirmModal')||!fields||!rewind||!select||!resets||!context||!contextFields||!hint||!candidates.length)return Promise.resolve(null);
+  const fallback=candidates.some(c=>c.nodeId===preview.defaultRewindTo)?preview.defaultRewindTo:candidates[candidates.length-1].nodeId;
+  const routed=(preview.routedNodes||[]).map(id=>rewindNodeName(run,preview,id)).join('、');
+  return afOpenDialog(()=>{
+    const title=$('#confirmTitle'),message=$('#confirmMessage');
+    title.setAttribute('data-i18n-data','');
+    message.setAttribute('data-i18n-data','');
+    title.textContent=lfT('回到节点并更新 LOOP','Rewind to a node and update the LOOP','Quay về bước trước rồi cập nhật LOOP');
+    message.textContent=routed
+      ?lfT(`「${routed}」已做出路由决定，不能直接更新为最新 LOOP。选择一个节点：它和下游节点会重置，并在最新 LOOP 上继续运行；上游已完成的结果会保留。`,`“${routed}” already made a routing decision, so the run cannot update to the latest LOOP directly. Pick a node: it and its downstream nodes are reset and the run continues on the latest LOOP; completed upstream results are kept.`,`“${routed}” đã ra quyết định định tuyến nên không thể cập nhật thẳng lên LOOP mới nhất. Chọn một bước: bước đó và các bước hạ nguồn sẽ được đặt lại, lần chạy tiếp tục trên LOOP mới nhất; kết quả thượng nguồn đã xong được giữ lại.`)
+      :lfT('有节点在等待路由确认，不能直接更新为最新 LOOP。选择一个节点：它和下游节点会重置，并在最新 LOOP 上继续运行；上游已完成的结果会保留。','A node is waiting with a routing choice, so the run cannot update to the latest LOOP directly. Pick a node: it and its downstream nodes are reset and the run continues on the latest LOOP; completed upstream results are kept.','Có bước đang chờ xác nhận định tuyến nên không thể cập nhật thẳng lên LOOP mới nhất. Chọn một bước: bước đó và các bước hạ nguồn sẽ được đặt lại, lần chạy tiếp tục trên LOOP mới nhất; kết quả thượng nguồn đã xong được giữ lại.');
+    fields.hidden=false;
+    rewind.hidden=false;
+    contextFields.hidden=false;
+    context.value='';
+    select.innerHTML=candidates.map(c=>`<option value="${escapeHTML(c.nodeId)}">${escapeHTML(c.name||c.nodeId)}</option>`).join('');
+    select.value=fallback;
+    const paint=()=>{
+      const picked=candidates.find(c=>c.nodeId===select.value)||candidates[0];
+      resets.textContent=lfT('将重置：','Will reset: ','Sẽ đặt lại: ')+(picked.resets||[picked.nodeId]).map(id=>rewindNodeName(run,preview,id)).join('、');
+    };
+    select.onchange=paint;
+    paint();
+    hint.textContent=lfT('回退算作一次返工，填写的原因会交给该节点。工作区文件和平台上的改动不会被撤销。','The rewind counts as one rework and the reason is passed to that node. Workspace files and platform changes are not undone.','Lần quay về tính là một lần làm lại; lý do sẽ được chuyển cho bước đó. Tệp trong bàn làm việc và thay đổi trên nền tảng không được hoàn tác.');
+    const okBtn=$('#confirmOkBtn');
+    okBtn.textContent=lfT('回退并更新','Rewind and update','Quay về và cập nhật');
+    okBtn.className='button primary';
+    $('#confirmCancelBtn').textContent=lfT('取消','Cancel','Hủy');
+    setConfirmIcon('info','refresh');
+    return {
+      focus:select,
+      value:isOk=>{
+        fields.hidden=true;
+        rewind.hidden=true;
+        select.onchange=null;
+        return isOk?{rewindTo:select.value,reason:context.value.trim()}:null;
+      },
+    };
+  });
+}
+async function openRewindRefreshDialog(run,preview){
+  if(!run?.id)return;
+  const choice=await afRewindRefreshDialog(run,preview);
+  if(!choice?.rewindTo)return;
+  try{
+    await api(`/api/runs/${encodeURIComponent(run.id)}/refresh-sop`,{method:'POST',body:JSON.stringify({rewindTo:choice.rewindTo,reason:choice.reason})});
+    await reloadRunAfterSOPRefresh(run.id);
+    toast(lfT('已回到所选节点并更新为最新 LOOP，运行继续','Rewound to the selected node, updated to the latest LOOP, and the run continues','Đã quay về bước đã chọn, cập nhật lên LOOP mới nhất và lần chạy tiếp tục'),'ok');
   }catch(e){toast(e.message,'err')}
 }
 function bindWaitingActions(root){

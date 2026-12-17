@@ -534,7 +534,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			respond(c, err)
 		}
 	case "/api/runs/:id/refresh-sop":
-		respond(c, h.engine.RefreshRunSOP(id))
+		h.refreshRunSOP(c, id)
 	case "/api/runs/:id/pass":
 		var req domain.HumanDecision
 		if decode(c, &req) {

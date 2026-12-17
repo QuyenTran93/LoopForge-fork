@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/runtime"
 )
 
 func TestRunReadAnalyticsAndActionBranches(t *testing.T) {
@@ -196,8 +199,8 @@ func TestRefreshSOPHTTPEmptyBodyRefreshes(t *testing.T) {
 	}
 }
 
-// Refresh never restores the workspace: even with Prefer respond-async a
-// rewind on a reclaimed workspace answers 409 workspace_reclaimed, not 202,
+// A reclaimed run without a saved checkpoint cannot be restored: even with
+// Prefer respond-async the rewind answers 409 workspace_reclaimed, not 202,
 // and neither the run nor its restore state changes.
 func TestRefreshSOPRewindReclaimedWorkspaceIgnoresPreferAsync(t *testing.T) {
 	f := cvBNewHTTPFixture(t)
@@ -231,5 +234,78 @@ func TestRefreshSOPRewindReclaimedWorkspaceIgnoresPreferAsync(t *testing.T) {
 	}
 	if restoreAfter, _ := f.e.WorkspaceRestoreStatus(run.ID); restoreAfter.Status != restoreBefore.Status {
 		t.Fatalf("restore status %q -> %q", restoreBefore.Status, restoreAfter.Status)
+	}
+}
+
+// A reclaimed run with a saved checkpoint is restored synchronously by the
+// rewind: the preview lists the rewind, and the POST (even with Prefer
+// respond-async) answers 200 with the workspace back and the LOOP updated.
+func TestRefreshSOPRewindRestoresReclaimedWorkspaceHTTP(t *testing.T) {
+	f := cvBNewHTTPFixture(t)
+	f.e.ConfigureExecution("", "", 0, false)
+	run := refreshRewindHTTPRun(f, "run-refresh-rewind-restored")
+	latest := run.WorkflowSnapshot
+	latest.Version = 2
+	if err := f.s.PutWorkflow(latest); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	token, err := f.e.BeginConversationWorkspaceUse(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := f.e.RunWorkspace(run.ID)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "retained.txt"), []byte("saved work"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := runtime.CreateWorkspaceCheckpoint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.SaveWorkspaceCheckpoint(run.ID, token, time.Now().UTC(), archive); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.FinishWorkspaceUse(run.ID, token, time.Now().UTC(), nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	run, _ = f.s.RunState(run.ID)
+	run.WorkspaceCleanedAt = time.Now().UTC()
+	if err := f.s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := cvBRequest(t, f, http.MethodGet, "/api/runs/"+run.ID+"/refresh-sop", nil, true)
+	var preview struct {
+		RewindCandidates  []map[string]any `json:"rewindCandidates"`
+		RewindUnavailable string           `json:"rewindUnavailable"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &preview) != nil || len(preview.RewindCandidates) == 0 || preview.RewindUnavailable != "" {
+		t.Fatalf("reclaimed preview = %d %s", rec.Code, rec.Body.String())
+	}
+
+	raw, _ := json.Marshal(map[string]any{"rewindTo": "vote-route"})
+	req := httptest.NewRequest(http.MethodPost, "/api/runs/"+run.ID+"/refresh-sop", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Prefer", "respond-async")
+	req = authedRequest(t, req, f.user)
+	rec = httptest.NewRecorder()
+	f.h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Preference-Applied") != "" {
+		t.Fatalf("reclaimed rewind = %d %s", rec.Code, rec.Body.String())
+	}
+	if body, err := os.ReadFile(filepath.Join(f.e.RunWorkspace(run.ID), "retained.txt")); err != nil || string(body) != "saved work" {
+		t.Fatalf("workspace not restored: %q %v", body, err)
+	}
+	after, _ := f.s.Run(run.ID)
+	if !after.WorkspaceCleanedAt.IsZero() || after.WorkflowSnapshot.Version != 2 || after.Nodes["vote-route"].Status != "pending" {
+		t.Fatalf("rewound run = cleaned %v version %d vote-route %+v", after.WorkspaceCleanedAt, after.WorkflowSnapshot.Version, after.Nodes["vote-route"])
 	}
 }

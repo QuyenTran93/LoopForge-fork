@@ -521,6 +521,38 @@ func (e *Engine) RetryContext(ctx context.Context, runID, nodeID, reason, humanC
 	return nil
 }
 
+// reviveCleanedWorkspace brings a reclaimed run's workspace back before a
+// control decision resets any node: it restores the saved checkpoint, clears
+// the cleanup marker and drops the stale sandbox handle. A run that would only
+// queue defers the restore to execution (deferred is true), which rechecks the
+// marker after admission. On error nothing about the run has changed yet. The
+// caller holds stateMu; the returned run is reloaded after a restore.
+func (e *Engine) reviveCleanedWorkspace(ctx context.Context, r domain.Run) (domain.Run, bool, error) {
+	if r.WorkspaceCleanedAt.IsZero() {
+		return r, false, nil
+	}
+	if e.ShouldDeferRestoreUntilAdmitted(r) {
+		return r, true, nil
+	}
+	if err := e.restoreCheckpointBeforeExecution(ctx, r); err != nil {
+		return r, false, err
+	}
+	if current, ok := e.repo.RunState(r.ID); ok {
+		r = current
+	}
+	if err := e.repo.ResetRunWorkspaceCleanup(r.ID); err != nil {
+		return r, false, err
+	}
+	r.WorkspaceCleanedAt = time.Time{}
+	if e.executes() {
+		if err := e.releaseRunEnvironment(r.ID, false); err != nil {
+			log.Printf("discard run sandbox %s: %v", r.ID, err)
+		}
+		e.sandboxes.DiscardRunContainer(context.Background(), r.ID)
+	}
+	return r, false, nil
+}
+
 // ShouldDeferRestoreUntilAdmitted avoids opening a reclaimed checkout for a
 // run likely to queue. Execution rechecks the cleanup marker after admission.
 func (e *Engine) ShouldDeferRestoreUntilAdmitted(run domain.Run) bool {
@@ -681,22 +713,9 @@ func (e *Engine) retryContext(ctx context.Context, runID, nodeID, reason, humanC
 	if err := e.validateExecutionReconnect(r, nodeID); err != nil {
 		return err
 	}
-	deferRestore := e.ShouldDeferRestoreUntilAdmitted(r)
-	if cleaned && !deferRestore {
-		if err := e.restoreCheckpointBeforeExecution(ctx, r); err != nil {
-			return err
-		}
-		r, _ = e.repo.RunState(runID)
-		if err := e.repo.ResetRunWorkspaceCleanup(runID); err != nil {
-			return err
-		}
-		r.WorkspaceCleanedAt = time.Time{}
-		if e.executes() {
-			if err := e.releaseRunEnvironment(runID, false); err != nil {
-				log.Printf("discard run sandbox %s: %v", runID, err)
-			}
-			e.sandboxes.DiscardRunContainer(context.Background(), runID)
-		}
+	r, deferRestore, err := e.reviveCleanedWorkspace(ctx, r)
+	if err != nil {
+		return err
 	}
 	for i := range r.WorkflowSnapshot.Nodes {
 		n := &r.WorkflowSnapshot.Nodes[i]
@@ -1020,6 +1039,15 @@ func (e *Engine) RefreshRunSOP(runID string) error {
 // continues — all under one stateMu hold and lease so the scheduler can never
 // start the target on the old graph. Any failure leaves the run untouched.
 func (e *Engine) RefreshRunSOPWith(runID string, opts RefreshSOPOptions) error {
+	return e.RefreshRunSOPWithContext(context.Background(), runID, opts)
+}
+
+// RefreshRunSOPWithContext is RefreshRunSOPWith with the caller's context. A
+// rewind on a reclaimed run restores the saved workspace checkpoint (reusing
+// the caller's workspace lease, like RetryContext) once the rewind target is
+// validated and before any node is reset; a run without a saved checkpoint is
+// refused with workspace_reclaimed.
+func (e *Engine) RefreshRunSOPWithContext(ctx context.Context, runID string, opts RefreshSOPOptions) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	r, ok := e.repo.RunState(runID)
@@ -1031,8 +1059,8 @@ func (e *Engine) RefreshRunSOPWith(runID string, opts RefreshSOPOptions) error {
 	}
 	rewindTo := strings.TrimSpace(opts.RewindTo)
 	if rewindTo != "" {
-		if !r.WorkspaceCleanedAt.IsZero() {
-			return apperr.New(apperr.Conflict, "The run workspace has been reclaimed, so it cannot rewind before updating its LOOP; rerun from a node first to restore the workspace").With("code", "workspace_reclaimed")
+		if e.reclaimedWithoutCheckpoint(r) {
+			return apperr.New(apperr.Conflict, "The run workspace has been reclaimed and has no saved checkpoint, so it cannot rewind before updating its LOOP; rerun from a node first to restore the workspace").With("code", "workspace_reclaimed")
 		}
 		if e.executes() && e.workspaceBlocked(r) {
 			return fmt.Errorf("run %s workspace is bound to %s:%s; update the LOOP on the bound instance (or clear this run's workspace binding and retry)", runID, r.WorkspaceHost, r.WorkspaceRoot)
@@ -1071,6 +1099,11 @@ func (e *Engine) RefreshRunSOPWith(runID string, opts RefreshSOPOptions) error {
 			return err
 		}
 		rewind = &candidate
+		// Restore before any node is reset so a failed restore leaves the run
+		// exactly as it was.
+		if r, _, err = e.reviveCleanedWorkspace(ctx, r); err != nil {
+			return err
+		}
 		reset := map[string]bool{}
 		for _, id := range candidate.Resets {
 			reset[id] = true

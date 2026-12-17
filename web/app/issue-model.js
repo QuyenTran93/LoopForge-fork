@@ -525,6 +525,8 @@ function issueDeferralText(issue){
 }
 function issueDeferralBadgeHTML(issue){
   const d=issueDeferral(issue);if(!d)return'';
+  // A stale deferral (a newer run already started) must not claim the LOOP is still on hold.
+  if(!issueRunDeferred(issue,latestIssueRun(issue)))return'';
   const full=issueDeferralWaitLabels(issue).map(issuePrerequisiteLabel).join(lfT('、',', '));
   const link=d.runId?`<button type="button" class="button ghost small issue-deferral-run" data-open-run="${escapeHTML(d.runId)}">${lfT('查看延期的运行','View deferred run')}</button>`:'';
   return `<div class="issue-deferral"><span class="hui-badge issue-deferral-badge" data-size="sm" data-tone="info"${full?` title="${escapeHTML(full)}"`:''}><span class="hui-badge-label">${escapeHTML(issueDeferralText(issue))}</span></span>${link}</div>`;

@@ -547,7 +547,7 @@ function issueRelationChips(i){
     const unmet=Math.min(deps.length,issueServerPrerequisites(i).filter(p=>p.relation==='dependency').length);
     chips.push(`<span class="issue-title-tag issue-relation-tag tone-${unmet?'warn':'neutral'}" title="${escapeHTML(unmet?issuePrerequisiteBlockReason(i):lfT('前置需求均已完成','All prerequisites finished'))}">${escapeHTML(lfT(`前置 ${deps.length-unmet}/${deps.length}`,`Prerequisites ${deps.length-unmet}/${deps.length}`,`Tiên quyết ${deps.length-unmet}/${deps.length}`))}</span>`);
   }
-  if(issueDeferral(i))chips.push(`<span class="issue-title-tag issue-relation-tag issue-deferral-tag tone-accent" title="${escapeHTML(issueDeferralText(i))}">${escapeHTML(lfT('已延期','Deferred'))}</span>`);
+  if(issueDeferral(i)&&issueRunDeferred(i,latestIssueRun(i)))chips.push(`<span class="issue-title-tag issue-relation-tag issue-deferral-tag tone-accent" title="${escapeHTML(issueDeferralText(i))}">${escapeHTML(lfT('已延期','Deferred'))}</span>`);
   return chips.length?`<span class="issue-relation-tags">${chips.join('')}</span>`:'';
 }
 function issueListProgress(i,run,w){

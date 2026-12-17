@@ -70,6 +70,7 @@ assert.ok(!ctx.issueRelationChips(plain).includes('已延期'));
 
 // Issue with deferral: badge, run link and its own stage.
 assert.strictEqual(ctx.issueDeferralText(deferred), '已延期 – 等待 AF-2（第 2/3 次），完成后自动重跑');
+execution.a = { run: cancelledRun };
 const badge = ctx.issueDeferralBadgeHTML(deferred);
 assert.ok(badge.includes('已延期 – 等待 AF-2（第 2/3 次），完成后自动重跑'), badge);
 assert.ok(badge.includes('data-open-run="run-def"') && badge.includes('查看延期的运行'), badge);
@@ -88,6 +89,13 @@ assert.strictEqual(ctx.issueCurrentStage(deferred).key, 'deferred');
 // A newer rerun that is running is not shown as deferred.
 execution.a = { run: { id: 'run-new', status: 'running', nodes: { implement: { status: 'running' } } } };
 assert.strictEqual(ctx.issueRunDeferred(deferred, execution.a.run), false);
+// A stale deferral (newer run already started) shows neither the badge nor the list chip.
+assert.strictEqual(ctx.issueDeferralBadgeHTML(deferred), '', 'stale deferral hides the badge');
+assert.ok(!ctx.issueRelationChips(deferred).includes('已延期'), 'stale deferral hides the list chip');
+execution.a = { run: { id: 'run-old', status: 'cancelled', nodes: {} } };
+assert.strictEqual(ctx.issueDeferralBadgeHTML(deferred), '', 'a manually cancelled newer run is not the deferral');
+execution.a = {};
+assert.ok(ctx.issueDeferralBadgeHTML(deferred).includes('data-open-run="run-def"'), 'server field alone shows the badge');
 
 // More than three requirements waited for are cut with "…".
 const many = { ...plain, deferral: { ...deferral, count: 1, waitFor: [2, 3, 4, 5].map(n => ({ id: `i${n}`, number: n, title: `t${n}`, status: 'todo' })) } };
@@ -137,6 +145,11 @@ ctx.state.data.runs = [];
 assert.ok(fn('overviewPane').includes('${issueDeferralBadgeHTML(issue)}'), 'drawer shows the deferral badge');
 assert.ok(fn('issueRow').includes('!issueRunDeferred(i,run)'), 'list row is not marked failed');
 assert.ok(fn('issueKanbanCard').includes('!issueRunDeferred(i,run)'), 'kanban card is not marked failed');
+
+// The multi-SOP lane card swaps 重新触发 for the auto-rerun hint while that lane's run is deferred.
+const laneCards = fn('sopPane');
+assert.ok(laneCards.includes('const trigger=laneDeferred?deferredWaitHint(issue):'), 'deferred lane hides its retrigger');
+assert.ok(laneCards.includes('issueRunDeferred(issue,laneRun):lane.latestRunId===deferral.runId'), 'lane deferral is tied to the lane run');
 
 // A deferred issue offers no manual trigger (its rerun is automatic); a plain cancelled one still does.
 ctx.issueProjectWritable = () => true;

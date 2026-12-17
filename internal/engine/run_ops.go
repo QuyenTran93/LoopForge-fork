@@ -340,7 +340,31 @@ func (e *Engine) pass(runID, nodeID, humanContext string, expected ...NodeExpect
 	return e.persistControlDecision(runID, r, len(expected) > 0)
 }
 
+// Reject is an operator's decision. It may send work back even after the
+// gate has spent its MaxReworks budget: that budget only stops agents from
+// looping with nobody watching, and the human gate it opens offers this very
+// action. The rework still counts against the gate, so the next agent verdict
+// asking for rework parks on a human again instead of looping.
 func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...NodeExpectation) error {
+	return e.reject(runID, req, false, expected...)
+}
+
+// rejectWithinBudget is the agent-driven path and stays within the gate's
+// MaxReworks.
+func (e *Engine) rejectWithinBudget(runID string, req domain.RejectRequest, expected ...NodeExpectation) error {
+	return e.reject(runID, req, true, expected...)
+}
+
+// gateReworks is how often gate has sent target back in this run. Runs
+// recorded before per-gate counting start every gate at zero.
+func gateReworks(r domain.Run, target, gate string) int {
+	if nr := r.Nodes[target]; nr != nil {
+		return nr.ReworksBy[gate]
+	}
+	return 0
+}
+
+func (e *Engine) reject(runID string, req domain.RejectRequest, enforceBudget bool, expected ...NodeExpectation) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	r, ok := e.repo.RunState(runID)
@@ -379,7 +403,7 @@ func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...Node
 		return fmt.Errorf("reject target not found")
 	}
 	for _, n := range wf.Nodes {
-		if n.ID == req.NodeID && n.MaxReworks > 0 && r.Nodes[target].ReworkCount >= n.MaxReworks {
+		if enforceBudget && n.ID == req.NodeID && n.MaxReworks > 0 && gateReworks(r, target, n.ID) >= n.MaxReworks {
 			return fmt.Errorf("rework limit reached")
 		}
 	}
@@ -422,6 +446,15 @@ func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...Node
 			nr.FinishedAt = time.Time{}
 			if id == target {
 				nr.ReworkCount++
+				if req.NodeID != "" {
+					// Copy before writing: run snapshots share node maps.
+					by := make(map[string]int, len(nr.ReworksBy)+1)
+					for gate, n := range nr.ReworksBy {
+						by[gate] = n
+					}
+					by[req.NodeID]++
+					nr.ReworksBy = by
+				}
 				nr.Feedback = recordHumanContext(&r, req.NodeID, req.Reason, req.Context)
 			} else {
 				nr.Feedback = ""

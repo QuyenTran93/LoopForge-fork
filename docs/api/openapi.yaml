@@ -7057,6 +7057,12 @@ components:
           type: integer
         reworkCount:
           type: integer
+        reworksBy:
+          type: object
+          additionalProperties: {type: integer}
+          description: >-
+            How often each gate node sent this node back, keyed by gate node id. A gate's maxReworks limits only its own
+            entry, so reworks asked for by one gate do not use up another gate's budget.
         output:
           type: string
         outputTail:

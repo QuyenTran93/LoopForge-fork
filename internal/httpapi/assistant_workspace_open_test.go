@@ -18,6 +18,7 @@ import (
 	"agentflow/internal/notification"
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
+	"agentflow/internal/testutil/dockercache"
 	"agentflow/internal/tracker"
 
 	"github.com/gin-gonic/gin"
@@ -29,6 +30,9 @@ func hostConversationWorkspace(t *testing.T) {
 	if os.Getenv("AGENTFLOW_TEST_DOCKER") != "1" {
 		t.Skip("set AGENTFLOW_TEST_DOCKER=1 for real Docker workspace tests")
 	}
+	// Each Manager root is its own image cache namespace; remove the tags the
+	// test builds once its temporary roots are gone.
+	dockercache.IsolateTempDir(t, os.Getenv("AGENTFLOW_DOCKER_TEST_ROOT"), ".workspace-docker-")
 }
 func configureConversationSandbox(t *testing.T, h *assistantHandlers) {
 	t.Helper()

@@ -22,13 +22,20 @@ const (
 	runnerDockerImagePrefix = dockerImageCachePrefix + "runner-"
 )
 
-// A platform owns a namespace on its Docker daemon. Runner sandboxes use the
-// zero value, whose tags are outside every platform's reclamation scope.
-// Platform processes sharing a daemon and namespace must share the workspace
-// filesystem and its locks.
+// Every Manager with a non-empty root owns a namespace on its Docker daemon,
+// derived from the absolute root and the database identity. Sandboxes created
+// outside a Manager (the Runner's) use the zero value: the fixed
+// agentflow-cache-runner- prefix, outside every Manager's reclamation scope.
+// Processes sharing a daemon and namespace must share the workspace filesystem
+// and its locks.
+//
+// A namespace whose root is deleted (a test's temporary directory) has no
+// owner left to reclaim it. Its tags carry the cache labels below so that
+// SweepOrphanedCacheImages can identify and remove them.
 type dockerImageCache struct {
 	prefix  string
 	lockDir string
+	root    string
 }
 
 func newDockerImageCache(root, database string) dockerImageCache {
@@ -43,7 +50,25 @@ func newDockerImageCache(root, database string) dockerImageCache {
 	return dockerImageCache{
 		prefix:  dockerImageCachePrefix + hex.EncodeToString(namespace[:8]) + "-",
 		lockDir: filepath.Join(root, sandboxLockDir, "images"),
+		root:    root,
 	}
+}
+
+// buildLabels identify a cache tag's namespace, owning root and host so an
+// orphaned namespace can be garbage-collected without touching other images.
+func (c dockerImageCache) buildLabels() []string {
+	ns := "runner"
+	if prefix, ok := strings.CutPrefix(c.prefix, dockerImageCachePrefix); ok && prefix != "" {
+		ns = strings.TrimSuffix(prefix, "-")
+	}
+	labels := []string{dockerCacheLabel + "=1", dockerCacheNamespaceLabel + "=" + ns}
+	if c.root != "" {
+		labels = append(labels, dockerCacheRootLabel+"="+c.root)
+	}
+	if host, err := os.Hostname(); err == nil && host != "" {
+		labels = append(labels, dockerCacheHostLabel+"="+host)
+	}
+	return labels
 }
 
 func (c dockerImageCache) imagePrefix() string {
@@ -92,7 +117,7 @@ func (c dockerImageCache) acquire(ctx context.Context, workspace string, dockerf
 	if err != nil {
 		return "", nil, err
 	}
-	if err := ensureDockerImage(ctx, workspace, dockerfile, image, legacyDockerImagePrefix+digest); err != nil {
+	if err := ensureDockerImage(ctx, workspace, dockerfile, image, legacyDockerImagePrefix+digest, c.buildLabels()...); err != nil {
 		release()
 		return "", nil, err
 	}

@@ -89,6 +89,9 @@ type Config struct {
 	// ManagedCLIRoot explicitly opts platform runners into managed CLI coordination.
 	// Empty leaves ordinary user runners unchanged; it is never inferred from PATH.
 	ManagedCLIRoot string
+	// ImageCacheSweepInterval is how often orphaned Docker cache tags are
+	// removed. Zero uses the default; a negative value disables the sweep.
+	ImageCacheSweepInterval time.Duration
 }
 
 type daemonState struct {
@@ -189,6 +192,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		d.dockerHelperSyncDone = make(chan struct{})
 	}
 	go d.rescanLoop(ctx, 5*time.Minute)
+	go d.imageCacheSweepLoop(ctx)
 	heartbeatDone := make(chan struct{})
 	go func() { defer close(heartbeatDone); d.heartbeatLoop(ctx) }()
 	controlDone := make(chan struct{})

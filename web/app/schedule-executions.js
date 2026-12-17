@@ -179,7 +179,9 @@ function scheduleExecDetailHTML(e,detailId){
   const runs=(e.runs||[]).filter(r=>r.runId);
   const runLinks=runs.length?`<div class="sched-exec-runs">${runs.map(r=>`<button type="button" class="sched-exec-run" data-open-exec-run="${escapeHTML(r.runId)}" title="${escapeHTML(lfT(`打开运行 ${r.runId}`,`Open run ${r.runId}`))}">${scheduleExecIcon('workflow',12)}<span data-i18n-skip>${escapeHTML(r.issueTitle||r.issueId||r.runId)}</span></button>`).join('')}</div>`:'';
   const finished=knownTime(e.finishedAt);
-  return `<tr class="sched-exec-detail" id="${detailId}" ${scheduleExecExpanded.has(e.id)?'':'hidden'}><td colspan="8"><div class="sched-exec-detail-body"><dl class="sched-exec-fields">${field('触发方式',escapeHTML(scheduleExecTriggerLabel(e.triggerOrigin)))}${field('开始时间',escapeHTML(scheduleExecTimeLabel(e.startedAt)))}${field('结束时间',finished?escapeHTML(scheduleExecTimeLabel(e.finishedAt)):'')}${field('耗时',e.status==='running'?'进行中':escapeHTML(scheduleExecDurationLabel(e.durationMs)))}${field('Trace ID',e.traceId?`<code>${escapeHTML(e.traceId)}</code>`:'')}${assistant?'':field('候选 / 启动',`${Number(e.pulled)||0} / ${Number(e.dispatched)||0}`)}${scheduleExecUsageDetailHTML(e)}</dl>${error?`<div class="sched-exec-detail-text is-error"><b>错误</b><pre>${escapeHTML(error)}</pre></div>`:''}${!error&&assistant&&e.assistantMessage?`<div class="sched-exec-detail-text"><b>AI 回复</b><pre>${escapeHTML(e.assistantMessage)}</pre></div>`:''}${runLinks?`<div class="sched-exec-detail-text"><b>派发运行</b>${runLinks}</div>`:''}</div></td></tr>`;
+  // Dependency blockers of this execution: who waited, what was dispatched ahead, what was stuck.
+  const dependencies=assistant||typeof scheduleDependencyHTML!=='function'?'':scheduleDependencyHTML(e.blockers,e.dependencyWaitingTotal,e.projectId);
+  return `<tr class="sched-exec-detail" id="${detailId}" ${scheduleExecExpanded.has(e.id)?'':'hidden'}><td colspan="8"><div class="sched-exec-detail-body"><dl class="sched-exec-fields">${field('触发方式',escapeHTML(scheduleExecTriggerLabel(e.triggerOrigin)))}${field('开始时间',escapeHTML(scheduleExecTimeLabel(e.startedAt)))}${field('结束时间',finished?escapeHTML(scheduleExecTimeLabel(e.finishedAt)):'')}${field('耗时',e.status==='running'?'进行中':escapeHTML(scheduleExecDurationLabel(e.durationMs)))}${field('Trace ID',e.traceId?`<code>${escapeHTML(e.traceId)}</code>`:'')}${assistant?'':field('候选 / 启动',`${Number(e.pulled)||0} / ${Number(e.dispatched)||0}`)}${scheduleExecUsageDetailHTML(e)}</dl>${error?`<div class="sched-exec-detail-text is-error"><b>错误</b><pre>${escapeHTML(error)}</pre></div>`:''}${!error&&assistant&&e.assistantMessage?`<div class="sched-exec-detail-text"><b>AI 回复</b><pre>${escapeHTML(e.assistantMessage)}</pre></div>`:''}${runLinks?`<div class="sched-exec-detail-text"><b>派发运行</b>${runLinks}</div>`:''}${dependencies?`<div class="sched-exec-detail-text sched-exec-dependencies">${dependencies}</div>`:''}</div></td></tr>`;
 }
 // Every row has the same two action slots, so ⋯ lines up down the column:
 // the primary slot says why there is nothing to open instead of vanishing.
@@ -310,6 +312,7 @@ function bindScheduleExecList(list){
     if(job.skipDispatch)openScheduleJobModal('assistant',job);
     else openScheduleJobModal('dispatch',job);
   });
+  if(typeof bindScheduleDependencyRuns==='function')bindScheduleDependencyRuns(list);
   if(typeof bindScheduleRowMenus==='function')bindScheduleRowMenus(list);
 }
 function bindScheduleExecPager(pager){

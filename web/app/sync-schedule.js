@@ -553,6 +553,7 @@ function syncScheduleJobKind(){
   f.querySelector('[data-schedule-reference-editor]').hidden=true;
   f.elements.workflowId.required=kind==='dispatch';
   f.elements.maxDispatch.disabled=kind==='assistant';
+  if(f.elements.promotePrerequisites)f.elements.promotePrerequisites.disabled=kind==='assistant';
   f.elements.assistantPrompt.required=kind==='assistant'&&!f.elements.sharedTaskId?.value;
   f.elements.name.required=kind==='assistant';
   const assistant=kind==='assistant';
@@ -619,6 +620,7 @@ function fillScheduleJobForm(job={}){
   fillScheduleSessionMode(f,job);
   f.elements.useIssueWorkflow.checked=job.id?!!job.useIssueWorkflow:true;
   f.elements.maxDispatch.value=job.maxDispatch||'';
+  if(f.elements.promotePrerequisites)f.elements.promotePrerequisites.checked=!!job.promotePrerequisites;
   f.elements.enabled.checked=job.id?!!job.enabled:true;
   if(f.elements.openAfterRun)f.elements.openAfterRun.checked=readScheduleOpenAfterRun();
   const source=String(job.source||'').toLowerCase();
@@ -734,7 +736,58 @@ async function realignBaseline(runId){
     await refreshRuns();
   }catch(e){toast(e.message,'err')}
 }
+// Dependency blockers (kind=dependency): requirements the job skipped because
+// prerequisites or children are unfinished. Shown whatever lastStatus is (a
+// successful execution can still leave requirements waiting). Fields come from
+// the API as-is: prerequisites, promoted (dispatched ahead, with run), stuck
+// (could not be dispatched, with reason) and rerun (deferred LOOP reruns).
+function scheduleDependencyBlockers(blockers){return (Array.isArray(blockers)?blockers:[]).filter(b=>b&&b.kind==='dependency')}
+function scheduleDependencyIssue(projectId,id,number,title,status){
+  return issuePrerequisiteIssue({projectId},{id:id||'',number,title,status});
+}
+function scheduleDependencyPrereqHTML(projectId,b,p){
+  const label=issuePrerequisiteLabel(scheduleDependencyIssue(projectId,p.id,p.number,p.title,p.status));
+  const relation=p.relation==='child'?lfT('子需求','child'):lfT('依赖','dependency');
+  const promoted=(Array.isArray(b.promoted)?b.promoted:[]).find(x=>x&&x.issueId===p.id);
+  const stuck=(Array.isArray(b.stuck)?b.stuck:[]).find(x=>x&&x.issueId===p.id);
+  const tags=[
+    promoted?`<span class="schedule-dependency-tag is-promoted">${lfT('已派发','Dispatched')}${promoted.runId?` · <button type="button" class="schedule-dependency-run" data-open-dependency-run="${escapeHTML(promoted.runId)}" title="${escapeHTML(lfT(`打开运行 ${promoted.runId}`,`Open run ${promoted.runId}`))}">${lfT('运行','run')} <code>${escapeHTML(String(promoted.runId).slice(-8))}</code></button>`:''}</span>`:'',
+    stuck?`<span class="schedule-dependency-tag is-stuck">${lfT('卡住：','Stuck: ')}<span data-i18n-data>${escapeHTML(stuck.reason||'')}</span></span>`:''
+  ].join('');
+  return `<li><span data-i18n-skip>${escapeHTML(label)}</span> <small>· ${relation}</small>${tags}</li>`;
+}
+// Promoted/stuck entries whose prerequisite is not listed in prerequisites
+// (e.g. a deeper prerequisite on the frontier) still get a row.
+function scheduleDependencyExtraPrereqs(b){
+  const listed=new Set((Array.isArray(b.prerequisites)?b.prerequisites:[]).map(p=>p&&p.id));
+  const extra=[];
+  for(const x of [...(Array.isArray(b.promoted)?b.promoted:[]),...(Array.isArray(b.stuck)?b.stuck:[])]){
+    if(!x||!x.issueId||listed.has(x.issueId))continue;
+    listed.add(x.issueId);
+    const known=(state.data.issues||[]).find(i=>i.id===x.issueId);
+    extra.push({id:x.issueId,number:x.issueNumber||known?.number,title:known?.title||'',status:known?.status||'',relation:'dependency'});
+  }
+  return extra;
+}
+function scheduleDependencyRowHTML(projectId,b){
+  const issue=scheduleDependencyIssue(projectId,b.issueId,b.issueNumber,b.issueTitle,'');
+  const prereqs=[...(Array.isArray(b.prerequisites)?b.prerequisites:[]).filter(p=>p&&p.id),...scheduleDependencyExtraPrereqs(b)];
+  const rerun=b.rerun?`<span class="schedule-dependency-tag is-rerun">${lfT('完成后自动重跑','Reruns automatically once they finish')}</span>`:'';
+  return `<div class="schedule-dependency-row"><div class="schedule-dependency-head"><b data-i18n-skip>${escapeHTML(`${issueKeyLabel(issue)} ${issue.title||''}`.trim())}</b><span aria-hidden="true">→</span>${rerun}</div><ul class="schedule-dependency-prereqs">${prereqs.map(p=>scheduleDependencyPrereqHTML(projectId,b,p)).join('')}</ul></div>`;
+}
+function scheduleDependencyHTML(blockers,total,projectId){
+  const deps=scheduleDependencyBlockers(blockers);
+  if(!deps.length)return '';
+  const count=Math.max(Number(total)||0,deps.length),more=count-deps.length;
+  return `<div class="schedule-dependency-card"><b class="schedule-dependency-title">${lfT(`等待前置依赖（${count}）`,`Waiting for dependencies (${count})`,`Đang chờ phụ thuộc (${count})`)}</b>${deps.map(b=>scheduleDependencyRowHTML(projectId,b)).join('')}${more>0?`<small class="schedule-dependency-more">${lfT(`还有 ${more} 个需求`,`and ${more} more requirements`,`và ${more} issue khác`)}</small>`:''}</div>`;
+}
+function bindScheduleDependencyRuns(host){
+  host?.querySelectorAll('[data-open-dependency-run]').forEach(b=>b.onclick=e=>{e.stopPropagation();openRunFromId(b.dataset.openDependencyRun,{forceRuns:true})});
+}
 function scheduleBlockerHTML(j){
+  return scheduleBaselineBlockerHTML(j)+scheduleDependencyHTML(j.blockers,j.dependencyWaitingTotal,j.projectId);
+}
+function scheduleBaselineBlockerHTML(j){
   // Dependency blockers (kind=dependency) get their own section; this card is baseline-only.
   const blockers=(Array.isArray(j.blockers)?j.blockers:[]).filter(b=>b&&b.kind!=='dependency');
   if(j.lastStatus!=='waiting'||!blockers.length)return '';
@@ -930,6 +983,7 @@ function renderScheduleJobList(list,jobs,kind,canRun){
   list.querySelectorAll('[data-delete-schedule]').forEach(b=>b.onclick=()=>deleteScheduleJob(b.dataset.deleteSchedule));
   list.querySelectorAll('[data-open-align-run]').forEach(b=>b.onclick=()=>openRunFromId(b.dataset.openAlignRun,{forceRuns:true}));
   list.querySelectorAll('[data-realign-run]').forEach(b=>b.onclick=()=>realignBaseline(b.dataset.realignRun));
+  bindScheduleDependencyRuns(list);
   bindScheduleRowMenus(list);
   if(reopenId){const trigger=[...list.querySelectorAll('[data-schedule-menu]')].find(b=>b.dataset.scheduleMenu===reopenId);if(trigger)openScheduleRowMenu(trigger,{focus:reopenFocus})}
   if(focusId){const next=[...list.querySelectorAll('[data-edit-schedule],[data-run-schedule],[data-delete-schedule],[data-schedule-menu],[data-toggle-schedule],[data-schedule-group]')].find(el=>el.dataset[focusAction]===focusId&&!el.closest('.schedule-row-menu'));next?.focus()}
@@ -954,6 +1008,7 @@ async function saveScheduleJob(e,{runNow=false}={}){
     source:assistant?'':(f.elements.source?f.elements.source.value:''),
     issueStatuses:assistant?[]:[...f.querySelectorAll('[name="issueStatus"]:checked')].map(cb=>cb.value),
     maxDispatch:assistant||f.elements.maxDispatch.value.trim()===''?undefined:Number(f.elements.maxDispatch.value),
+    promotePrerequisites:assistant||!f.elements.promotePrerequisites?undefined:!!f.elements.promotePrerequisites.checked,
     intervalSec:cron?0:Number(f.elements.intervalSec.value)||3600,
     cron:cron?f.elements.cron.value.trim():'',
     assistantPrompt:assistant?f.elements.assistantPrompt.value.trim():'',

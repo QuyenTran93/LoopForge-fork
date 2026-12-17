@@ -100,7 +100,7 @@ function inferSOPLane(wf){
   return 'other';
 }
 function sopLaneLabel(lane){return ({product:'产品',frontend:'前端',backend:'后端',design:'设计',repair:'修复',other:'其他'})[lane]||'其他'}
-function laneStatusLabel(status){return ({not_started:'未开始',active:'进行中',waiting:'待确认',attention:'需要介入',succeeded:'已完成',closed:'已闭环'})[status]||status||'未开始'}
+function laneStatusLabel(status){return ({not_started:'未开始',active:'进行中',waiting:'待确认',deferred:lfT('已延期','Deferred'),attention:'需要介入',succeeded:'已完成',closed:'已闭环'})[status]||status||'未开始'}
 function isRequirementWorkItem(issue){
   const kind=String(issue?.kind||'').toLowerCase();
   const source=String(issue?.source||'').toLowerCase();
@@ -198,7 +198,9 @@ function clientIssueLanes(issue){
     lane.latestRunId=run.id;
     const nodeFailed=Object.values(run.nodes||{}).some(n=>n?.status==='failed');
     const nodeWait=Object.values(run.nodes||{}).some(n=>n?.status==='waiting_approval');
-    lane.status=run.status==='queued'?'active':nodeFailed||run.status==='failed'||normalizeRunStatus(run.status)==='cancelled'?'attention':nodeWait||run.status==='waiting'?'waiting':run.status==='succeeded'?'succeeded':['running','queued'].includes(run.status)?'active':'active';
+    // A deferred run waits for its prerequisites and reruns on its own; it needs no attention.
+    const deferred=(issueRunDeferred(issue,run)||Boolean(run.deferral))&&normalizeRunStatus(run.status)==='cancelled';
+    lane.status=deferred?'deferred':run.status==='queued'?'active':nodeFailed||run.status==='failed'||normalizeRunStatus(run.status)==='cancelled'?'attention':nodeWait||run.status==='waiting'?'waiting':run.status==='succeeded'?'succeeded':['running','queued'].includes(run.status)?'active':'active';
   });
   tasks.forEach(task=>{
     if(!task.workflowId)return;
@@ -349,6 +351,7 @@ function issueOutcome(i){
     return{key:'confirm',short:'待确认',title:'请确认澄清结论并写回原单',body:'结论已追加到平台说明。确认写回原单（追加评论）后，即可开始触发需求执行 LOOP。'};
   }
   if(conversationWorkspaceIssue(i)){const c=conversationIssueStage(i);return{key:c.ended?'idle':c.key==='closed'?'closed':'active',short:c.short,title:`对话交付 · ${c.label}`,body:c.hint};}
+  if(issueRunDeferred(i,latestIssueRun(i)))return{key:'deferred',short:lfT('已延期','Deferred'),title:lfT('已延期，等待前置需求','Deferred, waiting for prerequisites'),body:issueDeferralText(i)};
   if(normalizeRunStatus(latestIssueRun(i)?.status)==='cancelled')return{key:'idle',short:'已取消',title:'运行已取消',body:'这次运行已结束且工作区已清理，不能接着原记录重试。可以重新触发整条 LOOP。'};
   if(health==='attention')return{key:'attention',short:'失败',title:'运行失败',body:`停在「${stage.label}」。可从失败节点重试，或整条重新触发。`};
   if(stage.key==='waiting')return{key:'waiting',short:'待确认',title:'等待确认',body:`「${stage.label}」需要批准后才会继续。`};
@@ -500,6 +503,44 @@ function prerequisiteWaitHint(issue){
   const reason=issuePrerequisiteBlockReason(issue);
   return `<span class="muted" title="${escapeHTML(reason)}">${escapeHTML(issue.autoDispatch?lfT('前置完成后自动启动','Starts once prerequisites finish'):lfT('等待前置需求完成','Waiting for prerequisites'))}</span>`;
 }
+// A deferred LOOP (issue.deferral, server view: {taskId,runId,at,count,waitFor})
+// waits for other requirements and reruns on its own; it is not a failure.
+const ISSUE_MAX_DEFERRALS=3;
+const ISSUE_DEFERRAL_SHOWN_WAIT_FOR=3;
+function issueDeferral(issue){
+  const d=issue?.deferral;
+  return d&&typeof d==='object'&&(d.runId||d.taskId)?d:null;
+}
+function issueDeferralWaitLabels(issue){
+  const d=issueDeferral(issue);if(!d)return[];
+  return (Array.isArray(d.waitFor)?d.waitFor:[]).filter(p=>p&&p.id).map(p=>issuePrerequisiteIssue(issue,p));
+}
+function issueDeferralText(issue){
+  const d=issueDeferral(issue);if(!d)return'';
+  const waits=issueDeferralWaitLabels(issue),shown=waits.slice(0,ISSUE_DEFERRAL_SHOWN_WAIT_FOR).map(issueKeyLabel).join(lfT('、',', '))+(waits.length>ISSUE_DEFERRAL_SHOWN_WAIT_FOR?'…':'');
+  const count=Math.max(1,Number(d.count)||1);
+  return shown
+    ?lfT(`已延期 – 等待 ${shown}（第 ${count}/${ISSUE_MAX_DEFERRALS} 次），完成后自动重跑`,`Deferred – waiting for ${shown} (${count}/${ISSUE_MAX_DEFERRALS}), reruns automatically`,`Hoãn – chờ ${shown} (lần ${count}/${ISSUE_MAX_DEFERRALS}), sẽ tự chạy lại`)
+    :lfT(`已延期（第 ${count}/${ISSUE_MAX_DEFERRALS} 次），完成后自动重跑`,`Deferred (${count}/${ISSUE_MAX_DEFERRALS}), reruns automatically`,`Hoãn (lần ${count}/${ISSUE_MAX_DEFERRALS}), sẽ tự chạy lại`);
+}
+function issueDeferralBadgeHTML(issue){
+  const d=issueDeferral(issue);if(!d)return'';
+  // A stale deferral (a newer run already started) must not claim the LOOP is still on hold.
+  if(!issueRunDeferred(issue,latestIssueRun(issue)))return'';
+  const full=issueDeferralWaitLabels(issue).map(issuePrerequisiteLabel).join(lfT('、',', '));
+  const link=d.runId?`<button type="button" class="button ghost small issue-deferral-run" data-open-run="${escapeHTML(d.runId)}">${lfT('查看延期的运行','View deferred run')}</button>`:'';
+  return `<div class="issue-deferral"><span class="hui-badge issue-deferral-badge" data-size="sm" data-tone="info"${full?` title="${escapeHTML(full)}"`:''}><span class="hui-badge-label">${escapeHTML(issueDeferralText(issue))}</span></span>${link}</div>`;
+}
+// The run (or task) a deferral ended, so lists label it 已延期 instead of 已取消.
+function issueRunDeferred(issue,run){
+  const d=issueDeferral(issue);
+  if(!d)return false;
+  if(!run)return true;
+  return run.id===d.runId||!!run.deferral&&normalizeRunStatus(run.status)==='cancelled';
+}
+function deferredWaitHint(issue){
+  return `<span class="muted issue-deferred-hint" title="${escapeHTML(issueDeferralText(issue))}">${escapeHTML(lfT('完成后自动重跑','Reruns automatically once they finish'))}</span>`;
+}
 function closedTrackerHint(issue){const label=issue?.source==='gongfeng'?'工蜂':'外部工作项';return `<span class="muted" title="${label}已关闭，不能触发 LOOP">${label}已关闭，不能触发</span>`}
 function deliveredHint(issue){const label=deliveryLockedLabel(issue);return `<span class="muted" title="${escapeHTML(label)}，请在详情中重新打开后才可触发">${escapeHTML(label)}</span>`}
 function reopenDeliveredButton(issue,{cls='button primary small'}={}){if(issueTrackerClosed(issue)||(!issueManuallyClosed(issue)&&!deliveryLocked(issue)))return'';return `<button type="button" class="${cls}" data-reopen-issue="${escapeHTML(issue.id)}">重新打开</button>`}
@@ -522,6 +563,8 @@ function triggerSOPButton(issue,{ghost=false,cls='button primary small',text='�
   if(issueExecutionBlocked(issue))return issueTrackerClosed(issue)&&!issueManuallyClosed(issue)?closedTrackerHint(issue):deliveredHint(issue);
   if(clarificationNeedsConfirm(issue))return `<button class="${ghost?'button ghost small':cls}" data-start-clarify title="请先确认澄清结论并写回原单">去确认结论</button>`;
   if(issuePrerequisiteBlockReason(issue))return prerequisiteWaitHint(issue);
+  // A deferred LOOP reruns by itself once its prerequisites finish; a manual trigger here would race that rerun.
+  if(issueRunDeferred(issue,latestIssueRun(issue)))return deferredWaitHint(issue);
   return `<button class="${ghost?'button ghost small':cls}" data-dispatch-issue="${escapeHTML(issue.id)}">${text}</button>`;
 }
 function issueActionButtons(i){
@@ -534,6 +577,11 @@ function issueActionButtons(i){
   if(issueClarifying(i.id))return `<button type="button" class="issue-act" data-open-issue="${escapeHTML(i.id)}" data-dtab="clarify">查看分析</button>${more}`;
   if(clarificationNeedsConfirm(i))return `<button type="button" class="issue-act primary" data-open-issue="${escapeHTML(i.id)}" data-dtab="clarify">确认结论</button>${more}`;
   if(stage.key==='waiting')return `<button type="button" class="issue-act primary" data-open-issue="${escapeHTML(i.id)}" data-dtab="sop">${run?.pauseRequested?'继续流程':'去确认'}</button>${more}`;
+  // A deferred LOOP reruns by itself once its prerequisites finish, so the list offers no manual trigger.
+  if(issueRunDeferred(i,run)){
+    const title=escapeHTML(issueDeferralText(i));
+    return `${run?`<button type="button" class="issue-act" data-view-run="${escapeHTML(run.id)}" title="${title}">查看</button>`:`<button type="button" class="issue-act" data-open-issue="${escapeHTML(i.id)}" data-dtab="overview" title="${title}">查看</button>`}${more}`;
+  }
   if(normalizeRunStatus(run?.status)==='cancelled')return `${run?`<button type="button" class="issue-act" data-view-run="${escapeHTML(run.id)}">查看</button>`:''}${more}`;
   if(run?.status==='failed'){
     return `<button type="button" class="issue-act danger" data-open-issue="${escapeHTML(i.id)}" data-dtab="sop" title="查看失败原因并选择恢复方式">处理失败</button>${more}`;
@@ -722,6 +770,7 @@ function issueCurrentStage(i){
   if(issueManuallyClosed(i))return{key:'closed',label:'已关闭',hint:'需求已手动关闭，重新打开后才可再次触发 LOOP'};
   if(issueTrackerClosed(i)&&!issueMergedDelivery(i))return{key:'closed',label:gongfengIssueClosed(i)?'工蜂已关闭':'已关闭',hint:'外部工作项已关闭'};
   if(deliveryLocked(i))return{key:'closed',label:deliveryLockedLabel(i),hint:'重新打开后才可再次触发 LOOP'};
+  if(issueRunDeferred(i,run))return{key:'deferred',label:lfT('已延期','Deferred'),hint:issueDeferralText(i)};
   if(conversationWorkspaceIssue(i,run))return conversationIssueStage(i);
   if(!run){
     if(issueClarifying(i.id))return{key:'active',label:'澄清分析中',hint:'关闭网页也不会中断，完成后可回来查看'};

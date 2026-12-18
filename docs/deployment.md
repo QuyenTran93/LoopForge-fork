@@ -230,7 +230,8 @@ Runner conversation workspace preparation follows the conversation request's lif
 | Setting | Default | Applies to |
 |---|---|---|
 | `AGENTFLOW_GIT_CLONE_STALL_TIMEOUT` | `5m` | `git clone` with no output. Not applied when the platform clones from a repository's local source path, whose final repack is silent. |
-| `AGENTFLOW_GIT_CLONE_TIMEOUT` | off on the platform, `10m` on execution machines | Whole `git clone`. Execution machines keep their earlier fixed 10 minute limit as the default. |
+| `AGENTFLOW_GIT_CLONE_TIMEOUT` | off on the platform, `10m` on execution machines | Whole `git clone` on the platform. On execution machines this is a renewable window: when it runs out and Git printed progress during it (including `\r` counter redraws such as `Receiving objects: 27%`), the clone gets another window, so a slow but working link is not killed mid-transfer. A window without any output stops the clone. |
+| `AGENTFLOW_GIT_CLONE_MAX_TIMEOUT` | `2h` on execution machines | Hard limit for a runner clone whose window keeps renewing. The clone is stopped when it reaches this total, even if Git is still printing progress. `0` removes the ceiling. |
 | `AGENTFLOW_DOCKER_BUILD_STALL_TIMEOUT` | off | Optional no-output limit for `docker build`. A quiet `RUN` step counts as no output. |
 | `AGENTFLOW_DOCKER_BUILD_TIMEOUT` | off | Whole `docker build`. |
 

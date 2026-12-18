@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -65,6 +66,15 @@ type Options struct {
 	// Timeout bounds the whole command. Zero leaves only the caller's context.
 	Timeout    time.Duration
 	TimeoutEnv string
+	// ExtendOnOutput turns Timeout into a renewable window: when it runs out
+	// and the command printed anything during that window (git redraws its
+	// transfer counter with \r, which counts), the command gets another
+	// Timeout. A window with no output stops it as before. MaxTimeout is the
+	// absolute ceiling the extensions never pass; zero leaves them unbounded.
+	// MaxTimeoutEnv names the setting that changes it, for the error.
+	ExtendOnOutput bool
+	MaxTimeout     time.Duration
+	MaxTimeoutEnv  string
 	// Redact scrubs secrets from every line before it is kept or reported.
 	Redact func(string) string
 	// OnLine receives each nonempty line after redaction, independently of
@@ -85,7 +95,7 @@ func WithinTimeout(ctx context.Context, opts Options, work func(context.Context)
 		return work(ctx)
 	}
 	started := time.Now()
-	ctx, cancel := context.WithTimeoutCause(ctx, opts.Timeout, errTimeout)
+	ctx, cancel := boundContext(ctx, opts)
 	defer cancel()
 	err := work(ctx)
 	if err != nil && !Stopped(err) {
@@ -122,11 +132,11 @@ func RunWithOutput(ctx context.Context, run func(context.Context, io.Writer) err
 	defer cancel(nil)
 	if opts.Timeout > 0 {
 		var stop context.CancelFunc
-		runCtx, stop = context.WithTimeoutCause(runCtx, opts.Timeout, errTimeout)
+		runCtx, stop = boundContext(runCtx, opts)
 		defer stop()
 	}
 	started := time.Now()
-	out := &lineWriter{redact: opts.Redact, last: started}
+	out := &lineWriter{redact: opts.Redact, last: started, activity: activityFrom(runCtx)}
 	out.onLine = func(line string, now time.Time) {
 		if opts.OnLine != nil {
 			opts.OnLine(line)
@@ -167,6 +177,10 @@ func stopError(cause error, opts Options, elapsed time.Duration, err error) erro
 	switch {
 	case errors.Is(cause, errStalled):
 		return &StoppedError{fmt.Sprintf("%s produced no output for %s; treating as stuck and stopping%s", opts.Label, roundDuration(opts.Stall), settingHint(opts.StallEnv)), err}
+	case errors.Is(cause, errMaxTimeout):
+		return &StoppedError{fmt.Sprintf("%s was still receiving output but reached the %s hard limit; stopped%s", opts.Label, roundDuration(opts.MaxTimeout), settingHint(opts.MaxTimeoutEnv)), err}
+	case errors.Is(cause, errTimeout) && opts.ExtendOnOutput:
+		return &StoppedError{fmt.Sprintf("%s printed nothing during its last %s window (ran %s); stopped%s", opts.Label, roundDuration(opts.Timeout), roundDuration(elapsed), settingHint(opts.TimeoutEnv)), err}
 	case errors.Is(cause, errTimeout):
 		return &StoppedError{fmt.Sprintf("%s exceeded %s without finishing; stopped%s", opts.Label, roundDuration(opts.Timeout), settingHint(opts.TimeoutEnv)), err}
 	case errors.Is(cause, context.DeadlineExceeded):
@@ -187,9 +201,84 @@ func failureMessage(label string, elapsed time.Duration, err error, tail string)
 }
 
 var (
-	errStalled = errors.New("procwatch: no output")
-	errTimeout = errors.New("procwatch: timeout")
+	errStalled    = errors.New("procwatch: no output")
+	errTimeout    = errors.New("procwatch: timeout")
+	errMaxTimeout = errors.New("procwatch: hard limit")
 )
+
+// boundContext applies opts.Timeout to ctx. Without ExtendOnOutput it is a
+// plain deadline. With it, the deadline moves forward one window at a time
+// while output keeps arriving, never past MaxTimeout.
+func boundContext(ctx context.Context, opts Options) (context.Context, context.CancelFunc) {
+	if !opts.ExtendOnOutput {
+		return context.WithTimeoutCause(ctx, opts.Timeout, errTimeout)
+	}
+	act := &activity{parent: activityFrom(ctx)}
+	ctx, cancel := context.WithCancelCause(context.WithValue(ctx, activityKey{}, act))
+	stop := make(chan struct{})
+	go extendWhileActive(ctx, cancel, act, opts.Timeout, opts.MaxTimeout, time.Now(), stop)
+	var once sync.Once
+	return ctx, func() {
+		once.Do(func() { close(stop) })
+		cancel(context.Canceled)
+	}
+}
+
+func extendWhileActive(ctx context.Context, cancel context.CancelCauseFunc, act *activity, window, ceiling time.Duration, started time.Time, stop <-chan struct{}) {
+	windowStart := started
+	next := func(from time.Time) time.Duration {
+		deadline := from.Add(window)
+		if ceiling > 0 && deadline.After(started.Add(ceiling)) {
+			deadline = started.Add(ceiling)
+		}
+		return time.Until(deadline)
+	}
+	timer := time.NewTimer(next(windowStart))
+	defer timer.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ctx.Done():
+			return
+		case now := <-timer.C:
+			if ceiling > 0 && now.Sub(started) >= ceiling {
+				cancel(errMaxTimeout)
+				return
+			}
+			if !act.since(windowStart) {
+				cancel(errTimeout)
+				return
+			}
+			windowStart = now
+			timer.Reset(next(windowStart))
+		}
+	}
+}
+
+type activityKey struct{}
+
+// activity records when a watched command last printed. A Run nested inside
+// WithinTimeout reports to both budgets through parent.
+type activity struct {
+	last   atomic.Int64 // unix nanoseconds
+	parent *activity
+}
+
+func activityFrom(ctx context.Context) *activity {
+	act, _ := ctx.Value(activityKey{}).(*activity)
+	return act
+}
+
+func (a *activity) touch(now time.Time) {
+	for ; a != nil; a = a.parent {
+		a.last.Store(now.UnixNano())
+	}
+}
+
+func (a *activity) since(t time.Time) bool {
+	return a.last.Load() > t.UnixNano()
+}
 
 // StoppedError is a command Run killed because it stalled or ran past its
 // timeout. Running the same command again would wait just as long, so callers
@@ -277,6 +366,7 @@ type lineWriter struct {
 	lines    []string
 	last     time.Time
 	lastEmit time.Time
+	activity *activity
 }
 
 func (w *lineWriter) Write(p []byte) (int, error) {
@@ -284,6 +374,9 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 	defer w.mu.Unlock()
 	now := time.Now()
 	w.last = now
+	if len(p) > 0 {
+		w.activity.touch(now)
+	}
 	for _, b := range p {
 		if b == '\n' || b == '\r' {
 			w.endLine(now)

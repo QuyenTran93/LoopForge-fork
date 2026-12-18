@@ -120,6 +120,62 @@ func TestRunStopsAtTheTotalTimeout(t *testing.T) {
 	}
 }
 
+func TestRunExtendsTheTimeoutWhileOutputKeepsArriving(t *testing.T) {
+	// A slow transfer redraws its counter with \r and finishes after ~600ms,
+	// past three 200ms windows; each window saw output, so it is not killed.
+	script := `i=0; while [ $i -lt 12 ]; do printf "Receiving objects: %d%%\r" $((i*8)) >&2; sleep 0.05; i=$((i+1)); done; echo done`
+	tail, err := Run(context.Background(), shell(script), Options{Label: "Clone repository web", Stall: time.Minute, Timeout: 200 * time.Millisecond, ExtendOnOutput: true, MaxTimeout: 5 * time.Second})
+	if err != nil || !strings.HasSuffix(tail, "done") {
+		t.Fatalf("tail=%q err=%v", tail, err)
+	}
+}
+
+func TestRunStopsAnExtendingTimeoutAtTheHardLimit(t *testing.T) {
+	started := time.Now()
+	_, err := Run(context.Background(), shell(`while :; do echo tick; sleep 0.05; done`), Options{Label: "Clone repository web", Stall: time.Minute, Timeout: 200 * time.Millisecond, TimeoutEnv: "AGENTFLOW_GIT_CLONE_TIMEOUT", ExtendOnOutput: true, MaxTimeout: 700 * time.Millisecond, MaxTimeoutEnv: "AGENTFLOW_GIT_CLONE_MAX_TIMEOUT"})
+	if elapsed := time.Since(started); elapsed < 600*time.Millisecond || elapsed > 5*time.Second {
+		t.Fatalf("stopped after %s, want about the 700ms hard limit", elapsed)
+	}
+	if !Stopped(err) || !strings.Contains(err.Error(), "reached the 700ms hard limit") || !strings.Contains(err.Error(), "AGENTFLOW_GIT_CLONE_MAX_TIMEOUT") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRunStopsAnExtendingTimeoutWhenAWindowIsSilent(t *testing.T) {
+	// Stall disabled so the window alone decides: one line, then silence.
+	_, err := Run(context.Background(), shell(`echo "Receiving objects: 1%"; exec sleep 60`), Options{Label: "Clone repository web", Timeout: 300 * time.Millisecond, TimeoutEnv: "AGENTFLOW_GIT_CLONE_TIMEOUT", ExtendOnOutput: true})
+	if !Stopped(err) || !strings.Contains(err.Error(), "printed nothing during its last 300ms window") || !strings.Contains(err.Error(), "AGENTFLOW_GIT_CLONE_TIMEOUT") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestWithinTimeoutExtendsAcrossNestedRuns(t *testing.T) {
+	opts := Options{Label: "Clone repository web", Stall: time.Minute, Timeout: 200 * time.Millisecond, ExtendOnOutput: true, MaxTimeout: 5 * time.Second}
+	err := WithinTimeout(context.Background(), opts, func(ctx context.Context) error {
+		for range 2 {
+			if _, err := Run(ctx, shell(`i=0; while [ $i -lt 6 ]; do echo tick; sleep 0.05; i=$((i+1)); done`), opts); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("shared budget stopped a progressing clone: %v", err)
+	}
+	opts.MaxTimeout = 400 * time.Millisecond
+	err = WithinTimeout(context.Background(), opts, func(ctx context.Context) error {
+		for range 3 {
+			if _, err := Run(ctx, shell(`i=0; while [ $i -lt 6 ]; do echo tick; sleep 0.05; i=$((i+1)); done`), opts); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if !Stopped(err) || !strings.Contains(err.Error(), "reached the 400ms hard limit") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestRunNamesTheCallersDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()

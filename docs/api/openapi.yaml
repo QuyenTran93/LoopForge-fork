@@ -5922,6 +5922,11 @@ components:
           type: array
           items:
             type: string
+        remappedNodes:
+          type: array
+          description: Routed nodes whose decision is kept on the latest LOOP; they never need a rewind. routedNodes minus remappedNodes are the decisions that block the update.
+          items:
+            type: string
         rewindCandidates:
           type: array
           items:

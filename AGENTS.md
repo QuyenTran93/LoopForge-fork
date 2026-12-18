@@ -94,7 +94,10 @@ Preserve the platform architecture; keep deployment-specific adapters isolated. 
 Plan đã duyệt nằm ở docs/plans/ (mục lục: docs/plans/README.md). Đọc plan liên quan trước khi phân tích hoặc implement; plan bị thay thế có status superseded và trỏ tới bản mới.
 
 - Status: `active` (đang làm), `done` (mọi hạng mục đã merge hoặc được thay, ghi trong đoạn "Cập nhật"), `superseded` (dùng plan ghi ở `supersedes` của bản mới). Khi đóng plan, cập nhật cả front matter và dòng mục lục.
-- Plan đang active: `2026-12-09-issue-dependencies-finish` (dependency giữa issue theo thiết kế upstream `dependsOn` / `UnmetIssuePrerequisites`; không thêm bộ luật dependency thứ hai).
+- Plan đang active:
+  - `2026-12-09-issue-dependencies-finish`: dependency giữa issue theo thiết kế upstream `dependsOn` / `UnmetIssuePrerequisites`; không thêm bộ luật dependency thứ hai.
+  - `2026-12-10-schedule-prerequisite-promotion-rerun`: aiSchedules tự đẩy prerequisite lên chạy trước và tự rerun issue đã hoãn vì chờ prerequisite.
+  - `2026-12-15-refresh-sop-rewind`: cập nhật LOOP sau quyết định routing bằng rewind + refresh-sop (D1, D2 done; D3 remap `RouteDecision` đang todo).
 
 ## 历史整改记录
 

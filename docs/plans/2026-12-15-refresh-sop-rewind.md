@@ -72,12 +72,12 @@ supersedes:
 ### Checklist
 | Dn | Tiêu đề | Size | Trạng thái | Lý do (bắt buộc nếu backlog/dropped) | Lý do tách (bắt buộc nếu S) | Deps |
 |---|---|---|---|---|---|---|
-| D1 | Rewind-then-refresh nguyên tử: engine + API preview/`rewindTo` + dialog chọn node + i18n + test | L | todo | — | — | — |
-| D2 | Rewind cho run có workspace đã thu hồi (restore checkpoint rồi rewind+refresh) | M | backlog | nice-to-have / giai đoạn sau: run trong sự cố gốc còn workspace; chờ nhu cầu thực tế | — | D1 |
-| D3 | Remap `RouteDecision` sang graph mới khi cạnh tương ứng không đổi (refresh không cần rewind) | M | backlog | cần owner quyết: tiêu chí "cạnh tương đương" giữa hai version là trade-off an toàn chưa chốt | — | D1 |
+| D1 | Rewind-then-refresh nguyên tử: engine + API preview/`rewindTo` + dialog chọn node + i18n + test | L | done | — | — | — |
+| D2 | Rewind cho run có workspace đã thu hồi (restore checkpoint rồi rewind+refresh) | M | done | — | — | D1 |
+| D3 | Remap `RouteDecision` sang graph mới khi cạnh tương ứng không đổi (refresh không cần rewind) | M | todo | — | — | D1 |
 
 ### D1 — Rewind-then-refresh nguyên tử: engine + API preview/`rewindTo` + dialog chọn node + i18n + test
-- **Trạng thái:** todo
+- **Trạng thái:** done — merge vào `main` (`7b17a056`, `898e14e1` và các fix sau).
 - **Goal:** Khi cập nhật LOOP bị chặn vì quyết định routing, người dùng chọn một node phía trên (mặc định node routing gần nhất) để reset node đó + downstream rồi cập nhật lên LOOP mới nhất và chạy tiếp trên cùng run, trong một thao tác.
 - **Acceptance Criteria (testable):**
   1. `GET /api/runs/{id}/refresh-sop` trả `{upToDate, blocked, code, message, routedNodes, rewindCandidates:[{nodeId,name,resets}], defaultRewindTo}`; không thay đổi run (revision không đổi).
@@ -114,11 +114,19 @@ supersedes:
 - **Ngoài phạm vi:** restore workspace đã thu hồi (D2); remap route decision không cần rewind (D3); rollback file workspace.
 
 ### D2 — Rewind cho run có workspace đã thu hồi
-- **Trạng thái:** backlog — nice-to-have / giai đoạn sau; sự cố gốc còn workspace.
+- **Trạng thái:** done — merge vào `main` (`3abbca71`, `500cb2a6`).
 - Goal: cho phép rewind+refresh trên run terminal đã thu hồi workspace bằng cách tái dùng `restoreCheckpointBeforeExecution` như `RetryContext`. AC: preview không còn trả lỗi "workspace reclaimed"; restore xảy ra trước reset; test với checkpoint có/không. Files: `internal/engine/refresh_rewind.go`, `internal/engine/run_ops.go`, test. Deps: D1. Size M. Lane backend.
 
 ### D3 — Remap `RouteDecision` sang graph mới
-- **Trạng thái:** backlog — cần owner quyết tiêu chí cạnh tương đương (cùng `edge.id` + cùng source/target + cùng condition?) và mức chấp nhận rủi ro chọn nhầm nhánh.
+- **Trạng thái:** todo — owner đã chốt tiêu chí ngày 2026-12-18 (issue-1797271904375165075).
+- **Quyết định owner:**
+  - Cạnh tương đương: cùng `routeEdgeKey` (`id:<edge.id>`, hoặc `index:<n>` khi không có id), cùng `source`, `target`, `when`, `condition.type` và cùng tập `condition.values` (không phân biệt thứ tự).
+  - Phạm vi so khớp: toàn bộ cạnh đi ra của node routing phải tương đương một-một giữa hai version, không chỉ `RouteDecision.SelectedEdges`. Thêm hoặc bớt cạnh đi ra thì không remap.
+  - Node routing đổi định nghĩa (type, agentId, script/scriptLanguage, prompt/role) thì không remap, bắt buộc rewind. Node khác đổi vẫn remap được.
+  - Quyết định cũ có `EdgeKeyVersion==0` không remap. Khi remap giữ nguyên `SelectedEdges` và `RouteDecision.Values`.
+  - Preview thêm `Code` `route_decision_remapped` cho trường hợp giữ quyết định; preview không bị chặn.
+  - Mọi trường hợp khác rơi về rewind như D1.
+- AC test: cạnh giữ nguyên (remap); cạnh đổi condition/target (rewind); thêm cạnh đi ra (rewind); node routing đổi định nghĩa (rewind); edge không có id (key `index:`).
 - Goal: refresh không cần rewind khi mọi cạnh được chọn tồn tại y hệt trong LOOP mới. Files: `internal/engine/workflow_routing.go`, `internal/engine/refresh_rewind.go`, test. Deps: D1. Size M. Lane backend.
 
 ## Rủi ro & nợ kỹ thuật

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"agentflow/internal/repo"
+	"agentflow/internal/testutil/dockercache"
 )
 
 // Tests isolate assistant state by pointing AGENTFLOW_ASSISTANT_SESSION_DIR at
@@ -14,7 +15,11 @@ import (
 func TestMain(m *testing.M) {
 	os.Unsetenv("AGENTFLOW_CONVERSATION_DIR")
 	cleanup := repo.UseSandboxVisibleTempDir()
+	temp := os.TempDir()
 	code := m.Run()
 	cleanup()
+	// Tests build cache images for Managers rooted in t.TempDir; their
+	// namespaces are orphaned once the package temporary directory is gone.
+	dockercache.SweepAfterMain(temp)
 	os.Exit(code)
 }

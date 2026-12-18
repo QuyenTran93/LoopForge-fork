@@ -89,6 +89,9 @@ type Config struct {
 	// ManagedCLIRoot explicitly opts platform runners into managed CLI coordination.
 	// Empty leaves ordinary user runners unchanged; it is never inferred from PATH.
 	ManagedCLIRoot string
+	// ImageCacheSweepInterval is how often orphaned Docker cache tags are
+	// removed. Zero uses the default; a negative value disables the sweep.
+	ImageCacheSweepInterval time.Duration
 }
 
 type daemonState struct {
@@ -189,6 +192,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		d.dockerHelperSyncDone = make(chan struct{})
 	}
 	go d.rescanLoop(ctx, 5*time.Minute)
+	go d.imageCacheSweepLoop(ctx)
 	heartbeatDone := make(chan struct{})
 	go func() { defer close(heartbeatDone); d.heartbeatLoop(ctx) }()
 	controlDone := make(chan struct{})
@@ -1615,9 +1619,11 @@ func checkoutCreatedRepositoryBranch(ctx context.Context, workspace string, repo
 
 // cloneOutput keeps a git failure short and strips the token before the text
 // can be stored on the task or shown in the run timeline.
-// runnerCloneWatch bounds a clone on the execution machine. The total keeps
-// the runner's long-standing 10 minute default, because a task checkout has no
-// other bound here; the stall window ends a hung transfer well before that.
+// runnerCloneWatch bounds a clone on the execution machine. The timeout keeps
+// the runner's long-standing 10 minute default, but as a window that renews
+// while git still prints progress, so a slow link is not killed mid-transfer;
+// the hard limit (2 hours by default) keeps a crawling clone from running
+// forever, and the stall window still ends a silent transfer early.
 func runnerCloneWatch(repo *domain.RunnerRepository) procwatch.Options {
 	name := strings.TrimSpace(repo.Name)
 	if name == "" {
@@ -1627,6 +1633,8 @@ func runnerCloneWatch(repo *domain.RunnerRepository) procwatch.Options {
 		Stage: "clone", Label: "克隆仓库 " + name,
 		Stall: procwatch.DurationEnv(gitwork.CloneStallEnv, 5*time.Minute), StallEnv: gitwork.CloneStallEnv,
 		Timeout: procwatch.DurationEnv(gitwork.CloneTimeoutEnv, 10*time.Minute), TimeoutEnv: gitwork.CloneTimeoutEnv,
+		ExtendOnOutput: true,
+		MaxTimeout:     procwatch.DurationEnv(gitwork.CloneMaxTimeoutEnv, 2*time.Hour), MaxTimeoutEnv: gitwork.CloneMaxTimeoutEnv,
 		Redact: func(line string) string { return gitwork.Redact(line, repo.GitToken) },
 	}
 }

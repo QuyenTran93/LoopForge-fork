@@ -12,6 +12,7 @@ import (
 	"agentflow/internal/domain"
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
+	"agentflow/internal/testutil/dockercache"
 )
 
 func TestSOPReusesConversationCheckoutAfterTurn(t *testing.T) {
@@ -23,20 +24,7 @@ func TestSOPReusesConversationCheckoutInDocker(t *testing.T) {
 	if os.Getenv("AGENTFLOW_TEST_DOCKER") != "1" {
 		t.Skip("set AGENTFLOW_TEST_DOCKER=1 for local Docker sandbox tests")
 	}
-	dockerRoot := os.Getenv("AGENTFLOW_DOCKER_TEST_ROOT")
-	if dockerRoot == "" {
-		dockerRoot = "."
-	}
-	dockerRoot, err := filepath.Abs(dockerRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	temp, err := os.MkdirTemp(dockerRoot, ".sop-checkout-docker-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(temp) })
-	t.Setenv("TMPDIR", temp)
+	dockercache.IsolateTempDir(t, os.Getenv("AGENTFLOW_DOCKER_TEST_ROOT"), ".sop-checkout-docker-")
 	t.Setenv("AGENTFLOW_DOCKER_NETWORK", "none")
 	testSOPReusesConversationCheckout(t, true)
 }

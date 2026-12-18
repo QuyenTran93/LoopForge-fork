@@ -49,6 +49,9 @@ func Run(ctx context.Context, workspace string, args ...string) (string, error) 
 const (
 	CloneStallEnv   = "AGENTFLOW_GIT_CLONE_STALL_TIMEOUT"
 	CloneTimeoutEnv = "AGENTFLOW_GIT_CLONE_TIMEOUT"
+	// CloneMaxTimeoutEnv caps a clone whose timeout window keeps extending
+	// because the transfer is slow but still printing progress.
+	CloneMaxTimeoutEnv = "AGENTFLOW_GIT_CLONE_MAX_TIMEOUT"
 )
 
 // Watch runs a long git command (clone) like Run, but through procwatch:

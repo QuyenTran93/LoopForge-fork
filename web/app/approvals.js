@@ -893,7 +893,7 @@ async function refreshRunSOP(runId){
   try{preview=await refreshSOPPreview(runId)}catch(_){preview=null}
   if(rewindRefreshAvailable(preview))return openRewindRefreshDialog(current,preview);
   // A refresh that keeps routing decisions (their branches did not change) says so in the confirmation.
-  const kept=preview?.code==='route_decision_remapped'?(preview.remappedNodes||[]):[];
+  const kept=(preview?.code==='route_decision_remapped'?(preview.remappedNodes||[]):[]).map(id=>rewindNodeName(current,preview,id));
   const confirmMessage=kept.length
     ?lfT(`确定把当前运行更新为最新 LOOP？已完成的同名节点和产物会保留，新节点会加入待执行；当前运行环境保持不变。「${kept.join('、')}」的分支没有变化，其路由决定会保留。`,`Update this Run to the latest LOOP? Completed steps with the same name and their artifacts are kept, new steps are queued, and the run environment stays the same. Routing decisions of “${kept.join(', ')}” are kept because their branches did not change.`,`Cập nhật lần chạy này lên LOOP mới nhất? Các bước đã xong cùng tên và artifact được giữ, bước mới được xếp hàng, môi trường chạy giữ nguyên. Quyết định định tuyến của “${kept.join(', ')}” được giữ vì các nhánh không đổi.`)
     :'确定把当前运行更新为最新 LOOP？已完成的同名节点和产物会保留，新节点会加入待执行；当前运行环境保持不变。';

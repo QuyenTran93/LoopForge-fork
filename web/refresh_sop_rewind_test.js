@@ -23,7 +23,7 @@ const preview = {
     {nodeId: 'vote-route', name: 'Vote route', resets: ['vote-route', 'ci-gate']},
   ],
 };
-const run = {id: 'run-1', status: 'waiting', workflowId: 'wf', workflowSnapshot: {version: 1, revision: 1, nodes: [{id: 'ci-gate', name: 'CI gate'}]}};
+const run = {id: 'run-1', status: 'waiting', workflowId: 'wf', workflowSnapshot: {version: 1, revision: 1, nodes: [{id: 'ci-gate', name: 'CI gate'}, {id: 'vote-route', name: 'Vote route'}]}};
 function context({previewResult = preview, postError = null, dialog = d => d.value(true)} = {}) {
   const ids = ['#confirmModal', '#rerunFromNodeFields', '#rewindRefreshFields', '#rewindRefreshNode', '#rewindRefreshResets', '#rerunFromNodeContext', '#rerunFromNodeContextFields', '#rerunFromNodeHint', '#confirmTitle', '#confirmMessage', '#confirmOkBtn', '#confirmCancelBtn', '#confirmAltBtn', '#approvalsView'];
   const nodes = Object.fromEntries(ids.map(id => [id, el(id)]));
@@ -102,7 +102,7 @@ async function main() {
   await remapped.refreshRunSOP('run-1');
   assert.equal(remapped.dialogs.length, 0, 'no rewind dialog when every decision is kept');
   assert.equal(remapped.confirms.length, 1);
-  assert.ok(remapped.confirms[0].message.includes('Routing decisions of “vote-route” are kept'), remapped.confirms[0].message);
+  assert.ok(remapped.confirms[0].message.includes('Routing decisions of “Vote route” are kept') && !remapped.confirms[0].message.includes('vote-route'), remapped.confirms[0].message);
   same(remapped.calls.filter(c => c[1] === 'POST').map(c => c[2]), [undefined]);
 
   // The rewind dialog names only the decisions that block, not the kept ones.

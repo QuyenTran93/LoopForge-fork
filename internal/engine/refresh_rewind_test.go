@@ -58,12 +58,21 @@ func newRewindFixture(t *testing.T, wf domain.WorkflowDefinition, run domain.Run
 	return e, s
 }
 
-// incidentLatest adds a step after the CI gate, as the edited LOOP did.
+// incidentLatest adds a step after the CI gate, as the edited LOOP did, and
+// widens vote-route's "skip" branch, so the committed decision no longer maps
+// onto an identical edge and the refresh still needs a rewind.
 func incidentLatest(wf domain.WorkflowDefinition) domain.WorkflowDefinition {
 	latest := wf
 	latest.Version, latest.Revision = 2, 1
 	latest.Nodes = append(append([]domain.WorkflowNode(nil), wf.Nodes...), domain.WorkflowNode{ID: "ci-other", Name: "Other CI", Type: "script"})
 	latest.Edges = append(append([]domain.WorkflowEdge(nil), wf.Edges...), domain.WorkflowEdge{ID: "e9", Source: "ci-gate", Target: "ci-other"})
+	for i, edge := range latest.Edges {
+		if edge.ID == "skip" && edge.Source == "vote-route" {
+			widened := routeEdgeTo(edge.ID, edge.Source, edge.Target, "skip")
+			widened.Condition.Values = append(widened.Condition.Values, "skip-ci")
+			latest.Edges[i] = widened
+		}
+	}
 	return latest
 }
 
@@ -231,6 +240,9 @@ func TestRefreshSOPRewindMustCoverEveryRoutingDecision(t *testing.T) {
 	}}
 	latest := wf
 	latest.Version = 2
+	// Both routing nodes gain a "no" branch, so neither decision is kept.
+	latest.Nodes = append(slices.Clone(wf.Nodes), domain.WorkflowNode{ID: "no", Type: "script"})
+	latest.Edges = append(slices.Clone(wf.Edges), routeEdgeTo("an", "route-a", "no", "no"), routeEdgeTo("bn", "route-b", "no", "no"))
 	e, s := newRewindFixture(t, wf, run, latest)
 	p, err := e.RefreshSOPPreview(run.ID)
 	if err != nil {

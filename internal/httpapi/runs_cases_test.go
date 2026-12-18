@@ -87,6 +87,55 @@ func refreshRewindHTTPRun(f cvBHTTPFixture, id string) domain.Run {
 		}}
 }
 
+// widenVoteRouteBranch changes the condition of vote-route's "run" branch,
+// so the committed decision no longer maps onto an identical edge.
+func widenVoteRouteBranch(latest *domain.WorkflowDefinition) {
+	latest.Edges = append([]domain.WorkflowEdge(nil), latest.Edges...)
+	for i, edge := range latest.Edges {
+		if edge.ID == "run" {
+			latest.Edges[i] = domain.WorkflowEdge{ID: "run", Source: "vote-route", Target: edge.Target, Condition: &domain.WorkflowCondition{Type: "route", Values: []string{"run", "rerun"}}}
+		}
+	}
+}
+
+// When vote-route and its branches are unchanged, the preview reports the
+// kept decision and a plain update succeeds without a rewind.
+func TestRefreshSOPKeepsUnchangedRouteDecisionHTTP(t *testing.T) {
+	f := cvBNewHTTPFixture(t)
+	f.e.ConfigureExecution("", "", 0, false)
+	run := refreshRewindHTTPRun(f, "run-refresh-remap-http")
+	latest := run.WorkflowSnapshot
+	latest.Version = 2
+	latest.Nodes = append(append([]domain.WorkflowNode(nil), latest.Nodes...), domain.WorkflowNode{ID: "ci-other", Name: "Other CI", Type: "script"})
+	latest.Edges = append(append([]domain.WorkflowEdge(nil), latest.Edges...), domain.WorkflowEdge{ID: "e9", Source: "ci-gate", Target: "ci-other"})
+	if err := f.s.PutWorkflow(latest); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	rec := cvBRequest(t, f, http.MethodGet, "/api/runs/"+run.ID+"/refresh-sop", nil, true)
+	var preview struct {
+		Blocked       bool     `json:"blocked"`
+		Code          string   `json:"code"`
+		RemappedNodes []string `json:"remappedNodes"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &preview); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || preview.Blocked || preview.Code != "route_decision_remapped" || len(preview.RemappedNodes) != 1 || preview.RemappedNodes[0] != "vote-route" {
+		t.Fatalf("preview = %d %s", rec.Code, rec.Body.String())
+	}
+	rec = cvBRequest(t, f, http.MethodPost, "/api/runs/"+run.ID+"/refresh-sop", nil, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("plain refresh = %d %s", rec.Code, rec.Body.String())
+	}
+	got, _ := f.s.Run(run.ID)
+	if got.WorkflowSnapshot.Version != 2 || got.Nodes["vote-route"].RouteDecision == nil || !got.Nodes["vote-route"].RouteDecision.SelectedEdges["id:skip"] {
+		t.Fatalf("refreshed run = %+v", got.Nodes["vote-route"])
+	}
+}
+
 func TestRefreshSOPPreviewAndRewindHTTP(t *testing.T) {
 	f := cvBNewHTTPFixture(t)
 	f.e.ConfigureExecution("", "", 0, false)
@@ -95,6 +144,7 @@ func TestRefreshSOPPreviewAndRewindHTTP(t *testing.T) {
 	latest.Version = 2
 	latest.Nodes = append(append([]domain.WorkflowNode(nil), latest.Nodes...), domain.WorkflowNode{ID: "ci-other", Name: "Other CI", Type: "script"})
 	latest.Edges = append(append([]domain.WorkflowEdge(nil), latest.Edges...), domain.WorkflowEdge{ID: "e9", Source: "ci-gate", Target: "ci-other"})
+	widenVoteRouteBranch(&latest)
 	if err := f.s.PutWorkflow(latest); err != nil {
 		t.Fatal(err)
 	}
@@ -208,6 +258,7 @@ func TestRefreshSOPRewindReclaimedWorkspaceIgnoresPreferAsync(t *testing.T) {
 	run := refreshRewindHTTPRun(f, "run-refresh-rewind-reclaimed")
 	latest := run.WorkflowSnapshot
 	latest.Version = 2
+	widenVoteRouteBranch(&latest)
 	if err := f.s.PutWorkflow(latest); err != nil {
 		t.Fatal(err)
 	}
@@ -246,6 +297,7 @@ func TestRefreshSOPRewindRestoresReclaimedWorkspaceHTTP(t *testing.T) {
 	run := refreshRewindHTTPRun(f, "run-refresh-rewind-restored")
 	latest := run.WorkflowSnapshot
 	latest.Version = 2
+	widenVoteRouteBranch(&latest)
 	if err := f.s.PutWorkflow(latest); err != nil {
 		t.Fatal(err)
 	}

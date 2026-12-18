@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -628,4 +629,127 @@ func propagateSkipped(wf domain.WorkflowDefinition, run *domain.Run) bool {
 		}
 	}
 	return changed
+}
+
+// outgoingEdges returns the edges leaving nodeID together with their index in
+// wf.Edges, which legacy route decisions use as keys.
+func outgoingEdges(wf domain.WorkflowDefinition, nodeID string) ([]domain.WorkflowEdge, []int) {
+	var edges []domain.WorkflowEdge
+	var indexes []int
+	for i, edge := range wf.Edges {
+		if edge.Source == nodeID {
+			edges = append(edges, edge)
+			indexes = append(indexes, i)
+		}
+	}
+	return edges, indexes
+}
+
+// equivalentRouteEdge is the owner-approved test for "the same edge" across
+// two LOOP versions: same non-empty ID, source, target and trigger, and the
+// same condition including its artifact, JSON pointer and expected value.
+func equivalentRouteEdge(a, b domain.WorkflowEdge) bool {
+	if a.ID == "" || a.ID != b.ID || a.Source != b.Source || a.Target != b.Target || a.When != b.When {
+		return false
+	}
+	if (a.Condition == nil) != (b.Condition == nil) {
+		return false
+	}
+	if a.Condition == nil {
+		return true
+	}
+	x, y := a.Condition, b.Condition
+	return x.Type == y.Type && slices.Equal(x.Values, y.Values) && x.Artifact == y.Artifact && x.Pointer == y.Pointer && jsonRawEqual(x.Equals, y.Equals)
+}
+
+// jsonRawEqual compares two condition values by meaning, so formatting-only
+// differences ("true" vs " true") do not count as a changed edge.
+func jsonRawEqual(a, b json.RawMessage) bool {
+	if len(bytes.TrimSpace(a)) == 0 || len(bytes.TrimSpace(b)) == 0 {
+		return len(bytes.TrimSpace(a)) == len(bytes.TrimSpace(b))
+	}
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return bytes.Equal(a, b)
+	}
+	return jsonEqual(x, y)
+}
+
+// equivalentRoutingNode reports whether the fields that produce or interpret
+// a route decision are unchanged. DefaultTarget is included because it turns
+// a plain edge into the fallback branch of the decision.
+func equivalentRoutingNode(a, b domain.WorkflowNode) bool {
+	a, b = normalizedRoutingNode(a), normalizedRoutingNode(b)
+	return a.ID == b.ID && a.Type == b.Type && a.AgentID == b.AgentID && a.ExecutorID == b.ExecutorID &&
+		a.Script == b.Script && a.ScriptLanguage == b.ScriptLanguage && a.NodePrompt == b.NodePrompt &&
+		a.TaskPrompt == b.TaskPrompt && a.Command == b.Command && a.SOPWorkflowID == b.SOPWorkflowID &&
+		a.DefaultTarget == b.DefaultTarget
+}
+
+// normalizedRoutingNode applies the defaults the catalog fills in on save
+// (legacy command nodes become shell scripts), so a frozen snapshot taken
+// before that normalisation still compares equal to the stored latest.
+func normalizedRoutingNode(node domain.WorkflowNode) domain.WorkflowNode {
+	if node.Type == "command" {
+		node.Type = "script"
+		if strings.TrimSpace(node.Script) == "" {
+			node.Script = node.Command
+		}
+	}
+	if node.Type == "script" {
+		if strings.TrimSpace(node.ScriptLanguage) == "" {
+			node.ScriptLanguage = "shell"
+		}
+		node.Command = ""
+	}
+	return node
+}
+
+// remapRouteDecision carries nodeID's committed decision from the frozen
+// graph to latest when the routing node and every edge leaving it are
+// equivalent one-to-one. It returns nil when the decision cannot be carried
+// over and the node has to run again (a rewind). The returned decision always
+// uses ID keys, so a legacy index-keyed decision survives reordered edges.
+func remapRouteDecision(frozen, latest domain.WorkflowDefinition, nodeID string, decision *domain.RouteDecision) *domain.RouteDecision {
+	if decision == nil {
+		return nil
+	}
+	before, ok := workflowNodeByID(frozen, nodeID)
+	if !ok {
+		return nil
+	}
+	after, ok := workflowNodeByID(latest, nodeID)
+	if !ok || !equivalentRoutingNode(before, after) {
+		return nil
+	}
+	oldEdges, oldIndexes := outgoingEdges(frozen, nodeID)
+	newEdges, _ := outgoingEdges(latest, nodeID)
+	if len(oldEdges) != len(newEdges) {
+		return nil
+	}
+	byID := make(map[string]domain.WorkflowEdge, len(newEdges))
+	for _, edge := range newEdges {
+		if edge.ID == "" {
+			return nil
+		}
+		if _, dup := byID[edge.ID]; dup {
+			return nil
+		}
+		byID[edge.ID] = edge
+	}
+	remapped := &domain.RouteDecision{Values: append(domain.RouteValues(nil), decision.Values...), SelectedEdges: map[string]bool{}, EdgeKeyVersion: 1}
+	seen := map[string]bool{}
+	for i, edge := range oldEdges {
+		next, ok := byID[edge.ID]
+		if !ok || seen[edge.ID] || !equivalentRouteEdge(edge, next) {
+			return nil
+		}
+		seen[edge.ID] = true
+		if edge.Condition == nil && before.DefaultTarget != edge.Target {
+			// Plain edges are not part of the decision.
+			continue
+		}
+		remapped.SelectedEdges[routeEdgeKey(next, 0)] = routeEdgeSelected(decision, edge, oldIndexes[i])
+	}
+	return remapped
 }

@@ -161,12 +161,13 @@ func (r *RunsRepo) RequestRunYield(victimID, byRunID string) (bool, error) {
 	return yieldOutcome(err)
 }
 
-// ReleaseParkedRunSlot frees the slot of a run parked at a human decision
-// for queued byRunID. The workspace stays; approving or resuming the run
-// goes through admission again and queues it while the bucket is full.
+// ReleaseParkedRunSlot frees the slot of a stopped run (parked at a human
+// decision, paused, or failed and awaiting a retry) for queued byRunID. The
+// workspace stays; approving, resuming or retrying the run goes through
+// admission again and queues it while the bucket is full.
 func (r *RunsRepo) ReleaseParkedRunSlot(victimID, byRunID string) (bool, error) {
 	err := r.withFullVictimBucket(victimID, byRunID, func(tx *gorm.DB, victim runRow, rank int) error {
-		if victim.Status != "waiting" || !yieldVictimEligible(victim, rank) {
+		if victim.Status != "waiting" && victim.Status != "failed" || !yieldVictimEligible(victim, rank) {
 			return ErrYieldNotAllowed
 		}
 		active, err := r.hasActiveSOPTree(tx, runFromRow(victim))
@@ -183,7 +184,7 @@ func (r *RunsRepo) ReleaseParkedRunSlot(victimID, byRunID string) (bool, error) 
 			return err
 		}
 		return appendAdmissionRunEvent(tx, victim.ID, domain.RunEventSlotReleased,
-			fmt.Sprintf("Gave its run slot to a higher-priority run (%s); continuing will wait for a free slot", byRunID), now)
+			fmt.Sprintf("Gave its run slot to a higher-priority run (%s); continuing or retrying will wait for a free slot", byRunID), now)
 	})
 	return yieldOutcome(err)
 }
@@ -251,4 +252,106 @@ func yieldOutcome(err error) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// QueuedPreemptor is a queued run allowed to ask others to yield.
+type QueuedPreemptor struct {
+	ID     string
+	Bucket string
+	Rank   int
+}
+
+// QueuedPreemptors lists queued preempting runs in admission order.
+func (r *RunsRepo) QueuedPreemptors() ([]QueuedPreemptor, error) {
+	var rows []runRow
+	if err := r.DB.Select("id", "quota_bucket", "priority_rank").
+		Where("status = ? AND priority_rank >= ?", "queued", domain.PreemptingPriorityRank).
+		Order(queueOrder).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]QueuedPreemptor, 0, len(rows))
+	for _, row := range rows {
+		if row.QuotaBucket == nil || *row.QuotaBucket == "" {
+			continue
+		}
+		out = append(out, QueuedPreemptor{ID: row.ID, Bucket: canonicalAdmissionBucketKey(*row.QuotaBucket), Rank: row.PriorityRank})
+	}
+	return out, nil
+}
+
+// YieldRequest is a pending request: RunID yields to By. Status is RunID's.
+type YieldRequest struct {
+	RunID  string
+	By     string
+	Status string
+}
+
+// PendingYieldRequests lists every run with a pending yield request.
+func (r *RunsRepo) PendingYieldRequests() ([]YieldRequest, error) {
+	var rows []runRow
+	if err := r.DB.Select("id", "status", "yield_requested_by").Where("yield_requested_by <> ''").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]YieldRequest, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, YieldRequest{RunID: row.ID, By: row.YieldRequestedBy, Status: row.Status})
+	}
+	return out, nil
+}
+
+// YieldCandidate is a slot holder that may give its slot to a preemptor.
+type YieldCandidate struct {
+	ID     string
+	Status string
+	Rank   int
+	Bucket string
+}
+
+// yieldCandidateLimit bounds one planning pass; the engine stops at the
+// first candidate that accepts.
+const yieldCandidateLimit = 20
+
+// YieldCandidates lists slot holders of the given buckets below rank, best
+// first: stopped runs (parked at a human decision, paused or failed; they give
+// the slot at once), then the lowest rank, then the most recent queue entry. RequestRunYield and
+// ReleaseParkedRunSlot re-check every condition under the bucket lock.
+func (r *RunsRepo) YieldCandidates(buckets []string, belowRank int) ([]YieldCandidate, error) {
+	keys := make([]string, 0, len(buckets))
+	for _, key := range buckets {
+		if key = canonicalAdmissionBucketKey(strings.TrimSpace(key)); key != "" && !strings.HasPrefix(key, projectAutoBucketPrefix) {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	where, args := admissionBuckets(keys)
+	var rows []runRow
+	if err := r.DB.Select("id", "status", "priority_rank", "quota_bucket").
+		Where(where, args...).
+		Where("status IN ? AND admission_state = ? AND priority_rank < ? AND yield_requested_by = '' AND yield_count < ? AND cancel_requested = ?",
+			[]string{"running", "waiting", "failed"}, "held", belowRank, domain.MaxRunYields, false).
+		Where("(quota_parent_run_id IS NULL OR quota_parent_run_id = '')").
+		Where("(kind IS NULL OR kind <> ?) AND (workflow_id IS NULL OR workflow_id <> ?)", domain.RunKindWorkspace, domain.FreeCollaborationWorkflowID).
+		Order("CASE WHEN status = 'running' THEN 1 ELSE 0 END, priority_rank, COALESCE(queue_entered_at, created_at) DESC, id").
+		Limit(yieldCandidateLimit).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]YieldCandidate, 0, len(rows))
+	for _, row := range rows {
+		bucket := ""
+		if row.QuotaBucket != nil {
+			bucket = canonicalAdmissionBucketKey(*row.QuotaBucket)
+		}
+		out = append(out, YieldCandidate{ID: row.ID, Status: row.Status, Rank: row.PriorityRank, Bucket: bucket})
+	}
+	return out, nil
+}
+
+// RunnerAdmissionBucket is the admission bucket of a shared machine.
+func RunnerAdmissionBucket(runnerID string) string { return runnerAdmissionBucketKey(runnerID) }
+
+// ProjectAutoBucketProject reports the project of an elastic project queue.
+func ProjectAutoBucketProject(key string) (string, bool) {
+	return strings.CutPrefix(key, projectAutoBucketPrefix)
 }

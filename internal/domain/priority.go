@@ -27,8 +27,8 @@ const (
 	RunEventYieldRequested = "run.yield_requested"
 	// RunEventYielded: the run went back to the queue at a node boundary.
 	RunEventYielded = "run.yielded"
-	// RunEventSlotReleased: a run parked at a human decision gave its slot to
-	// a queued higher-rank run; approving it queues it for a slot again.
+	// RunEventSlotReleased: a stopped run (human gate, paused or failed) gave
+	// its slot to a queued higher-rank run; continuing it queues it again.
 	RunEventSlotReleased = "run.slot_released"
 	// RunEventResumedAfterYield: a yielded run obtained a slot again.
 	RunEventResumedAfterYield = "run.resumed_after_yield"

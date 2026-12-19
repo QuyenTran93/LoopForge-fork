@@ -387,3 +387,41 @@ func TestRunnerTaskClaimFollowsRunPriority(t *testing.T) {
 		t.Fatalf("claim order = %v", order)
 	}
 }
+
+func TestYieldCandidatesPreferStoppedRunsAndFailedReleasesInPlace(t *testing.T) {
+	s := priorityStore(t, 3)
+	priorityIssue(t, s, "issue-urgent", "urgent")
+	priorityIssue(t, s, "issue-high", "high")
+	putPriorityRun(t, s, priorityIssueRun("running-high", "issue-high"))
+	putPriorityRun(t, s, priorityIssueRun("running-low", ""))
+	failed := putPriorityRun(t, s, priorityIssueRun("failed", ""))
+	failed.Status = "failed"
+	putPriorityRun(t, s, failed)
+	if got := putPriorityRun(t, s, priorityIssueRun("urgent", "issue-urgent")); got.Status != "queued" {
+		t.Fatalf("urgent status = %s", got.Status)
+	}
+	candidates, err := s.YieldCandidates([]string{PlatformAdmissionBucketKey}, domain.PriorityRankUrgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, c := range candidates {
+		ids = append(ids, c.ID)
+	}
+	if !slices.Equal(ids, []string{"failed", "running-low", "running-high"}) {
+		t.Fatalf("candidate order = %v", ids)
+	}
+	if ok, err := s.ReleaseParkedRunSlot("failed", "urgent"); !ok || err != nil {
+		t.Fatalf("release failed run: %v, %v", ok, err)
+	}
+	if got, _ := s.RunState("failed"); got.Status != "failed" || got.AdmissionState != "released" {
+		t.Fatalf("failed run: status=%s admission=%s", got.Status, got.AdmissionState)
+	}
+	if promoted, err := s.PromoteQueuedRuns(); err != nil || !slices.Equal(promoted, []string{"urgent"}) {
+		t.Fatalf("promotion = %v, %v", promoted, err)
+	}
+	preemptors, err := s.QueuedPreemptors()
+	if err != nil || len(preemptors) != 0 {
+		t.Fatalf("preemptors after promotion = %v, %v", preemptors, err)
+	}
+}

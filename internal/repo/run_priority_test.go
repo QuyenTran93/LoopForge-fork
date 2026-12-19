@@ -276,6 +276,12 @@ func TestYieldRunAdmissionRequeuesAtNodeBoundary(t *testing.T) {
 	if got.Status != "running" || got.Events[len(got.Events)-1].Type != domain.RunEventResumedAfterYield {
 		t.Fatalf("resumed run: status=%s events=%v", got.Status, eventTypes(got))
 	}
+	if wait, ok := s.ResumedAfterYieldWait("victim"); !ok || wait < 0 {
+		t.Fatalf("wait after yield = %v, %v", wait, ok)
+	}
+	if _, ok := s.ResumedAfterYieldWait("normal"); ok {
+		t.Fatal("a run that never yielded reports a wait")
+	}
 }
 
 func TestYieldRunAdmissionWithdrawsWhenPreemptorIsGone(t *testing.T) {

@@ -1163,6 +1163,9 @@ func (e *Engine) RefreshRunSOPWithContext(ctx context.Context, runID string, opt
 	if rewind != nil && !workflowUpstreamSucceeded(latest, r, rewindTo) {
 		return apperr.Newf(apperr.Invalid, "Node %s has unfinished upstream nodes in the latest LOOP, so the run cannot rewind to it", rewindTo).With("code", "rewind_invalid")
 	}
+	// Every remaining decision passed refreshBlockers, so its node and edges
+	// are unchanged; rewrite its edge keys onto latest before the swap.
+	kept := remapRouteDecisions(&r, latest)
 	for _, node := range latest.Nodes {
 		if r.Nodes[node.ID] == nil {
 			r.Nodes[node.ID] = &domain.NodeRun{NodeID: node.ID, Status: "pending"}
@@ -1176,6 +1179,9 @@ func (e *Engine) RefreshRunSOPWithContext(ctx context.Context, runID string, opt
 		e.event(&r, rewindTo, "run.rewound_for_refresh", rewound)
 		appendControlTelemetry(&r, rewindTo, "run.rewound_for_refresh", rewound)
 		message += "; rewound to " + rewindTo
+	}
+	if len(kept) > 0 {
+		message += "; kept routing decisions of " + strings.Join(kept, ", ")
 	}
 	e.event(&r, "", "run.workflow_refreshed", message)
 	appendControlTelemetry(&r, "", "run.workflow_refreshed", message)

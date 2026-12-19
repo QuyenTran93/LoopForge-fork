@@ -23,7 +23,7 @@ const preview = {
     {nodeId: 'vote-route', name: 'Vote route', resets: ['vote-route', 'ci-gate']},
   ],
 };
-const run = {id: 'run-1', status: 'waiting', workflowId: 'wf', workflowSnapshot: {version: 1, revision: 1, nodes: [{id: 'ci-gate', name: 'CI gate'}]}};
+const run = {id: 'run-1', status: 'waiting', workflowId: 'wf', workflowSnapshot: {version: 1, revision: 1, nodes: [{id: 'ci-gate', name: 'CI gate'}, {id: 'vote-route', name: 'Vote route'}]}};
 function context({previewResult = preview, postError = null, dialog = d => d.value(true)} = {}) {
   const ids = ['#confirmModal', '#rerunFromNodeFields', '#rewindRefreshFields', '#rewindRefreshNode', '#rewindRefreshResets', '#rerunFromNodeContext', '#rerunFromNodeContextFields', '#rerunFromNodeHint', '#confirmTitle', '#confirmMessage', '#confirmOkBtn', '#confirmCancelBtn', '#confirmAltBtn', '#approvalsView'];
   const nodes = Object.fromEntries(ids.map(id => [id, el(id)]));
@@ -51,7 +51,7 @@ function context({previewResult = preview, postError = null, dialog = d => d.val
   };
   ctx.afOpenDialog = async setup => {
     const opened = setup();
-    const snapshot = {title: nodes['#confirmTitle'].textContent, select: nodes['#rewindRefreshNode'].value, options: nodes['#rewindRefreshNode'].innerHTML,
+    const snapshot = {title: nodes['#confirmTitle'].textContent, message: nodes['#confirmMessage'].textContent, select: nodes['#rewindRefreshNode'].value, options: nodes['#rewindRefreshNode'].innerHTML,
       resets: nodes['#rewindRefreshResets'].textContent, alt: !nodes['#confirmAltBtn'].hidden, rewindShown: !nodes['#rewindRefreshFields'].hidden};
     dialogs.push(snapshot);
     nodes['#rerunFromNodeContext'].value = '  CI moved  ';
@@ -96,6 +96,19 @@ async function main() {
   assert.equal(racy.confirms.length, 1, 'unblocked preview keeps the plain confirmation');
   assert.equal(racy.dialogs.length, 1, '409 opens the rewind dialog');
   same(racy.calls.filter(c => c[1] === 'POST').map(c => c[2]), [undefined, {rewindTo: 'vote-route', reason: 'CI moved'}]);
+
+  // A refresh that keeps unchanged routing decisions uses the plain confirmation and says so.
+  const remapped = context({previewResult: {upToDate: false, blocked: false, code: 'route_decision_remapped', routedNodes: ['vote-route'], remappedNodes: ['vote-route'], rewindCandidates: []}});
+  await remapped.refreshRunSOP('run-1');
+  assert.equal(remapped.dialogs.length, 0, 'no rewind dialog when every decision is kept');
+  assert.equal(remapped.confirms.length, 1);
+  assert.ok(remapped.confirms[0].message.includes('Routing decisions of “Vote route” are kept') && !remapped.confirms[0].message.includes('vote-route'), remapped.confirms[0].message);
+  same(remapped.calls.filter(c => c[1] === 'POST').map(c => c[2]), [undefined]);
+
+  // The rewind dialog names only the decisions that block, not the kept ones.
+  const mixed = context({previewResult: {...preview, routedNodes: ['route-a', 'vote-route'], remappedNodes: ['route-a']}});
+  await mixed.refreshRunSOP('run-1');
+  assert.ok(mixed.dialogs[0].message.includes('“Vote route”') && !mixed.dialogs[0].message.includes('route-a'), mixed.dialogs[0].message);
 
   // Other failures still toast.
   const failing = context({previewResult: {blocked: false, rewindCandidates: []}, postError: Object.assign(new Error('only a stopped run can update its LOOP'), {status: 400})});

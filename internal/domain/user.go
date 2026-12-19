@@ -71,7 +71,7 @@ var (
 	ErrInvalidClaudeCodeAuthMode         = errors.New("请选择有效的 Claude Code 认证方式")
 	ErrInvalidClaudeCodeBearerCredential = errors.New("请填写有效的 Claude Code Bearer Token")
 	ErrInvalidClaudeCodeOAuthCredential  = errors.New("请填写有效的 Claude Code OAuth Token（claude setup-token）")
-	ErrClaudeCodeCredentialRequired      = errors.New("请先填写 Claude Code API Key 或 Bearer Token")
+	ErrClaudeCodeCredentialRequired      = errors.New("请先填写 Claude Code API Key、Bearer Token 或 OAuth Token")
 )
 
 // SplitClaudeCodeCredential interprets an explicit Bearer or OAuth prefix on a

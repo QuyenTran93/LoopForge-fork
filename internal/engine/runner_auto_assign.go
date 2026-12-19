@@ -352,5 +352,9 @@ func (e *Engine) promoteQueuedRuns() {
 	}
 	for _, id := range promoted {
 		e.publish(id)
+		if wait, ok := e.repo.ResumedAfterYieldWait(id); ok {
+			e.observe(id, "", domain.TelemetryEvent{Category: "orchestration", Name: domain.RunEventResumedAfterYield, Phase: "start",
+				Message: "Obtained a run slot again after yielding", Attributes: map[string]any{"waitMs": wait.Milliseconds()}})
+		}
 	}
 }

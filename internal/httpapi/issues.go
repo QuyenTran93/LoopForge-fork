@@ -372,6 +372,7 @@ func (h issuesHandlers) issues(c *gin.Context) {
 						return
 					}
 					stored, _ = h.repo.Issue(stored.ID)
+					h.applyIssuePriority(domain.Issue{}, false, stored)
 				}
 				h.writeIssueView(c, 200, stored)
 				return
@@ -428,6 +429,7 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			return
 		}
 		stored, _ := h.repo.Issue(v.ID)
+		h.applyIssuePriority(existing, found, stored)
 		h.writeIssueView(c, 200, stored)
 		return
 	}

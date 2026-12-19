@@ -3283,6 +3283,10 @@ html[data-theme="dark"] #runnersView .runner-runtime-icon:is(.codex,.claude-code
 #runsView .run-ref{color:var(--rl-muted-2);font-family:var(--mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:11.5px}
 #runsView .run-sep{color:var(--rl-muted-2)}
 #runsView .run-chip{display:inline-block;height:18px;padding:0 6px;border-radius:5px;background:var(--rl-track);color:var(--rl-muted);font-size:11px;line-height:18px;white-space:nowrap}
+/* Urgent priority: same red bolt as the requirement list's urgent priority. */
+#runsView .run-chip-urgent{display:inline-flex;align-items:center;gap:3px;flex:0 0 auto;color:var(--hui-error);background:color-mix(in srgb,var(--hui-error) 8%,var(--rl-surface))}
+#runsView .run-header-meta .run-meta-chip.run-chip-urgent{color:var(--hui-error);border-color:color-mix(in srgb,var(--hui-error) 23%,transparent);background:color-mix(in srgb,var(--hui-error) 8%,transparent)}
+#runsView .run-chip-urgent .run-chip-glyph{display:inline-flex}
 #runsView .run-row-progress{display:flex;align-items:center;gap:8px;color:var(--rl-muted);font-size:12px;font-variant-numeric:tabular-nums}
 #runsView .run-row-progress.is-empty{color:var(--rl-muted-2)}
 #runsView .run-progress-text{flex:0 0 30px}

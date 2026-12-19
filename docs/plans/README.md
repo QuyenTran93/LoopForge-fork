@@ -11,3 +11,4 @@ Before writing a new plan, read the existing ones. If you extend or replace a pl
 | [2026-12-09-issue-dependencies-finish](2026-12-09-issue-dependencies-finish.md) | Hoàn thành dependency giữa các issue trên thiết kế upstream (dependsOn / UnmetIssuePrerequisites) | active | issue-1796832896373653459 | 2026-12-08-issue-dependencies |
 | [2026-12-10-schedule-prerequisite-promotion-rerun](2026-12-10-schedule-prerequisite-promotion-rerun.md) | aiSchedules tự đẩy prerequisite lên chạy trước và tự rerun issue đã hoãn vì chờ prerequisite | active | issue-1796914349527282545 | — |
 | [2026-12-15-refresh-sop-rewind](2026-12-15-refresh-sop-rewind.md) | Cập nhật LOOP sau quyết định routing bằng cách quay về một node trước đó (rewind + refresh-sop) | active | issue-1797268130132362740 | — |
+| [2026-12-19-urgent-issue-priority](2026-12-19-urgent-issue-priority.md) | Ưu tiên issue gấp (priority=urgent) — xếp hàng theo hạng và nhường chỗ ở ranh giới node | active | — | — |

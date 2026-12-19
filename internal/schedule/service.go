@@ -69,13 +69,16 @@ type Service struct {
 	startedAt      time.Time
 	running        map[string]bool
 	lastFinishedAt map[string]time.Time
+	// urgentRetryAt backs off the urgent pass of a job whose urgent issues
+	// were all blocked, so baseline checks do not repeat every tick.
+	urgentRetryAt map[string]time.Time
 	// dispatchMu serializes issue scanning and LOOP dispatch across jobs so two
 	// trigger jobs cannot both claim the same issue; AI prompts run outside it.
 	dispatchMu sync.Mutex
 }
 
 func New(st *repo.Store, sy *tracker.Service, d Dispatcher) *Service {
-	return &Service{repo: st, sync: sy, dispatch: d, running: map[string]bool{}, lastFinishedAt: map[string]time.Time{}}
+	return &Service{repo: st, sync: sy, dispatch: d, running: map[string]bool{}, lastFinishedAt: map[string]time.Time{}, urgentRetryAt: map[string]time.Time{}}
 }
 
 func (s *Service) SetBaselineGuard(g BaselineGuard) {
@@ -133,6 +136,7 @@ func (s *Service) StartAfter(recoveryGate <-chan struct{}) {
 				return
 			case <-ticker.C:
 				s.runDueJobs()
+				s.dispatchUrgentIssues()
 			}
 		}
 	}()
@@ -402,65 +406,14 @@ func (s *Service) executeJob(job domain.ScheduleJob, triggerOrigin string, exec 
 	defer s.dispatchMu.Unlock()
 	matched := s.matchingIssues(job)
 	job.LastPulled = len(matched)
-	scan := s.scanIssues(job, matched)
-	plan := s.planDispatchOrder(job, scan)
-	blocked := map[string]domain.ScheduleJobBlocker{}
-	if s.guard != nil && len(plan.items) > 0 {
-		var guardErr error
-		blocked, guardErr = s.guard(job, plan.issues())
-		if guardErr != nil {
-			job.LastStatus = "failed"
-			job.LastError = guardErr.Error()
-			job.LastDispatched = 0
-			job.Blockers = nil
-			job.DependencyWaitingTotal = 0
-			return finish(job, guardErr)
-		}
-	}
-	lang := locale.Language(job.Language)
-	dispatched := 0
-	limit := job.DispatchLimit()
-	for _, item := range plan.items {
-		if dispatched >= limit {
-			if !item.promoted() {
-				break
-			}
-			plan.markStuck(item, lang.Text("本次执行已达到单次最多触发数（maxDispatch）", "maxDispatch reached in this execution"))
-			continue
-		}
-		if issueBlocked(s.repo, item.issue, blocked) {
-			if item.promoted() {
-				plan.markStuck(item, lang.Text("仓库基线冲突，暂停自动触发", "repository baseline is blocked"))
-			}
-			continue
-		}
-		runID, err := s.dispatchIssue(job, item.issue, triggerOrigin)
-		if err != nil {
-			if skippableDispatchError(err) {
-				if item.promoted() {
-					plan.markStuck(item, err.Error())
-				}
-				continue
-			}
-			job.LastStatus = "failed"
-			job.LastError = err.Error()
-			job.LastDispatched = dispatched
-			job.Blockers = nil
-			job.DependencyWaitingTotal = 0
-			return finish(job, err)
-		}
-		if item.rerun {
-			log.Printf("schedule job %s trace=%s: reran deferred LOOP of issue %s run=%s", job.ID, job.LastTraceID, item.issue.ID, runID)
-		}
-		if item.promoted() {
-			log.Printf("schedule job %s trace=%s: promoted prerequisite issue %s run=%s", job.ID, job.LastTraceID, item.issue.ID, runID)
-			plan.markPromoted(item, runID)
-			s.recordPromotionOperations(job, item, runID)
-		}
-		if exec != nil {
-			exec.Runs = append(exec.Runs, domain.ScheduleJobExecutionRun{IssueID: item.issue.ID, IssueTitle: item.issue.Title, RunID: runID})
-		}
-		dispatched++
+	scan, plan, blocked, dispatched, err := s.dispatchMatched(job, matched, triggerOrigin, exec)
+	if err != nil {
+		job.LastStatus = "failed"
+		job.LastError = err.Error()
+		job.LastDispatched = dispatched
+		job.Blockers = nil
+		job.DependencyWaitingTotal = 0
+		return finish(job, err)
 	}
 	job.LastDispatched = dispatched
 	dependencyBlockers := capDependencyBlockers(plan.dependencyBlockers(job))
@@ -481,6 +434,66 @@ func (s *Service) executeJob(job domain.ScheduleJob, triggerOrigin string, exec 
 		job.Blockers = nil
 	}
 	return finish(job, nil)
+}
+
+// dispatchMatched plans and dispatches the matched issues of one execution;
+// the caller holds dispatchMu. Urgent items (domain.Preempting) go first and
+// are not counted against maxDispatch. err is a guard or dispatch failure
+// that fails the execution; dispatched counts every run started before it.
+func (s *Service) dispatchMatched(job domain.ScheduleJob, matched []domain.Issue, triggerOrigin string, exec *domain.ScheduleJobExecution) (scan issueScan, plan *dispatchPlan, blocked map[string]domain.ScheduleJobBlocker, dispatched int, err error) {
+	scan = s.scanIssues(job, matched)
+	plan = s.planDispatchOrder(job, scan)
+	blocked = map[string]domain.ScheduleJobBlocker{}
+	if s.guard != nil && len(plan.items) > 0 {
+		blocked, err = s.guard(job, plan.issues())
+		if err != nil {
+			return scan, plan, nil, 0, err
+		}
+	}
+	lang := locale.Language(job.Language)
+	counted := 0
+	limit := job.DispatchLimit()
+	for _, item := range plan.items {
+		if counted >= limit && !item.preempting() {
+			if !item.promoted() {
+				break
+			}
+			plan.markStuck(item, lang.Text("本次执行已达到单次最多触发数（maxDispatch）", "maxDispatch reached in this execution"))
+			continue
+		}
+		if issueBlocked(s.repo, item.issue, blocked) {
+			if item.promoted() {
+				plan.markStuck(item, lang.Text("仓库基线冲突，暂停自动触发", "repository baseline is blocked"))
+			}
+			continue
+		}
+		runID, dispatchErr := s.dispatchIssue(job, item.issue, triggerOrigin)
+		if dispatchErr != nil {
+			if skippableDispatchError(dispatchErr) {
+				if item.promoted() {
+					plan.markStuck(item, dispatchErr.Error())
+				}
+				continue
+			}
+			return scan, plan, blocked, dispatched, dispatchErr
+		}
+		if item.rerun {
+			log.Printf("schedule job %s trace=%s: reran deferred LOOP of issue %s run=%s", job.ID, job.LastTraceID, item.issue.ID, runID)
+		}
+		if item.promoted() {
+			log.Printf("schedule job %s trace=%s: promoted prerequisite issue %s run=%s", job.ID, job.LastTraceID, item.issue.ID, runID)
+			plan.markPromoted(item, runID)
+			s.recordPromotionOperations(job, item, runID)
+		}
+		if exec != nil {
+			exec.Runs = append(exec.Runs, domain.ScheduleJobExecutionRun{IssueID: item.issue.ID, IssueTitle: item.issue.Title, RunID: runID})
+		}
+		dispatched++
+		if !item.preempting() {
+			counted++
+		}
+	}
+	return scan, plan, blocked, dispatched, nil
 }
 
 func (s *Service) runAssistant(job domain.ScheduleJob, exec *domain.ScheduleJobExecution, opened chan<- string) (AssistantRunResult, error) {

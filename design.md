@@ -402,12 +402,16 @@ Logo 默认 64px，小屏或短屏为 52px；标题为 36px，小屏为 30px。�
 | --- | --- | --- |
 | 进行中 | 蓝 | 呼吸灯 |
 | 排队中 | 中性灰 | `clock` |
+| 将让出名额（紧急需求在等，本步完成后让出） | 蓝 | 呼吸灯 |
+| 已让出名额（排队，获得名额后从下一步继续） | 中性灰 | `clock` |
 | 待确认 | 橙 | `user-hold` |
 | 已暂停 | 橙 | `pause` |
 | 已完成 | 绿 | `check` |
 | 失败 | 红 | `alert` |
 | 已取消 | 中性灰 | `close` |
 | 自由协作 · 待指令 | 中性灰 | `chat` |
+
+紧急需求的运行（`priorityRank` 为 3）在列表元信息最前和详情页头元信息里显示红色「紧急」标签，图标为 `priority-bolt`，与需求列表的紧急优先级同色（`--hui-error`），由 `runPriorityChipHTML()` 生成。运行事件 `run.yield_requested`、`run.yielded`、`run.slot_released`、`run.resumed_after_yield` 在需求动态里显示为「请求让出名额 / 已让出名额 / 已释放名额 / 重新获得名额」。
 
 行首图标块为中性灰：LOOP 运行用 `workflow`，自由协作（`collaborationMode==='group'`）用 `chat`；自由协作行的进度显示「—」，不显示耗时。查看（`eye`）和删除（`trash`）图标按钮在悬停或键盘聚焦到行时显示，删除悬停变红；不可删除的行不输出删除按钮也不留占位。整行点击或按 Enter 进入详情。列表周期刷新时保留行或按钮上的键盘焦点。
 

@@ -155,7 +155,7 @@ func runnerTaskPayloadBytes(v domain.RunnerTask) []byte {
 
 func runnerTaskRowValues(v domain.RunnerTask) map[string]any {
 	return map[string]any{
-		"id": v.ID, "runner_id": v.RunnerID, "provider": v.Provider, "status": v.Status,
+		"id": v.ID, "runner_id": v.RunnerID, "run_id": v.RunID, "provider": v.Provider, "status": v.Status,
 		"lease_owner": v.LeaseOwner, "lease_until": v.LeaseUntil, "desired_state": v.DesiredState,
 		"attempt": v.Attempt, "max_attempts": v.MaxAttempts, "payload": runnerTaskPayloadBytes(v),
 		"created_at": timePtr(v.CreatedAt), "updated_at": timePtr(v.UpdatedAt),
@@ -676,7 +676,11 @@ func (r *RunnersRepo) RunnerTaskAvailable(runnerID string, providers []string) (
 	return len(rows) > 0, err
 }
 
-// ClaimRunnerTask atomically leases the oldest queued task whose provider is
+// runnerTaskPriorityOrder claims tasks of higher-ranked runs first, then the
+// oldest. Tasks without a run (cleanup, previews) rank lowest.
+const runnerTaskPriorityOrder = "(SELECT COALESCE(MAX(runs.priority_rank), 0) FROM runs WHERE runs.id = runner_tasks.run_id) DESC, created_at"
+
+// ClaimRunnerTask atomically leases the highest-priority, oldest queued task whose provider is
 // in the runner's available list and whose runner targeting (if any) matches.
 // The transactional claim guarantees exactly one winner even when several
 // runners wake up at the same time.
@@ -700,10 +704,13 @@ func (r *RunnersRepo) ClaimRunnerTask(runnerID string, providers []string, now t
 	var found bool
 	err := r.DB.Transaction(func(tx *gorm.DB) error {
 		var rows []runnerTaskRow
-		// Select only what the lease update needs; see RunnerTasks.
+		// Select only what the lease update needs; see RunnerTasks. Higher
+		// requirement priority goes first: the rank is read from the run at
+		// claim time, so a reprioritized issue needs no task rewrite. The
+		// subquery is a plain read; FOR UPDATE does not lock runs rows.
 		if err := r.locking(tx).Select("id", "attempt").
 			Where("status = ? AND (runner_id = '' OR runner_id = ?) AND provider IN ?", domain.RunnerTaskQueued, runnerID, allowed).
-			Order("created_at").Limit(1).
+			Order(runnerTaskPriorityOrder).Limit(1).
 			Find(&rows).Error; err != nil {
 			return err
 		}

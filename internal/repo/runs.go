@@ -35,6 +35,7 @@ func runFromRow(row runRow) domain.Run {
 		HumanContext: row.HumanContext, CancelRequested: row.CancelRequested, PauseRequested: row.PauseRequested,
 		SandboxID: row.SandboxID, AdmissionState: row.AdmissionState,
 		ConcurrencyExempt: row.QuotaExempt != nil && *row.QuotaExempt,
+		PriorityRank:      row.PriorityRank, YieldRequestedBy: row.YieldRequestedBy, YieldCount: row.YieldCount,
 	}
 	if row.QueueEntered != nil {
 		run.QueueEnteredAt = *row.QueueEntered
@@ -74,7 +75,9 @@ func runRowValues(run domain.Run) map[string]any {
 		"input": run.Input, "human_context": run.HumanContext,
 		"quota_project_id": strings.TrimSpace(run.ExecutionContext.ProjectID), "quota_parent_run_id": strings.TrimSpace(run.ExecutionContext.ParentRunID),
 		"quota_exempt": run.ConcurrencyExempt, "admission_state": run.AdmissionState, "queue_entered_at": timePtr(run.QueueEnteredAt),
-		"quota_bucket":     runAdmissionBucketKey(run),
+		"quota_bucket": runAdmissionBucketKey(run),
+		// Only inserts use these three; persistRun's conflict update omits them.
+		"priority_rank": run.PriorityRank, "yield_requested_by": run.YieldRequestedBy, "yield_count": run.YieldCount,
 		"cancel_requested": run.CancelRequested, "pause_requested": run.PauseRequested, "sandbox_id": run.SandboxID,
 		"repository": jsonBytes(run.Repository),
 		// master repositoriesJSON: write SQL NULL for an empty set instead of '[]'.
@@ -222,7 +225,7 @@ func (r *RunsRepo) runSummariesFor(filter domain.AnalyticsFilter, issueID string
 			'collaborationMode', JSON_UNQUOTE(JSON_EXTRACT(snapshot, '$.collaborationMode')), 'status', JSON_UNQUOTE(JSON_EXTRACT(snapshot, '$.status')),
 			'version', JSON_EXTRACT(snapshot, '$.version'), 'publishedRevision', JSON_EXTRACT(snapshot, '$.publishedRevision')) AS snapshot`
 	}
-	if err := q.Select("id", "kind", "workflow_id", "status", "admission_state", "queue_entered_at", "quota_exempt", "cancel_requested", "pause_requested", "human_context", "revision", "SUBSTR(input, 1, 500) AS input", "repository", "repositories", snapshotExpr, "execution_context", "usage_json", "deferral", "tool_calls", "telemetry_sequence", "log_sequence", "owner_instance_id", "lease_until", "execution_generation", "workspace_host", "workspace_root", "workspace_cleaned_at", "created_at", "updated_at").
+	if err := q.Select("id", "kind", "workflow_id", "status", "admission_state", "queue_entered_at", "quota_exempt", "priority_rank", "yield_requested_by", "yield_count", "cancel_requested", "pause_requested", "human_context", "revision", "SUBSTR(input, 1, 500) AS input", "repository", "repositories", snapshotExpr, "execution_context", "usage_json", "deferral", "tool_calls", "telemetry_sequence", "log_sequence", "owner_instance_id", "lease_until", "execution_generation", "workspace_host", "workspace_root", "workspace_cleaned_at", "created_at", "updated_at").
 		Order("created_at DESC, id DESC").
 		Find(&rows).Error; err != nil {
 		return nil, nil, err
@@ -738,8 +741,11 @@ func (r *RunsRepo) ResetRunWorkspaceCleanup(runID string) error {
 // clearing the marker of an activation or restoration already in progress.
 func (r *RunsRepo) ResetSettledRunWorkspaceCleanup(runID string, cleanedAt, now time.Time) error {
 	lease := r.DB.Model(&WorkspaceCheckpoint{}).Select("1").Where("run_id = ? AND lease_until > ?", runID, now)
-	return r.DB.Model(&runRow{}).Where("id = ? AND status NOT IN ? AND workspace_cleaned_at = ?",
-		runID, []string{"running", "queued"}, cleanedAt).Where("NOT EXISTS (?)", lease).Update("workspace_cleaned_at", nil).Error
+	// A yielded run waiting in the queue had its workspace reclaimed too
+	// (run_yield_workspace.go); a failed Runner cleanup of it is retried alike.
+	return r.DB.Model(&runRow{}).Where("id = ? AND workspace_cleaned_at = ?", runID, cleanedAt).
+		Where("status NOT IN ? OR "+yieldedQueuedSQL, []string{"running", "queued"}).
+		Where("NOT EXISTS (?)", lease).Update("workspace_cleaned_at", nil).Error
 }
 
 func (r *RunsRepo) loadRunNodes(run *domain.Run) error {
@@ -1568,6 +1574,9 @@ func (r *RunsRepo) ParkRunForApproval(run domain.Run, clearPause bool) (bool, er
 		"status":     "waiting",
 		"revision":   gorm.Expr("revision + 1"),
 		"updated_at": now,
+		// A yield request targets a running run. Withdraw it on parking so
+		// the planner can release the parked slot on its next pass.
+		"yield_requested_by": "",
 	}
 	if clearPause {
 		updates["pause_requested"] = false

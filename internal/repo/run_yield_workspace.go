@@ -21,6 +21,17 @@ func yieldedQueuedRow(row runRow) bool {
 	return row.Status == "queued" && row.YieldCount > 0 && row.AdmissionState == "queued" && isTopLevelSOP(runFromRow(row))
 }
 
+// yieldedQueuedSQL is yieldedQueuedRow's status test in SQL; the top-level
+// LOOP test is left to topLevelSOPCleanupRuns.
+const yieldedQueuedSQL = "(status = 'queued' AND yield_count > 0 AND admission_state = 'queued')"
+
+// CleanedYieldedSOPRuns lists yielded LOOPs waiting in the queue whose
+// workspace was reclaimed, so the cleanup sweep can retry a failed Runner
+// cleanup of them (CleanedSOPRunsHoldingAdmission covers runs holding a slot).
+func (r *RunsRepo) CleanedYieldedSOPRuns() []domain.Run {
+	return r.topLevelSOPCleanupRuns(r.DB.Where(yieldedQueuedSQL + " AND workspace_cleaned_at IS NOT NULL"))
+}
+
 // IdleYieldedSOPRuns lists yielded LOOPs that have waited in the queue since
 // before idleBefore and still hold their workspace.
 func (r *RunsRepo) IdleYieldedSOPRuns(idleBefore time.Time) []domain.Run {

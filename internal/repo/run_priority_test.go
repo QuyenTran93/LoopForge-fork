@@ -619,3 +619,132 @@ func TestOnePendingYieldPerWaiterAcrossBuckets(t *testing.T) {
 		t.Fatalf("second victim in another bucket: %v, %v", ok, err)
 	}
 }
+
+// Freeing a parked or failed slot counts as the waiter's one pending victim:
+// across buckets a second release (or request) for it is refused until the
+// next planning pass withdraws the marker.
+func TestReleaseParkedRunSlotFreesOneSlotPerWaiter(t *testing.T) {
+	s := yieldFixture(t)
+	if err := s.PutRunner(domain.Runner{ID: "r1", OwnerUserID: 1, Status: domain.RunnerStatusOnline}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRunnerRunLimit("r1", 1); err != nil {
+		t.Fatal(err)
+	}
+	other := priorityIssueRun("parked-runner", "")
+	other.ExecutionContext.ExecutionMode, other.ExecutionContext.ExecutionRunnerID = domain.ExecutionModeRunner, "r1"
+	putPriorityRun(t, s, other)
+	for _, id := range []string{"victim", "parked-runner"} {
+		run, _ := s.RunState(id)
+		run.Status = "waiting"
+		run.Nodes["a"].Status = "waiting_approval"
+		putPriorityRun(t, s, run)
+	}
+	if ok, err := s.ReleaseParkedRunSlot("victim", "urgent"); !ok || err != nil {
+		t.Fatalf("first release: %v, %v", ok, err)
+	}
+	if got, _ := s.RunState("victim"); got.YieldRequestedBy != "urgent" {
+		t.Fatalf("released run marker = %q", got.YieldRequestedBy)
+	}
+	if ok, err := s.ReleaseParkedRunSlot("parked-runner", "urgent"); ok || err != nil {
+		t.Fatalf("second release in another bucket: %v, %v", ok, err)
+	}
+	if ok, err := s.ClearRunYieldRequest("victim", "urgent"); !ok || err != nil {
+		t.Fatalf("withdraw marker: %v, %v", ok, err)
+	}
+	if ok, err := s.ReleaseParkedRunSlot("parked-runner", "urgent"); !ok || err != nil {
+		t.Fatalf("release after the marker was withdrawn: %v, %v", ok, err)
+	}
+}
+
+// A pending request on a running run also blocks a release for that waiter.
+func TestReleaseParkedRunSlotRefusedWhileRequestPending(t *testing.T) {
+	s := priorityStore(t, 2)
+	priorityIssue(t, s, "issue-urgent", "urgent")
+	putPriorityRun(t, s, priorityIssueRun("running", ""))
+	parked := putPriorityRun(t, s, priorityIssueRun("parked", ""))
+	parked.Status = "waiting"
+	parked.Nodes["a"].Status = "waiting_approval"
+	putPriorityRun(t, s, parked)
+	if got := putPriorityRun(t, s, priorityIssueRun("urgent", "issue-urgent")); got.Status != "queued" {
+		t.Fatalf("urgent status = %s", got.Status)
+	}
+	if ok, err := s.RequestRunYield("running", "urgent"); !ok || err != nil {
+		t.Fatalf("request: %v, %v", ok, err)
+	}
+	if ok, err := s.ReleaseParkedRunSlot("parked", "urgent"); ok || err != nil {
+		t.Fatalf("release with a request pending: %v, %v", ok, err)
+	}
+}
+
+// Runs from before admission states (NULL or empty admission_state) occupy
+// their bucket, so they may yield and their rank follows the requirement.
+func TestRunsWithoutAdmissionStateCountAsHeld(t *testing.T) {
+	for _, state := range []any{nil, ""} {
+		s := priorityStore(t, 2)
+		priorityIssue(t, s, "issue-urgent", "urgent")
+		priorityIssue(t, s, "issue-low", "low")
+		putPriorityRun(t, s, priorityIssueRun("victim", ""))
+		failed := putPriorityRun(t, s, priorityIssueRun("legacy-failed", "issue-low"))
+		failed.Status = "failed"
+		putPriorityRun(t, s, failed)
+		if got := putPriorityRun(t, s, priorityIssueRun("urgent", "issue-urgent")); got.Status != "queued" {
+			t.Fatalf("urgent status = %s", got.Status)
+		}
+		if err := s.DB.Model(&runRow{}).Where("id IN ?", []string{"victim", "legacy-failed"}).Update("admission_state", state).Error; err != nil {
+			t.Fatal(err)
+		}
+		candidates, err := s.YieldCandidates([]string{PlatformAdmissionBucketKey}, domain.PriorityRankUrgent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, c := range candidates {
+			ids = append(ids, c.ID)
+		}
+		if !slices.Contains(ids, "victim") || !slices.Contains(ids, "legacy-failed") {
+			t.Fatalf("state %v: candidates = %v", state, ids)
+		}
+		if ok, err := s.RequestRunYield("victim", "urgent"); !ok || err != nil {
+			t.Fatalf("state %v: request: %v, %v", state, ok, err)
+		}
+		priorityIssue(t, s, "issue-low", "high")
+		if changed, err := s.ReconcileLiveRunPriorities(); err != nil || !slices.Contains(changed, "legacy-failed") {
+			t.Fatalf("state %v: reconciled %v, %v", state, changed, err)
+		}
+	}
+}
+
+// A failed Runner cleanup of a yielded run waiting in the queue is retried
+// like one of a stopped run; a queued run that never yielded is left alone.
+func TestYieldedQueuedRunCleanupCanBeReset(t *testing.T) {
+	s := priorityStore(t, 10)
+	cleaned := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
+	for id, yields := range map[string]int{"yielded": 1, "plain": 0} {
+		putPriorityRun(t, s, priorityIssueRun(id, ""))
+		if err := s.DB.Model(&runRow{}).Where("id = ?", id).Updates(map[string]any{
+			"status": "queued", "admission_state": "queued", "yield_count": yields, "workspace_cleaned_at": cleaned,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	var listed []string
+	for _, run := range s.CleanedYieldedSOPRuns() {
+		listed = append(listed, run.ID)
+	}
+	if !slices.Equal(listed, []string{"yielded"}) {
+		t.Fatalf("CleanedYieldedSOPRuns = %v", listed)
+	}
+	for _, id := range []string{"yielded", "plain"} {
+		run, _ := s.RunState(id)
+		if err := s.ResetSettledRunWorkspaceCleanup(id, run.WorkspaceCleanedAt, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, _ := s.RunState("yielded"); !got.WorkspaceCleanedAt.IsZero() {
+		t.Fatal("yielded run cleanup not reset")
+	}
+	if got, _ := s.RunState("plain"); got.WorkspaceCleanedAt.IsZero() {
+		t.Fatal("queued run that never yielded was reset")
+	}
+}

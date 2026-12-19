@@ -741,8 +741,11 @@ func (r *RunsRepo) ResetRunWorkspaceCleanup(runID string) error {
 // clearing the marker of an activation or restoration already in progress.
 func (r *RunsRepo) ResetSettledRunWorkspaceCleanup(runID string, cleanedAt, now time.Time) error {
 	lease := r.DB.Model(&WorkspaceCheckpoint{}).Select("1").Where("run_id = ? AND lease_until > ?", runID, now)
-	return r.DB.Model(&runRow{}).Where("id = ? AND status NOT IN ? AND workspace_cleaned_at = ?",
-		runID, []string{"running", "queued"}, cleanedAt).Where("NOT EXISTS (?)", lease).Update("workspace_cleaned_at", nil).Error
+	// A yielded run waiting in the queue had its workspace reclaimed too
+	// (run_yield_workspace.go); a failed Runner cleanup of it is retried alike.
+	return r.DB.Model(&runRow{}).Where("id = ? AND workspace_cleaned_at = ?", runID, cleanedAt).
+		Where("status NOT IN ? OR "+yieldedQueuedSQL, []string{"running", "queued"}).
+		Where("NOT EXISTS (?)", lease).Update("workspace_cleaned_at", nil).Error
 }
 
 func (r *RunsRepo) loadRunNodes(run *domain.Run) error {

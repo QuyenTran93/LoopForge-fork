@@ -40,8 +40,17 @@ var rankedRunStatuses = []string{"running", "queued", "waiting", "failed"}
 // still hold their slot, so the 2-second reconciliation does not walk every
 // failed run in history.
 func rankedRunsScope(db *gorm.DB) *gorm.DB {
-	return db.Where("status IN ? AND (status <> ? OR admission_state = ?)", rankedRunStatuses, "failed", "held")
+	return db.Where("status IN ? AND (status <> ? OR "+heldAdmissionSQL+")", rankedRunStatuses, "failed")
 }
+
+// heldAdmissionSQL matches runs holding their slot. Rows from before
+// admission states (migration 010 added the column without a backfill) have
+// none, and admission counts them as occupying their bucket, so they are
+// treated as held everywhere yielding is decided.
+const heldAdmissionSQL = "(admission_state IS NULL OR admission_state IN ('', 'held'))"
+
+// heldAdmission is heldAdmissionSQL for a loaded row.
+func heldAdmission(state string) bool { return state == "" || state == "held" }
 
 // yieldRequestStatuses are the statuses in which a yield request still
 // matters: live runs, and failed runs that hold their slot until retried or
@@ -100,7 +109,7 @@ func preemptor(tx *gorm.DB, id string) (runRow, error) {
 // its yield budget.
 func yieldVictimEligible(row runRow, preemptorRank int) bool {
 	run := runFromRow(row)
-	return isTopLevelSOP(run) && row.AdmissionState == "held" &&
+	return isTopLevelSOP(run) && heldAdmission(row.AdmissionState) &&
 		row.QuotaBucket != nil && *row.QuotaBucket != "" && !strings.HasPrefix(*row.QuotaBucket, projectAutoBucketPrefix) &&
 		row.PriorityRank < preemptorRank && row.YieldRequestedBy == "" && row.YieldCount < domain.MaxRunYields &&
 		!row.CancelRequested
@@ -162,26 +171,8 @@ func (r *RunsRepo) RequestRunYield(victimID, byRunID string) (bool, error) {
 		if victim.Status != "running" || victim.PauseRequested || !yieldVictimEligible(victim, rank) {
 			return ErrYieldNotAllowed
 		}
-		// Lock the requester's row: a project-auto waiter is planned against
-		// several buckets, so the victim's bucket lock alone does not keep two
-		// workers from both recording a request for it. Order: bucket, then
-		// rows, as everywhere in admission.
-		waiter, err := r.takeRunForUpdate(tx, byRunID)
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ErrYieldNotAllowed
-		}
-		if err != nil {
+		if err := r.claimWaiterForYield(tx, byRunID, victim); err != nil {
 			return err
-		}
-		if waiter.Status != "queued" || waiter.PriorityRank <= victim.PriorityRank {
-			return ErrYieldNotAllowed
-		}
-		var pending int64
-		if err := tx.Model(&runRow{}).Where("status IN ? AND yield_requested_by = ?", yieldRequestStatuses, byRunID).Count(&pending).Error; err != nil {
-			return err
-		}
-		if pending > 0 {
-			return ErrYieldNotAllowed
 		}
 		now := time.Now().UTC()
 		if err := tx.Model(&runRow{}).Where("id = ?", victim.ID).Updates(map[string]any{
@@ -195,10 +186,39 @@ func (r *RunsRepo) RequestRunYield(victimID, byRunID string) (bool, error) {
 	return yieldOutcome(err)
 }
 
+// claimWaiterForYield checks, under the requester's row lock, that byRunID
+// still waits above the victim's rank and has no slot already being freed
+// for it. A project-auto waiter is planned against several buckets, so the
+// victim's bucket lock alone does not keep two workers from each freeing a
+// slot for it. Order: bucket, then rows, as everywhere in admission.
+func (r *RunsRepo) claimWaiterForYield(tx *gorm.DB, byRunID string, victim runRow) error {
+	waiter, err := r.takeRunForUpdate(tx, byRunID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrYieldNotAllowed
+	}
+	if err != nil {
+		return err
+	}
+	if waiter.Status != "queued" || waiter.PriorityRank <= victim.PriorityRank {
+		return ErrYieldNotAllowed
+	}
+	var pending int64
+	if err := tx.Model(&runRow{}).Where("status IN ? AND yield_requested_by = ?", yieldRequestStatuses, byRunID).Count(&pending).Error; err != nil {
+		return err
+	}
+	if pending > 0 {
+		return ErrYieldNotAllowed
+	}
+	return nil
+}
+
 // ReleaseParkedRunSlot frees the slot of a stopped run (parked at a human
 // decision, paused, or failed and awaiting a retry) for queued byRunID. The
 // workspace stays; approving, resuming or retrying the run goes through
-// admission again and queues it while the bucket is full.
+// admission again and queues it while the bucket is full. The released run
+// keeps yield_requested_by = byRunID until the next planning pass, after
+// promotion had its chance to admit byRunID: meanwhile it marks the slot as
+// freed for byRunID, so no other worker frees a second one for it.
 func (r *RunsRepo) ReleaseParkedRunSlot(victimID, byRunID string) (bool, error) {
 	err := r.withFullVictimBucket(victimID, byRunID, func(tx *gorm.DB, victim runRow, rank int) error {
 		if victim.Status != "waiting" && victim.Status != "failed" || !yieldVictimEligible(victim, rank) {
@@ -211,9 +231,13 @@ func (r *RunsRepo) ReleaseParkedRunSlot(victimID, byRunID string) (bool, error) 
 		if active {
 			return ErrYieldNotAllowed
 		}
+		if err := r.claimWaiterForYield(tx, byRunID, victim); err != nil {
+			return err
+		}
 		now := time.Now().UTC()
 		if err := tx.Model(&runRow{}).Where("id = ?", victim.ID).Updates(map[string]any{
-			"admission_state": "released", "yield_count": gorm.Expr("yield_count + 1"), "revision": gorm.Expr("revision + 1"),
+			"admission_state": "released", "yield_count": gorm.Expr("yield_count + 1"),
+			"yield_requested_by": byRunID, "revision": gorm.Expr("revision + 1"),
 		}).Error; err != nil {
 			return err
 		}
@@ -377,8 +401,8 @@ func (r *RunsRepo) YieldCandidates(buckets []string, belowRank int) ([]YieldCand
 	var rows []runRow
 	if err := r.DB.Select("id", "status", "priority_rank", "quota_bucket").
 		Where(where, args...).
-		Where("status IN ? AND admission_state = ? AND priority_rank < ? AND yield_requested_by = '' AND yield_count < ? AND cancel_requested = ?",
-			[]string{"running", "waiting", "failed"}, "held", belowRank, domain.MaxRunYields, false).
+		Where("status IN ? AND "+heldAdmissionSQL+" AND priority_rank < ? AND yield_requested_by = '' AND yield_count < ? AND cancel_requested = ?",
+			[]string{"running", "waiting", "failed"}, belowRank, domain.MaxRunYields, false).
 		Where("(quota_parent_run_id IS NULL OR quota_parent_run_id = '')").
 		Where("(kind IS NULL OR kind <> ?) AND (workflow_id IS NULL OR workflow_id <> ?)", domain.RunKindWorkspace, domain.FreeCollaborationWorkflowID).
 		Order("CASE WHEN status = 'running' THEN 1 ELSE 0 END, priority_rank, COALESCE(queue_entered_at, created_at) DESC, id").

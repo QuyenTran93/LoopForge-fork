@@ -132,6 +132,9 @@ func (e *Engine) reconcileTerminalWorkspaceCleanup() {
 	for _, run := range e.repo.CleanedSOPRunsHoldingAdmission() {
 		visit(run)
 	}
+	for _, run := range e.repo.CleanedYieldedSOPRuns() {
+		visit(run)
+	}
 }
 
 // recoverBuiltPreviewArchives covers a finished preview build that never

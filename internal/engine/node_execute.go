@@ -132,6 +132,43 @@ func (e *Engine) execute(ctx context.Context, runID string) {
 		e.mu.Unlock()
 	}()
 	orphanRunningTicks := 0
+	// convergeOrphans runs when no node goroutine is inflight. If the DB still
+	// shows a node as running/pending_input after several such ticks, its
+	// executor exited without committing terminal state; converge it so the
+	// scheduler does not spin forever. It reports whether it changed the run.
+	convergeOrphans := func(wf domain.WorkflowDefinition, r domain.Run) bool {
+		var orphanNodes []domain.WorkflowNode
+		for _, def := range wf.Nodes {
+			if nr := r.Nodes[def.ID]; nr != nil && (nr.Status == "running" || nr.Status == "pending_input") {
+				orphanNodes = append(orphanNodes, def)
+			}
+		}
+		if len(orphanNodes) == 0 {
+			orphanRunningTicks = 0
+			return false
+		}
+		orphanRunningTicks++
+		if orphanRunningTicks < 10 {
+			return false
+		}
+		orphanRunningTicks = 0
+		e.updateRun(runID, func(current *domain.Run) {
+			if current.Generation != generation || domain.TerminalRunStatus(current.Status) {
+				return
+			}
+			now := time.Now().UTC()
+			for _, def := range orphanNodes {
+				if nr := current.Nodes[def.ID]; nr != nil && (nr.Status == "running" || nr.Status == "pending_input") {
+					nr.Status = "failed"
+					nr.Activity = ""
+					nr.Error = lang.Text("执行器已退出但节点终态未能保存，已自动收敛为失败；请重试本节点", "The executor exited before the node result was saved. Retry this node.")
+					nr.FinishedAt = now
+					e.event(current, def.ID, "node.failed", nr.Error)
+				}
+			}
+		})
+		return true
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -234,11 +271,20 @@ func (e *Engine) execute(ctx context.Context, runID string) {
 			}
 			// The yield did not complete (a node still recorded as active, a
 			// lock or lease conflict, a database error). Unless the request was
-			// withdrawn meanwhile, start nothing: handle the tick as one with no
-			// ready node, which also converges orphaned active nodes so the
+			// withdrawn meanwhile, start nothing and retry: ready nodes remain,
+			// so this tick must not settle the run on a failed, waiting or
+			// cancelled sibling. Orphaned active nodes still converge so the
 			// next attempt can succeed.
 			if fresh, ok := e.repo.RunProgress(runID); !ok || fresh.YieldRequestedBy != "" && !fresh.CancelRequested && !fresh.PauseRequested {
-				ready = nil
+				if convergeOrphans(wf, r) {
+					continue
+				}
+				select {
+				case <-wake:
+				case <-ctx.Done():
+				case <-time.After(500 * time.Millisecond):
+				}
+				continue
 			}
 		}
 		if len(ready) == 0 && running > 0 {
@@ -307,38 +353,8 @@ func (e *Engine) execute(ctx context.Context, runID string) {
 				return
 			}
 			// No goroutines are inflight and no node is ready/waiting/failed/cancelled.
-			// If DB still shows a node as running/pending_input after several ticks,
-			// its executor exited without committing terminal state; converge it so
-			// the scheduler does not spin forever.
-			var orphanNodes []domain.WorkflowNode
-			for _, def := range wf.Nodes {
-				if nr := r.Nodes[def.ID]; nr != nil && (nr.Status == "running" || nr.Status == "pending_input") {
-					orphanNodes = append(orphanNodes, def)
-				}
-			}
-			if len(orphanNodes) > 0 {
-				orphanRunningTicks++
-				if orphanRunningTicks >= 10 {
-					orphanRunningTicks = 0
-					e.updateRun(runID, func(current *domain.Run) {
-						if current.Generation != generation || domain.TerminalRunStatus(current.Status) {
-							return
-						}
-						now := time.Now().UTC()
-						for _, def := range orphanNodes {
-							if nr := current.Nodes[def.ID]; nr != nil && (nr.Status == "running" || nr.Status == "pending_input") {
-								nr.Status = "failed"
-								nr.Activity = ""
-								nr.Error = lang.Text("执行器已退出但节点终态未能保存，已自动收敛为失败；请重试本节点", "The executor exited before the node result was saved. Retry this node.")
-								nr.FinishedAt = now
-								e.event(current, def.ID, "node.failed", nr.Error)
-							}
-						}
-					})
-					continue
-				}
-			} else {
-				orphanRunningTicks = 0
+			if convergeOrphans(wf, r) {
+				continue
 			}
 			time.Sleep(80 * time.Millisecond)
 			continue

@@ -104,12 +104,22 @@ func (s *Service) dispatchUrgentForJob(job domain.ScheduleJob, matched []domain.
 }
 
 // DispatchUrgentNow runs the urgent pass at once in the background, when this
-// process runs the scheduler; otherwise that process's next tick does.
+// process runs the scheduler; otherwise that process's next tick does. A
+// stopped scheduler starts nothing: Stop closes stopCh but leaves it set.
 func (s *Service) DispatchUrgentNow() {
 	s.mu.Lock()
-	started := s.stopCh != nil
+	stop := s.stopCh
+	live := stop != nil && !s.stopped
 	s.mu.Unlock()
-	if started {
-		go s.dispatchUrgentIssues()
+	if !live {
+		return
 	}
+	go func() {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		s.dispatchUrgentIssues()
+	}()
 }

@@ -151,3 +151,19 @@ func TestUrgentPassPrecheckSkipsIssuesWithALoop(t *testing.T) {
 		t.Fatalf("dispatched %v", f.dispatched)
 	}
 }
+
+// Stop closes stopCh but leaves it set: a stopped scheduler must not start
+// an urgent pass.
+func TestDispatchUrgentNowSkipsStoppedScheduler(t *testing.T) {
+	urgent := withPriority(issueN(1, "todo"), "urgent")
+	f := newPromoteFixture(t, 5, urgent)
+	f.svc.mu.Lock()
+	f.svc.stopCh = make(chan struct{})
+	f.svc.mu.Unlock()
+	f.svc.Stop()
+	f.svc.DispatchUrgentNow()
+	time.Sleep(200 * time.Millisecond)
+	if len(f.dispatched) != 0 {
+		t.Fatalf("stopped scheduler dispatched %v", f.dispatched)
+	}
+}

@@ -1353,7 +1353,7 @@ paths:
                 claudeCodeAuthMode:
                   type: string
                   enum: [api-key, bearer, oauth]
-                  description: "Send x-api-key or Authorization: Bearer, or use oauth for a Claude account token created by `claude setup-token` (bound to CLAUDE_CODE_OAUTH_TOKEN; always uses the official endpoint and ignores claudeCodeBaseUrl). A blank key applies the mode to the saved credential. When the mode is omitted, a Bearer or OAuth prefix selects that authentication."
+                  description: "Send x-api-key or Authorization: Bearer, or use oauth for a Claude account token created by `claude setup-token` (bound to CLAUDE_CODE_OAUTH_TOKEN; always uses the official endpoint; saving in oauth mode clears the stored claudeCodeBaseUrl, even when one is sent in the same request). A blank key applies the mode to the saved credential. When the mode is omitted, a Bearer or OAuth prefix selects that authentication."
                 claudeCodeBaseUrl: {type: string, description: "HTTP(S) Anthropic-compatible service URL. Omitted preserves the value; empty uses the official endpoint."}
       responses:
         "200":

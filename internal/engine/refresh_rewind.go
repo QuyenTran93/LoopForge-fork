@@ -42,6 +42,10 @@ type RefreshSOPPreview struct {
 	// blocked by a routing decision (for example a reclaimed workspace with
 	// no saved checkpoint).
 	RewindUnavailable string `json:"rewindUnavailable,omitempty"`
+	// RemappedNodes lists the routed nodes whose decision is carried over to
+	// the latest LOOP because the node and its edges are unchanged; they never
+	// need a rewind.
+	RemappedNodes []string `json:"remappedNodes"`
 }
 
 const (
@@ -50,6 +54,9 @@ const (
 	refreshCodePendingRoute         = "pending_route"
 	refreshCodeConditionalApproval  = "conditional_approval"
 	refreshCodeMissingRouteDecision = "missing_route_decision"
+	// refreshCodeRouteDecisionRemapped is not a blocker: the refresh proceeds
+	// and keeps the listed routing decisions.
+	refreshCodeRouteDecisionRemapped = "route_decision_remapped"
 )
 
 // refreshBlocker is a reason the frozen graph cannot be swapped for latest.
@@ -75,9 +82,11 @@ func refreshStoppedError(r domain.Run) error {
 // the apply path judge a run the same way.
 func refreshBlockers(r domain.Run, latest domain.WorkflowDefinition) *refreshBlocker {
 	// A route decision refers to edges in the frozen snapshot. Replacing that
-	// graph while preserving completed nodes could activate the wrong branch.
-	if routed := routedNodes(r); len(routed) > 0 {
-		return &refreshBlocker{code: refreshCodeRoutingDecision, nodeID: routed[0], message: fmt.Sprintf("cannot refresh SOP after a routing decision (%s); start a new run", strings.Join(routed, ", "))}
+	// graph while preserving completed nodes could activate the wrong branch,
+	// unless the routing node and every edge leaving it are unchanged, in which
+	// case the decision is remapped onto latest instead.
+	if stale := staleRoutedNodes(r, latest); len(stale) > 0 {
+		return &refreshBlocker{code: refreshCodeRoutingDecision, nodeID: stale[0], message: fmt.Sprintf("cannot refresh SOP after a routing decision (%s); start a new run", strings.Join(stale, ", "))}
 	}
 	// An Agent can be waiting for approval after it has submitted a route value
 	// but before the decision is materialised. Treat that pending value exactly
@@ -159,8 +168,47 @@ func routedNodes(r domain.Run) []string {
 	return append(out, extra...)
 }
 
-func routingRewindMessage(r domain.Run) string {
-	return fmt.Sprintf("cannot refresh SOP after a routing decision (%s); rewind to an earlier node or start a new run", strings.Join(routedNodes(r), ", "))
+// staleRoutedNodes lists the routed nodes whose decision cannot be carried
+// over to latest, in routedNodes order.
+func staleRoutedNodes(r domain.Run, latest domain.WorkflowDefinition) []string {
+	out := []string{}
+	for _, id := range routedNodes(r) {
+		if remapRouteDecision(r.WorkflowSnapshot, latest, id, r.Nodes[id].RouteDecision) == nil {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// remappedRoutedNodes lists the routed nodes whose decision survives the
+// refresh to latest.
+func remappedRoutedNodes(r domain.Run, latest domain.WorkflowDefinition) []string {
+	out := []string{}
+	for _, id := range routedNodes(r) {
+		if remapRouteDecision(r.WorkflowSnapshot, latest, id, r.Nodes[id].RouteDecision) != nil {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// remapRouteDecisions rewrites every routing decision of r onto latest's
+// edges. Callers must have checked refreshBlockers first, so each decision
+// is remappable; it reports the nodes it kept.
+func remapRouteDecisions(r *domain.Run, latest domain.WorkflowDefinition) []string {
+	kept := []string{}
+	for _, id := range routedNodes(*r) {
+		nr := r.Nodes[id]
+		if remapped := remapRouteDecision(r.WorkflowSnapshot, latest, id, nr.RouteDecision); remapped != nil {
+			nr.RouteDecision = remapped
+			kept = append(kept, id)
+		}
+	}
+	return kept
+}
+
+func routingRewindMessage(r domain.Run, latest domain.WorkflowDefinition) string {
+	return fmt.Sprintf("cannot refresh SOP after a routing decision (%s); rewind to an earlier node or start a new run", strings.Join(staleRoutedNodes(r, latest), ", "))
 }
 
 // refreshBlockedError turns a blocker into the error a plain refresh returns.
@@ -181,11 +229,12 @@ func (e *Engine) refreshBlockedError(r domain.Run, latest domain.WorkflowDefinit
 	}
 	message := b.message
 	if len(candidates) > 0 && b.code == refreshCodeRoutingDecision {
-		message = routingRewindMessage(r)
+		message = routingRewindMessage(r, latest)
 	}
 	err := apperr.New(apperr.Conflict, message).
 		With("code", b.code).
 		With("routedNodes", routedNodes(r)).
+		With("remappedNodes", remappedRoutedNodes(r, latest)).
 		With("rewindCandidates", candidates).
 		With("defaultRewindTo", def)
 	if unavailable != "" {
@@ -214,7 +263,7 @@ func (e *Engine) RefreshSOPPreview(runID string) (RefreshSOPPreview, error) {
 	if !ok {
 		return RefreshSOPPreview{}, apperr.New(apperr.NotFound, "workflow not found")
 	}
-	p := RefreshSOPPreview{RoutedNodes: routedNodes(r), RewindCandidates: []RewindCandidate{}}
+	p := RefreshSOPPreview{RoutedNodes: routedNodes(r), RewindCandidates: []RewindCandidate{}, RemappedNodes: []string{}}
 	if r.WorkflowSnapshot.Version == latest.Version && r.WorkflowSnapshot.Revision == latest.Revision {
 		p.UpToDate = true
 		return p, nil
@@ -223,8 +272,13 @@ func (e *Engine) RefreshSOPPreview(runID string) (RefreshSOPPreview, error) {
 		p.Blocked, p.Code, p.Message = true, refreshCodeNotStopped, err.Error()
 		return p, nil
 	}
+	p.RemappedNodes = remappedRoutedNodes(r, latest)
 	b := refreshBlockers(r, latest)
 	if b == nil {
+		if len(p.RemappedNodes) > 0 {
+			p.Code = refreshCodeRouteDecisionRemapped
+			p.Message = fmt.Sprintf("Routing decisions of %s are kept: the node and its branches are unchanged in the latest LOOP", strings.Join(p.RemappedNodes, ", "))
+		}
 		return p, nil
 	}
 	p.Blocked, p.Code, p.Message = true, b.code, b.message
@@ -237,7 +291,7 @@ func (e *Engine) RefreshSOPPreview(runID string) (RefreshSOPPreview, error) {
 	}
 	p.RewindCandidates, p.DefaultRewindTo = e.rewindCandidates(r, latest)
 	if len(p.RewindCandidates) > 0 && b.code == refreshCodeRoutingDecision {
-		p.Message = routingRewindMessage(r)
+		p.Message = routingRewindMessage(r, latest)
 	}
 	return p, nil
 }

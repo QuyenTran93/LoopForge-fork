@@ -119,3 +119,35 @@ func TestUrgentPassBacksOffWhenNothingCanStart(t *testing.T) {
 		t.Fatalf("no retry after backoff: calls=%d", calls)
 	}
 }
+
+// The urgent pass pre-checks each urgent issue against its own tasks: one with
+// a live LOOP is skipped before scanIssues (which would load the project),
+// one never run or with a deferred LOOP is kept for scanIssues to decide.
+func TestUrgentPassPrecheckSkipsIssuesWithALoop(t *testing.T) {
+	fresh := withPriority(issueN(1, "todo"), "urgent")
+	running := withPriority(issueN(2, "todo"), "urgent")
+	deferred := withPriority(issueN(3, "todo"), "urgent")
+	f := newPromoteFixture(t, 5, fresh, running, deferred)
+	if err := f.st.PutTask(domain.Task{ID: "task-running", IssueID: running.ID, WorkflowID: "wf", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	run := domain.Run{ID: "run-deferred-c", Status: "cancelled", ExecutionContext: domain.TelemetryContext{IssueID: deferred.ID, ProjectID: "platform"},
+		Deferral: &domain.RunDeferral{NodeID: "implement", Reason: "later", At: time.Now().UTC()}}
+	if err := f.st.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.PutTask(domain.Task{ID: "task-deferred-c", IssueID: deferred.ID, WorkflowID: "wf", RunID: run.ID, Status: domain.TaskStatusDeferred}); err != nil {
+		t.Fatal(err)
+	}
+	memo := map[string]bool{}
+	for issue, want := range map[*domain.Issue]bool{&fresh: true, &running: false, &deferred: true} {
+		if got := f.svc.urgentMayStart(*issue, memo); got != want {
+			t.Fatalf("urgentMayStart(%s) = %v, want %v", issue.ID, got, want)
+		}
+	}
+
+	f.svc.dispatchUrgentIssues()
+	if !slices.Contains(f.dispatched, "task-"+fresh.ID) || slices.Contains(f.dispatched, "task-"+running.ID) {
+		t.Fatalf("dispatched %v", f.dispatched)
+	}
+}

@@ -466,3 +466,65 @@ func TestOpenUrgentIssues(t *testing.T) {
 		t.Fatalf("open urgent = %v", ids)
 	}
 }
+
+// The indexed priority column follows every issue write, normalized, and the
+// rank lookup reads it instead of the payload.
+func TestIssuePriorityColumnFollowsIssueWrites(t *testing.T) {
+	s := priorityStore(t, 10)
+	column := func(id string) string {
+		var row issueRow
+		if err := s.DB.Select("priority").Where("id = ?", id).First(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		return row.Priority
+	}
+	issue := domain.Issue{ID: "col", ProjectID: "p", Title: "col", Status: "todo", Priority: " Urgent "}
+	if err := s.PutIssue(issue); err != nil {
+		t.Fatal(err)
+	}
+	if got := column("col"); got != "urgent" {
+		t.Fatalf("priority column = %q", got)
+	}
+	issue.Priority = "high"
+	if err := s.PutIssue(issue); err != nil {
+		t.Fatal(err)
+	}
+	if got := column("col"); got != "high" {
+		t.Fatalf("priority column after update = %q", got)
+	}
+	ranks, err := s.IssuePriorityRanks([]string{"col", "missing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ranks) != 1 || ranks["col"] != domain.PriorityRankHigh {
+		t.Fatalf("ranks = %v", ranks)
+	}
+	if len(s.OpenUrgentIssues()) != 0 {
+		t.Fatal("a high issue is listed as urgent")
+	}
+}
+
+// Yield requests left on settled runs are inert: they are not listed and do
+// not count as the preemptor's pending request.
+func TestPendingYieldRequestsIgnoreSettledRuns(t *testing.T) {
+	s := priorityStore(t, 10)
+	for id, status := range map[string]string{"r-live": "running", "r-failed": "failed", "r-done": "succeeded"} {
+		run := putPriorityRun(t, s, priorityIssueRun(id, "i"))
+		if err := s.DB.Model(&runRow{}).Where("id = ?", run.ID).
+			Updates(map[string]any{"status": status, "yield_requested_by": "u"}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	reqs, err := s.PendingYieldRequests()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, req := range reqs {
+		ids = append(ids, req.RunID)
+	}
+	slices.Sort(ids)
+	if !slices.Equal(ids, []string{"r-failed", "r-live"}) {
+		t.Fatalf("pending requests = %v", ids)
+	}
+}

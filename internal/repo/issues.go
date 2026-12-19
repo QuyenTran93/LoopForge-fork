@@ -365,7 +365,7 @@ func issueValues(v domain.Issue) map[string]any {
 	}
 	return map[string]any{
 		"id": v.ID, "project_id": v.ProjectID, "number": v.Number, "title": v.Title,
-		"status": v.Status, "kind": v.Kind, "source": v.Source, "workflow_id": v.WorkflowID,
+		"status": v.Status, "priority": issuePriorityColumn(v.Priority), "kind": v.Kind, "source": v.Source, "workflow_id": v.WorkflowID,
 		"assignee_user_id": assignee, "external_id": ext, "payload": mustJSON(v),
 		"created_at": timePtr(v.CreatedAt), "updated_at": timePtr(v.UpdatedAt),
 	}

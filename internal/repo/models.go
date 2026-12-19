@@ -307,11 +307,14 @@ type sharedScheduleVersionRow struct {
 func (sharedScheduleVersionRow) TableName() string { return "shared_schedule_versions" }
 
 type issueRow struct {
-	ID             string     `gorm:"column:id;primaryKey;size:64"`
-	ProjectID      string     `gorm:"column:project_id;index:idx_issues_project_status;size:64"`
-	Number         int        `gorm:"column:number"`
-	Title          string     `gorm:"column:title;size:512"`
-	Status         string     `gorm:"column:status;index:idx_issues_project_status,priority:2;size:32"`
+	ID        string `gorm:"column:id;primaryKey;size:64"`
+	ProjectID string `gorm:"column:project_id;index:idx_issues_project_status;size:64"`
+	Number    int    `gorm:"column:number"`
+	Title     string `gorm:"column:title;size:512"`
+	Status    string `gorm:"column:status;index:idx_issues_project_status,priority:2;index:idx_issues_priority_status,priority:2;size:32"`
+	// Priority mirrors payload.priority (lowercased) so the urgent scheduler
+	// pass and run-rank reconciliation query an index, not every payload.
+	Priority       string     `gorm:"column:priority;index:idx_issues_priority_status,priority:1;size:32;not null;default:''"`
 	Kind           string     `gorm:"column:kind;size:32"`
 	Source         string     `gorm:"column:source;index:idx_issues_source_ext;size:32"`
 	WorkflowID     string     `gorm:"column:workflow_id;size:64"`

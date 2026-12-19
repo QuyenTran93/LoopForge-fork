@@ -32,6 +32,13 @@ var ErrYieldNotAllowed = errors.New("yield not allowed")
 
 var liveRunStatuses = []string{"running", "queued", "waiting"}
 
+// yieldRequestStatuses are the statuses in which a yield request still
+// matters: live runs, and failed runs that hold their slot until retried or
+// released (a request left on one is withdrawn). Requests on succeeded or
+// cancelled runs are inert, so every request query filters by these statuses
+// and stays on the status index.
+var yieldRequestStatuses = []string{"running", "queued", "waiting", "failed"}
+
 // SetIssueRunsPriority moves every live run of the issue (child runs
 // included, for runner task order) to rank and returns the changed run IDs.
 // It neither bumps revisions nor takes admission locks: rank only orders
@@ -143,7 +150,7 @@ func (r *RunsRepo) RequestRunYield(victimID, byRunID string) (bool, error) {
 			return ErrYieldNotAllowed
 		}
 		var pending int64
-		if err := tx.Model(&runRow{}).Where("yield_requested_by = ?", byRunID).Count(&pending).Error; err != nil {
+		if err := tx.Model(&runRow{}).Where("status IN ? AND yield_requested_by = ?", yieldRequestStatuses, byRunID).Count(&pending).Error; err != nil {
 			return err
 		}
 		if pending > 0 {
@@ -286,10 +293,12 @@ type YieldRequest struct {
 	Status string
 }
 
-// PendingYieldRequests lists every run with a pending yield request.
+// PendingYieldRequests lists every run with a pending yield request that still
+// matters (yieldRequestStatuses), so the 2-second claim pass stays on the
+// status index instead of scanning run history.
 func (r *RunsRepo) PendingYieldRequests() ([]YieldRequest, error) {
 	var rows []runRow
-	if err := r.DB.Select("id", "status", "yield_requested_by").Where("yield_requested_by <> ''").Find(&rows).Error; err != nil {
+	if err := pendingYieldRequestsScope(r.DB).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make([]YieldRequest, 0, len(rows))
@@ -297,6 +306,13 @@ func (r *RunsRepo) PendingYieldRequests() ([]YieldRequest, error) {
 		out = append(out, YieldRequest{RunID: row.ID, By: row.YieldRequestedBy, Status: row.Status})
 	}
 	return out, nil
+}
+
+// pendingYieldRequestsScope is PendingYieldRequests' query, shared with the
+// MySQL test that checks it stays on the status index.
+func pendingYieldRequestsScope(db *gorm.DB) *gorm.DB {
+	return db.Model(&runRow{}).Select("id", "status", "yield_requested_by").
+		Where("status IN ? AND yield_requested_by <> ''", yieldRequestStatuses)
 }
 
 // YieldCandidate is a slot holder that may give its slot to a preemptor.

@@ -2,9 +2,11 @@ package schedule
 
 import (
 	"log"
+	"strings"
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/repo"
 )
 
 // TriggerOriginUrgent marks LOOPs a trigger job started for urgent
@@ -25,6 +27,7 @@ func (s *Service) dispatchUrgentIssues() {
 	if len(urgent) == 0 {
 		return
 	}
+	startable := map[string]bool{}
 	for _, job := range s.repo.ScheduleJobs() {
 		if !job.Enabled || !job.DispatchesSOP() {
 			continue
@@ -38,7 +41,8 @@ func (s *Service) dispatchUrgentIssues() {
 		}
 		var matched []domain.Issue
 		for _, issue := range urgent {
-			if (job.ProjectID == "" || issue.ProjectID == job.ProjectID) && job.MatchesIssueStatus(issue.Status) && job.MatchesIssueSource(issue.Source) {
+			if (job.ProjectID == "" || issue.ProjectID == job.ProjectID) && job.MatchesIssueStatus(issue.Status) && job.MatchesIssueSource(issue.Source) &&
+				s.urgentMayStart(issue, startable) {
 				matched = append(matched, issue)
 			}
 		}
@@ -46,6 +50,26 @@ func (s *Service) dispatchUrgentIssues() {
 			s.dispatchUrgentForJob(job, matched)
 		}
 	}
+}
+
+// urgentMayStart is the urgent pass's cheap pre-check: a requirement that
+// already has a LOOP whose newest task is not deferred cannot start another
+// one, so the pass skips it before scanIssues, which would load the whole
+// project to check prerequisites every tick while that LOOP runs. It reads
+// only the issue's own tasks (indexed by issue). scanIssues still decides
+// for the issues kept. memo caches the answer within one pass.
+func (s *Service) urgentMayStart(issue domain.Issue, memo map[string]bool) bool {
+	if ok, seen := memo[issue.ID]; seen {
+		return ok
+	}
+	tasks := s.repo.IssueTasks(issue.ID)
+	ok := len(tasks) == 0 && strings.TrimSpace(issue.LatestTaskID) == ""
+	if len(tasks) > 0 {
+		_, count := repo.DeferredTaskStreak(tasks, s.repo.SettledTaskStatus(tasks))
+		ok = count > 0 && count < domain.MaxIssueDeferrals
+	}
+	memo[issue.ID] = ok
+	return ok
 }
 
 func (s *Service) dispatchUrgentForJob(job domain.ScheduleJob, matched []domain.Issue) {

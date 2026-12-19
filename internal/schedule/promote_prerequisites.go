@@ -18,7 +18,14 @@ type plannedDispatch struct {
 	// waiters are the waiting issues this prerequisite is promoted for, in
 	// the order they were planned. Empty for an issue the job matched.
 	waiters []issueRef
+	// rank is the highest priority rank of the issue and its waiters: a
+	// prerequisite of an urgent requirement is urgent too.
+	rank int
 }
+
+// preempting reports whether the item is urgent; urgent items are ordered
+// first and are not counted against maxDispatch.
+func (p plannedDispatch) preempting() bool { return domain.Preempting(p.rank) }
 
 type issueRef struct {
 	id     string
@@ -85,7 +92,8 @@ func (p *dispatchPlan) dependencyBlockers(job domain.ScheduleJob) []domain.Sched
 // first: waiting issues by ascending number, the frontier of each
 // (domain.PrerequisiteFrontier) deepest first; then the eligible issues. Every
 // issue appears once, an eligible issue that is also a prerequisite in the
-// first group. maxDispatch is applied by the caller over the whole order.
+// first group. The order is then sorted, stably, by priority rank (highest
+// first). maxDispatch is applied by the caller to the non-urgent items.
 func (s *Service) planDispatchOrder(job domain.ScheduleJob, scan issueScan) *dispatchPlan {
 	plan := &dispatchPlan{
 		waiting:      scan.waiting,
@@ -120,10 +128,12 @@ func (s *Service) planDispatchOrder(job domain.ScheduleJob, scan issueScan) *dis
 			for _, b := range ready {
 				if i, ok := index[b.ID]; ok {
 					plan.items[i].waiters = append(plan.items[i].waiters, waiter)
+					plan.items[i].rank = max(plan.items[i].rank, w.issue.PriorityRank())
 					continue
 				}
 				index[b.ID] = len(plan.items)
-				plan.items = append(plan.items, plannedDispatch{issue: b, rerun: checked[b.ID].rerun, waiters: []issueRef{waiter}})
+				plan.items = append(plan.items, plannedDispatch{issue: b, rerun: checked[b.ID].rerun, waiters: []issueRef{waiter},
+					rank: max(b.PriorityRank(), w.issue.PriorityRank())})
 			}
 		}
 	}
@@ -132,8 +142,9 @@ func (s *Service) planDispatchOrder(job domain.ScheduleJob, scan issueScan) *dis
 			continue
 		}
 		index[issue.ID] = len(plan.items)
-		plan.items = append(plan.items, plannedDispatch{issue: issue, rerun: scan.reruns[issue.ID]})
+		plan.items = append(plan.items, plannedDispatch{issue: issue, rerun: scan.reruns[issue.ID], rank: issue.PriorityRank()})
 	}
+	sort.SliceStable(plan.items, func(i, j int) bool { return plan.items[i].rank > plan.items[j].rank })
 	return plan
 }
 

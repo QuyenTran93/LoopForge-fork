@@ -425,3 +425,44 @@ func TestYieldCandidatesPreferStoppedRunsAndFailedReleasesInPlace(t *testing.T) 
 		t.Fatalf("preemptors after promotion = %v, %v", preemptors, err)
 	}
 }
+
+func TestReconcileLiveRunPrioritiesFollowsAnyIssueWrite(t *testing.T) {
+	s := priorityStore(t, 10)
+	priorityIssue(t, s, "issue", "low")
+	putPriorityRun(t, s, priorityIssueRun("live", "issue"))
+	done := putPriorityRun(t, s, priorityIssueRun("done", "issue"))
+	done.Status = "succeeded"
+	putPriorityRun(t, s, done)
+	putPriorityRun(t, s, priorityIssueRun("no-issue", ""))
+	if changed, err := s.ReconcileLiveRunPriorities(); err != nil || len(changed) != 0 {
+		t.Fatalf("nothing to reconcile: %v, %v", changed, err)
+	}
+	// A write that bypasses the handlers (tracker sync, MCP) changes the issue.
+	priorityIssue(t, s, "issue", "urgent")
+	if changed, err := s.ReconcileLiveRunPriorities(); err != nil || !slices.Equal(changed, []string{"live"}) {
+		t.Fatalf("reconciled %v, %v", changed, err)
+	}
+	if got, _ := s.RunState("live"); got.PriorityRank != domain.PriorityRankUrgent {
+		t.Fatalf("rank = %d", got.PriorityRank)
+	}
+	if got, _ := s.RunState("done"); got.PriorityRank != 0 {
+		t.Fatal("settled run reconciled")
+	}
+}
+
+func TestOpenUrgentIssues(t *testing.T) {
+	s := priorityStore(t, 10)
+	for id, v := range map[string][2]string{"u-open": {"urgent", "todo"}, "u-done": {"urgent", "done"}, "h-open": {"high", "todo"}, "u-caps": {" URGENT", "backlog"}} {
+		if err := s.PutIssue(domain.Issue{ID: id, ProjectID: "p", Title: id, Status: v[1], Priority: v[0]}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ids []string
+	for _, issue := range s.OpenUrgentIssues() {
+		ids = append(ids, issue.ID)
+	}
+	slices.Sort(ids)
+	if !slices.Equal(ids, []string{"u-caps", "u-open"}) {
+		t.Fatalf("open urgent = %v", ids)
+	}
+}

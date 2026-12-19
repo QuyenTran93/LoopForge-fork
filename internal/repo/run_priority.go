@@ -355,3 +355,50 @@ func RunnerAdmissionBucket(runnerID string) string { return runnerAdmissionBucke
 func ProjectAutoBucketProject(key string) (string, bool) {
 	return strings.CutPrefix(key, projectAutoBucketPrefix)
 }
+
+// ReconcileLiveRunPriorities brings the rank of every live run in line with
+// its issue's current priority and returns the changed run IDs. Whatever path
+// changed the priority (API, MCP, tracker sync), the next claim pass applies
+// it, so no write path has to remember to.
+func (r *RunsRepo) ReconcileLiveRunPriorities() ([]string, error) {
+	expr := r.sqlExecutionContextJSONText("issueId")
+	var rows []struct {
+		ID           string
+		IssueID      string
+		PriorityRank int
+	}
+	if err := r.DB.Model(&runRow{}).Select("id", expr+" AS issue_id", "priority_rank").
+		Where("status IN ?", liveRunStatuses).Where(expr + " IS NOT NULL AND " + expr + " <> ''").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	seen := map[string]bool{}
+	var issueIDs []string
+	for _, row := range rows {
+		if !seen[row.IssueID] {
+			seen[row.IssueID] = true
+			issueIDs = append(issueIDs, row.IssueID)
+		}
+	}
+	ranks, err := r.issues.IssuePriorityRanks(issueIDs)
+	if err != nil {
+		return nil, err
+	}
+	byRank := map[int][]string{}
+	for _, row := range rows {
+		if rank, ok := ranks[row.IssueID]; ok && rank != row.PriorityRank {
+			byRank[rank] = append(byRank[rank], row.ID)
+		}
+	}
+	var changed []string
+	for rank, ids := range byRank {
+		if err := r.DB.Model(&runRow{}).Where("id IN ? AND status IN ?", ids, liveRunStatuses).Update("priority_rank", rank).Error; err != nil {
+			return changed, err
+		}
+		changed = append(changed, ids...)
+	}
+	return changed, nil
+}

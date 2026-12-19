@@ -20,7 +20,7 @@ type ScheduleJobExecution struct {
 	JobKind          string `json:"jobKind"` // assistant, trigger
 	ProjectID        string `json:"projectId"`
 	TraceID          string `json:"traceId"`
-	TriggerOrigin    string `json:"triggerOrigin,omitempty"` // timer, manual_run
+	TriggerOrigin    string `json:"triggerOrigin,omitempty"` // timer, manual_run, urgent
 	Status           string `json:"status"`                  // running, success, failed, waiting
 	Error            string `json:"error,omitempty"`
 	Pulled           int    `json:"pulled,omitempty"`

@@ -23,6 +23,15 @@ import (
 // planPreemptions withdraws stale yield requests and serves each queued
 // preempting run that has none yet.
 func (e *Engine) planPreemptions() {
+	// Apply priority changes from any write path before ordering anything.
+	if changed, err := e.repo.ReconcileLiveRunPriorities(); err != nil {
+		log.Printf("reconcile run priorities: %v", err)
+	} else if len(changed) > 0 {
+		for _, id := range changed {
+			e.publish(id)
+		}
+		e.promoteQueuedRuns()
+	}
 	waiters, err := e.repo.QueuedPreemptors()
 	if err != nil {
 		log.Printf("plan preemptions: %v", err)

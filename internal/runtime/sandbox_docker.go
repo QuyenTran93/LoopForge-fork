@@ -263,15 +263,12 @@ func (s *dockerSandbox) execNetworkIsolated(ctx context.Context, command Command
 	}
 	defer release()
 	userSpec := ""
-	if os.Geteuid() != 0 {
+	if os.Geteuid() != 0 && !dockerDaemonRootless(ctx) {
 		configured, err := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Config.User}}", image).CombinedOutput()
 		if err != nil {
 			return "", fmt.Errorf("%w: inspect sandbox image user: %w: %s", errProcessNotStarted, err, strings.TrimSpace(string(configured)))
 		}
-		user, _, _ := strings.Cut(strings.TrimSpace(string(configured)), ":")
-		if user == "" || user == "root" || user == "0" {
-			userSpec = fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid())
-		}
+		userSpec = dockerSandboxUserSpec(string(configured), os.Geteuid(), os.Getegid(), false)
 	}
 	skipStorage := false
 	if s.limits.storageBytes != 0 {
@@ -928,7 +925,11 @@ func (s *dockerSandbox) start(ctx context.Context, mode dockerStartMode) error {
 	// limits it does not enforce or the legacy mount layout.
 	mustRecreate := recreate
 	hasGitTools := false
+	rootless := os.Geteuid() != 0 && dockerDaemonRootless(ctx)
 	mappedUser := macDockerMappedUser()
+	if rootless {
+		mappedUser = ""
+	}
 	userReady := true
 	if container != nil {
 		if !dockerBindMatchesWorkspace(container.source, workspace) {
@@ -936,6 +937,16 @@ func (s *dockerSandbox) start(ctx context.Context, mode dockerStartMode) error {
 		}
 		mustRecreate = mustRecreate || container.privileged != p.Privileged || p.Privileged && container.cgroupnsMode == "host" || container.legacyMasks || !s.limits.matches(container)
 		recreate = mustRecreate
+		// Containers created with --user before the daemon was detected as
+		// rootless cannot read the workspace; rebuild them without it. A
+		// container whose image itself declares the service UID never had
+		// --user applied and is kept.
+		if rootless && container.user == fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid()) {
+			imageUser, err := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Config.User}}", container.imageID).Output()
+			if err != nil || dockerRootlessContainerHasMappedUser(container.user, string(imageUser), os.Geteuid(), os.Getegid()) {
+				recreate = true
+			}
+		}
 		if container.dependencyCache != "" && !s.matchesDependencyCacheMount(container.dependencyCache, container.imageID) {
 			recreate = true
 		}
@@ -1019,15 +1030,16 @@ func (s *dockerSandbox) start(ctx context.Context, mode dockerStartMode) error {
 	// Run default/root images as that user so both modes can use the same
 	// workspace and leave files the service can clean up. Keep explicit
 	// non-root image users.
-	if os.Geteuid() != 0 {
+	// A rootless daemon already maps container root to the service user, so
+	// neither --user nor the mapped /etc/passwd entry applies there.
+	if os.Geteuid() != 0 && !rootless {
 		configured, err := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Config.User}}", image).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("inspect sandbox image user: %w: %s", err, strings.TrimSpace(string(configured)))
 		}
 		configuredUser := strings.TrimSpace(string(configured))
-		user, _, _ := strings.Cut(configuredUser, ":")
-		if user == "" || user == "root" || user == "0" {
-			configuredUser = fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid())
+		if userSpec := dockerSandboxUserSpec(configuredUser, os.Geteuid(), os.Getegid(), rootless); userSpec != "" {
+			configuredUser = userSpec
 			args = append(args, "--user", configuredUser)
 		}
 		if mappedUser != "" && configuredUser == mappedUser {

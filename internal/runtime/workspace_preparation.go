@@ -179,6 +179,11 @@ func redactPreparationOutput(sb Sandbox, output string) string {
 		credentials := managed.credentials
 		managed.credentialsMu.RUnlock()
 		secrets = append(secrets, credentials.CodeBuddy.APIKey, credentials.Codex.APIKey, credentials.ClaudeCode.APIKey)
+		// A Bearer or OAuth credential is stored with its scheme prefix but
+		// reaches the CLI as the bare token.
+		if claudeSecret, _ := domain.SplitClaudeCodeCredential(credentials.ClaudeCode.APIKey); claudeSecret != "" {
+			secrets = append(secrets, claudeSecret)
+		}
 		for _, credential := range credentials.GitHTTPCredentials {
 			secrets = append(secrets, credential.Token)
 		}

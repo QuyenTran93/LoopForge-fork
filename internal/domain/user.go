@@ -61,54 +61,75 @@ func (u User) Disabled() bool { return u.DisabledAt != nil && !u.DisabledAt.IsZe
 const (
 	ClaudeCodeAuthAPIKey = "api-key"
 	ClaudeCodeAuthBearer = "bearer"
+	// ClaudeCodeAuthOAuth is a long-lived Claude account token created by
+	// `claude setup-token`. It is stored with an "OAuth " prefix and bound to
+	// CLAUDE_CODE_OAUTH_TOKEN, so a runner without a local login can use it.
+	ClaudeCodeAuthOAuth = "oauth"
 )
 
 var (
 	ErrInvalidClaudeCodeAuthMode         = errors.New("请选择有效的 Claude Code 认证方式")
 	ErrInvalidClaudeCodeBearerCredential = errors.New("请填写有效的 Claude Code Bearer Token")
-	ErrClaudeCodeCredentialRequired      = errors.New("请先填写 Claude Code API Key 或 Bearer Token")
+	ErrInvalidClaudeCodeOAuthCredential  = errors.New("请填写有效的 Claude Code OAuth Token（claude setup-token）")
+	ErrClaudeCodeCredentialRequired      = errors.New("请先填写 Claude Code API Key、Bearer Token 或 OAuth Token")
 )
 
-// SplitClaudeCodeCredential interprets an explicit Bearer prefix on a saved
-// Claude Code credential. A malformed Bearer value has no usable secret.
+// SplitClaudeCodeCredential interprets an explicit Bearer or OAuth prefix on a
+// saved Claude Code credential. A malformed prefixed value has no usable secret.
 func SplitClaudeCodeCredential(value string) (secret, mode string) {
 	value = strings.TrimSpace(value)
 	scheme, token, _ := strings.Cut(value, " ")
-	if !strings.EqualFold(scheme, "Bearer") {
+	switch {
+	case strings.EqualFold(scheme, "Bearer"):
+		mode = ClaudeCodeAuthBearer
+	case strings.EqualFold(scheme, "OAuth"):
+		mode = ClaudeCodeAuthOAuth
+	default:
 		return value, ClaudeCodeAuthAPIKey
 	}
 	token = strings.TrimSpace(token)
 	if strings.ContainsAny(token, " \t\r\n\x00") {
-		return "", ClaudeCodeAuthBearer
+		return "", mode
 	}
-	return token, ClaudeCodeAuthBearer
+	return token, mode
+}
+
+func invalidClaudeCodeCredential(mode string) error {
+	if mode == ClaudeCodeAuthOAuth {
+		return ErrInvalidClaudeCodeOAuthCredential
+	}
+	return ErrInvalidClaudeCodeBearerCredential
 }
 
 // NormalizeClaudeCodeCredential applies the selected scheme using the existing
 // storage format. An empty mode keeps the legacy prefix-based behavior.
 func NormalizeClaudeCodeCredential(value, mode string) (string, error) {
 	secret, currentMode := SplitClaudeCodeCredential(value)
-	if currentMode == ClaudeCodeAuthBearer && secret == "" {
-		return "", ErrInvalidClaudeCodeBearerCredential
+	if currentMode != ClaudeCodeAuthAPIKey && secret == "" {
+		return "", invalidClaudeCodeCredential(currentMode)
 	}
 	switch mode {
 	case "":
 		return strings.TrimSpace(value), nil
-	case ClaudeCodeAuthAPIKey, ClaudeCodeAuthBearer:
+	case ClaudeCodeAuthAPIKey, ClaudeCodeAuthBearer, ClaudeCodeAuthOAuth:
 	default:
 		return "", ErrInvalidClaudeCodeAuthMode
 	}
 	if secret == "" {
 		return "", ErrClaudeCodeCredentialRequired
 	}
-	if mode == ClaudeCodeAuthBearer {
+	switch mode {
+	case ClaudeCodeAuthBearer, ClaudeCodeAuthOAuth:
 		if strings.ContainsAny(secret, " \t\r\n\x00") {
-			return "", ErrInvalidClaudeCodeBearerCredential
+			return "", invalidClaudeCodeCredential(mode)
+		}
+		if mode == ClaudeCodeAuthOAuth {
+			return "OAuth " + secret, nil
 		}
 		return "Bearer " + secret, nil
 	}
-	if strings.EqualFold(secret, "Bearer") {
-		return "", ErrInvalidClaudeCodeBearerCredential
+	if strings.EqualFold(secret, "Bearer") || strings.EqualFold(secret, "OAuth") {
+		return "", invalidClaudeCodeCredential(currentMode)
 	}
 	return secret, nil
 }

@@ -2647,6 +2647,8 @@ html[data-theme="dark"] .credential-logo.monochrome img{filter:invert(1)}
 .credential-input input::placeholder{color:var(--cr-tertiary)}
 .credential-input input:hover{border-color:var(--cr-line-strong)}
 .credential-input input:focus{border-color:color-mix(in srgb,var(--cr-accent) 55%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--cr-accent) 12%,transparent)}
+.credential-input input:disabled{background:var(--cr-canvas);color:var(--cr-tertiary);cursor:not-allowed}
+.credential-input input:disabled:hover{border-color:var(--cr-line)}
 .credential-input.is-bad input{border-color:color-mix(in srgb,var(--cr-err) 60%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--cr-err) 10%,transparent)}
 .credential-input.is-good input{border-color:color-mix(in srgb,var(--cr-ok) 50%,var(--cr-line))}
 .credential-input.is-warn input{border-color:color-mix(in srgb,var(--cr-warn) 55%,var(--cr-line))}

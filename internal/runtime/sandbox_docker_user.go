@@ -72,3 +72,50 @@ func dockerPasswdWithUser(passwd string, uid, gid int) (string, bool) {
 	}
 	return passwd + fmt.Sprintf("%s:!:%d:%d:LoopForge CLI:/tmp:/bin/false\n", name, uid, gid), true
 }
+
+// dockerDaemonRootless reports whether the Docker daemon runs rootless. A
+// rootless daemon maps container root to the service user, so the workspace
+// (0700, owned by the service user) is only readable as container root: a
+// host UID passed with --user maps to an unprivileged subordinate UID instead.
+// Detection failures fall back to the rootful behaviour. Tests may replace it.
+var dockerDaemonRootless = probeDockerDaemonRootless
+
+func probeDockerDaemonRootless(ctx context.Context) bool {
+	infoCtx, cancel := context.WithTimeout(ctx, dockerDetectTimeout)
+	defer cancel()
+	output, err := exec.CommandContext(infoCtx, "docker", "info", "--format", "{{json .SecurityOptions}}").Output()
+	if err != nil {
+		return false
+	}
+	return dockerSecurityOptionsRootless(string(output))
+}
+
+// dockerSecurityOptionsRootless parses `docker info` SecurityOptions output
+// (JSON array or plain text) for the rootless marker.
+func dockerSecurityOptionsRootless(output string) bool {
+	for field := range strings.FieldsFuncSeq(output, func(r rune) bool {
+		return r == '[' || r == ']' || r == '"' || r == ' ' || r == '\n' || r == '\t' || r == '\r'
+	}) {
+		for _, entry := range strings.Split(field, ",") {
+			if strings.TrimSpace(entry) == "name=rootless" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// dockerSandboxUserSpec returns the --user value for a sandbox container, or
+// "" to keep the image user. Default/root images run as the service user so
+// files stay owned by it, except on a rootless daemon where container root
+// already is the service user.
+func dockerSandboxUserSpec(imageUser string, euid, egid int, rootless bool) string {
+	if euid == 0 || rootless {
+		return ""
+	}
+	user, _, _ := strings.Cut(strings.TrimSpace(imageUser), ":")
+	if user == "" || user == "root" || user == "0" {
+		return fmt.Sprintf("%d:%d", euid, egid)
+	}
+	return ""
+}

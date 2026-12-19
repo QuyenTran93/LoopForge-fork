@@ -247,9 +247,14 @@ func prepareDockerGitDistribution(ctx context.Context, root, imageID string) err
 	key := sha256.Sum256([]byte(imageID))
 	name := fmt.Sprintf("image-%x", key[:16])
 	if err := publishGitDistribution(filepath.Join(root, name), func(stage string) error {
-		args := []string{"run", "--rm", "--network", "none", "--read-only", "--cap-drop=ALL", "--security-opt", "no-new-privileges",
-			"--user", fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid()), "--mount", "type=bind,src=" + stage + ",dst=/git-install",
-			"--entrypoint", "sh", imageID, "-ec", copyGitDistribution, "loopforge-git-install", "/git-install"}
+		args := []string{"run", "--rm", "--network", "none", "--read-only", "--cap-drop=ALL", "--security-opt", "no-new-privileges"}
+		// Rootless Docker maps container root to the service user; a host UID
+		// would map to a subordinate UID that cannot write the stage directory.
+		if !dockerDaemonRootless(ctx) {
+			args = append(args, "--user", fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid()))
+		}
+		args = append(args, "--mount", "type=bind,src="+stage+",dst=/git-install",
+			"--entrypoint", "sh", imageID, "-ec", copyGitDistribution, "loopforge-git-install", "/git-install")
 		if out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput(); err != nil {
 			return fmt.Errorf("copy Git helpers from sandbox image: %w: %s", err, strings.TrimSpace(string(out)))
 		}

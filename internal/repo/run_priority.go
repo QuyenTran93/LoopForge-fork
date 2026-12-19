@@ -30,7 +30,18 @@ import (
 // supports; callers skip the candidate.
 var ErrYieldNotAllowed = errors.New("yield not allowed")
 
-var liveRunStatuses = []string{"running", "queued", "waiting"}
+// rankedRunStatuses are the statuses whose rank follows the requirement's
+// priority: runs that run, wait in a queue, or hold a slot while stopped
+// (waiting, failed). A stopped run that holds no slot takes the current rank
+// when it re-enters admission (prepareRunAdmission).
+var rankedRunStatuses = []string{"running", "queued", "waiting", "failed"}
+
+// rankedRunsScope narrows to rankedRunStatuses, keeping only failed runs that
+// still hold their slot, so the 2-second reconciliation does not walk every
+// failed run in history.
+func rankedRunsScope(db *gorm.DB) *gorm.DB {
+	return db.Where("status IN ? AND (status <> ? OR admission_state = ?)", rankedRunStatuses, "failed", "held")
+}
 
 // yieldRequestStatuses are the statuses in which a yield request still
 // matters: live runs, and failed runs that hold their slot until retried or
@@ -39,10 +50,12 @@ var liveRunStatuses = []string{"running", "queued", "waiting"}
 // and stays on the status index.
 var yieldRequestStatuses = []string{"running", "queued", "waiting", "failed"}
 
-// SetIssueRunsPriority moves every live run of the issue (child runs
+// SetIssueRunsPriority moves every ranked run of the issue (child runs
 // included, for runner task order) to rank and returns the changed run IDs.
 // It neither bumps revisions nor takes admission locks: rank only orders
-// queues, and the next promotion pass reads it.
+// queues, and the next promotion pass reads it. A yield request a run of the
+// issue can no longer owe (its rank reached the requester's) is withdrawn by
+// the next planning pass and by YieldRunAdmission.
 func (r *RunsRepo) SetIssueRunsPriority(issueID string, rank int) ([]string, error) {
 	issueID = strings.TrimSpace(issueID)
 	if issueID == "" {
@@ -51,8 +64,8 @@ func (r *RunsRepo) SetIssueRunsPriority(issueID string, rank int) ([]string, err
 	expr := r.sqlExecutionContextJSONText("issueId")
 	var ids []string
 	err := r.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&runRow{}).Where(expr+" = ?", issueID).
-			Where("status IN ? AND priority_rank <> ?", liveRunStatuses, rank).
+		if err := rankedRunsScope(tx.Model(&runRow{})).Where(expr+" = ?", issueID).
+			Where("priority_rank <> ?", rank).
 			Pluck("id", &ids).Error; err != nil {
 			return err
 		}
@@ -149,6 +162,20 @@ func (r *RunsRepo) RequestRunYield(victimID, byRunID string) (bool, error) {
 		if victim.Status != "running" || victim.PauseRequested || !yieldVictimEligible(victim, rank) {
 			return ErrYieldNotAllowed
 		}
+		// Lock the requester's row: a project-auto waiter is planned against
+		// several buckets, so the victim's bucket lock alone does not keep two
+		// workers from both recording a request for it. Order: bucket, then
+		// rows, as everywhere in admission.
+		waiter, err := r.takeRunForUpdate(tx, byRunID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrYieldNotAllowed
+		}
+		if err != nil {
+			return err
+		}
+		if waiter.Status != "queued" || waiter.PriorityRank <= victim.PriorityRank {
+			return ErrYieldNotAllowed
+		}
 		var pending int64
 		if err := tx.Model(&runRow{}).Where("status IN ? AND yield_requested_by = ?", yieldRequestStatuses, byRunID).Count(&pending).Error; err != nil {
 			return err
@@ -222,8 +249,10 @@ func (r *RunsRepo) YieldRunAdmission(runID, ownerInstanceID string, generation i
 		}
 		now := time.Now().UTC()
 		by := row.YieldRequestedBy
-		if _, err := preemptor(tx, by); err != nil {
-			if !errors.Is(err, ErrYieldNotAllowed) {
+		// The request is withdrawn when the requester stopped waiting or this
+		// run's rank rose to the requester's meanwhile.
+		if waiter, err := preemptor(tx, by); err != nil || row.PriorityRank >= waiter.PriorityRank {
+			if err != nil && !errors.Is(err, ErrYieldNotAllowed) {
 				return err
 			}
 			return tx.Model(&runRow{}).Where("id = ?", runID).Updates(map[string]any{
@@ -291,6 +320,9 @@ type YieldRequest struct {
 	RunID  string
 	By     string
 	Status string
+	// Rank is the requested run's own rank; a request is stale once it
+	// reaches the requester's.
+	Rank int
 }
 
 // PendingYieldRequests lists every run with a pending yield request that still
@@ -303,7 +335,7 @@ func (r *RunsRepo) PendingYieldRequests() ([]YieldRequest, error) {
 	}
 	out := make([]YieldRequest, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, YieldRequest{RunID: row.ID, By: row.YieldRequestedBy, Status: row.Status})
+		out = append(out, YieldRequest{RunID: row.ID, By: row.YieldRequestedBy, Status: row.Status, Rank: row.PriorityRank})
 	}
 	return out, nil
 }
@@ -311,7 +343,7 @@ func (r *RunsRepo) PendingYieldRequests() ([]YieldRequest, error) {
 // pendingYieldRequestsScope is PendingYieldRequests' query, shared with the
 // MySQL test that checks it stays on the status index.
 func pendingYieldRequestsScope(db *gorm.DB) *gorm.DB {
-	return db.Model(&runRow{}).Select("id", "status", "yield_requested_by").
+	return db.Model(&runRow{}).Select("id", "status", "yield_requested_by", "priority_rank").
 		Where("status IN ? AND yield_requested_by <> ''", yieldRequestStatuses)
 }
 
@@ -383,8 +415,8 @@ func (r *RunsRepo) ReconcileLiveRunPriorities() ([]string, error) {
 		IssueID      string
 		PriorityRank int
 	}
-	if err := r.DB.Model(&runRow{}).Select("id", expr+" AS issue_id", "priority_rank").
-		Where("status IN ?", liveRunStatuses).Where(expr + " IS NOT NULL AND " + expr + " <> ''").
+	if err := rankedRunsScope(r.DB.Model(&runRow{})).Select("id", expr+" AS issue_id", "priority_rank").
+		Where(expr + " IS NOT NULL AND " + expr + " <> ''").
 		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -411,7 +443,7 @@ func (r *RunsRepo) ReconcileLiveRunPriorities() ([]string, error) {
 	}
 	var changed []string
 	for rank, ids := range byRank {
-		if err := r.DB.Model(&runRow{}).Where("id IN ? AND status IN ?", ids, liveRunStatuses).Update("priority_rank", rank).Error; err != nil {
+		if err := rankedRunsScope(r.DB.Model(&runRow{})).Where("id IN ?", ids).Update("priority_rank", rank).Error; err != nil {
 			return changed, err
 		}
 		changed = append(changed, ids...)

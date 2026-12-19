@@ -42,16 +42,16 @@ func (e *Engine) planPreemptions() {
 		log.Printf("plan preemptions: %v", err)
 		return
 	}
-	queued := make(map[string]bool, len(waiters))
+	waiting := make(map[string]int, len(waiters))
 	for _, w := range waiters {
-		queued[w.ID] = true
+		waiting[w.ID] = w.Rank
 	}
 	served := map[string]bool{}
 	for _, req := range pending {
-		// A request stays only while its run still executes and its
-		// preemptor still waits; a run that parked or settled meanwhile is
-		// served below as a stopped run instead.
-		if req.Status == "running" && queued[req.By] {
+		// A request stays only while its run still executes, its preemptor
+		// still waits, and the run still ranks below it; a run that parked or
+		// settled meanwhile is served below as a stopped run instead.
+		if rank, ok := waiting[req.By]; ok && req.Status == "running" && req.Rank < rank {
 			served[req.By] = true
 			continue
 		}
@@ -88,6 +88,18 @@ func (e *Engine) planPreemptions() {
 	}
 }
 
+// scheduledIntegrateUnderway reports a scheduled run whose graph succeeded and
+// which now merges its work branch. scheduledIntegratePending alone is true for
+// a scheduled run's whole life, so it is combined with the completed graph as
+// at every other call site.
+func (e *Engine) scheduledIntegrateUnderway(r domain.Run) bool {
+	if !scheduledIntegratePending(r) {
+		return false
+	}
+	status, _, _, done := settleStatusForCompletedGraph(workflowForRun(e.repo, r), r)
+	return done && status == "succeeded"
+}
+
 // offerSlot asks candidate c to give its slot to preemptor by.
 func (e *Engine) offerSlot(c repo.YieldCandidate, by string) (bool, error) {
 	if c.Status != "running" {
@@ -97,10 +109,10 @@ func (e *Engine) offerSlot(c repo.YieldCandidate, by string) (bool, error) {
 		}
 		return ok, err
 	}
-	run, found := e.repo.RunState(c.ID)
+	run, found := e.repo.RunProgress(c.ID)
 	// A scheduled run that finished its graph is pushing into the
 	// integration branch; let it settle instead.
-	if !found || scheduledIntegratePending(run) {
+	if !found || e.scheduledIntegrateUnderway(run) {
 		return false, nil
 	}
 	ok, err := e.repo.RequestRunYield(c.ID, by)

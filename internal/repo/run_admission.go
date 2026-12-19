@@ -302,17 +302,13 @@ func (s *admissionScope) issuePriorityRank(issueID string) (int, error) {
 		return domain.PriorityRankNone, nil
 	}
 	var row issueRow
-	if err := s.tx.Select("id", "payload").Where("id = ?", issueID).Take(&row).Error; err != nil {
+	if err := s.tx.Select("id", "priority").Where("id = ?", issueID).Take(&row).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return domain.PriorityRankNone, nil
 		}
 		return 0, err
 	}
-	var issue struct {
-		Priority string `json:"priority"`
-	}
-	_ = jsonUnmarshal(row.Payload, &issue)
-	return domain.IssuePriorityRank(issue.Priority), nil
+	return domain.IssuePriorityRank(row.Priority), nil
 }
 
 // freezeNewRunPriority gives a new run the rank of its requirement unless the
@@ -447,6 +443,24 @@ func (r *RunsRepo) prepareRunAdmission(tx *gorm.DB, run *domain.Run, current run
 	run.AdmissionState = "held"
 	if strings.TrimSpace(run.ExecutionContext.ParentRunID) != "" {
 		return r.checkParentAdmission(tx, run)
+	}
+	if exists {
+		// A stopped run that held no slot (released, retried after success)
+		// re-enters admission at its requirement's current rank: rank updates
+		// skip runs that hold no slot.
+		rank, err := s.issuePriorityRank(run.ExecutionContext.IssueID)
+		if err != nil {
+			return err
+		}
+		// persistRun never overwrites priority_rank on conflict (stale
+		// snapshots must not reset it), so the re-admission writes it here,
+		// in the same transaction.
+		if rank != current.PriorityRank {
+			if err := tx.Model(&runRow{}).Where("id = ?", run.ID).Update("priority_rank", rank).Error; err != nil {
+				return err
+			}
+		}
+		run.PriorityRank = rank
 	}
 	key := runAdmissionBucketKey(*run)
 	if key != lockedKey {

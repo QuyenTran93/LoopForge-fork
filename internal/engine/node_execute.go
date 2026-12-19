@@ -232,6 +232,14 @@ func (e *Engine) execute(ctx context.Context, runID string) {
 			if e.yieldAtNodeBoundary(runID, generation) {
 				return
 			}
+			// The yield did not complete (a node still recorded as active, a
+			// lock or lease conflict, a database error). Unless the request was
+			// withdrawn meanwhile, start nothing: handle the tick as one with no
+			// ready node, which also converges orphaned active nodes so the
+			// next attempt can succeed.
+			if fresh, ok := e.repo.RunProgress(runID); !ok || fresh.YieldRequestedBy != "" && !fresh.CancelRequested && !fresh.PauseRequested {
+				ready = nil
+			}
 		}
 		if len(ready) == 0 && running > 0 {
 			orphanRunningTicks = 0

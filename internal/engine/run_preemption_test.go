@@ -288,3 +288,58 @@ func TestYieldedRunnerRunContinuesOnTheSameWorkspace(t *testing.T) {
 		t.Fatalf("dispatched=%d runner=%s work.attempt=%d", dispatched, final.ExecutionContext.ExecutionRunnerID, final.Nodes["work"].Attempt)
 	}
 }
+
+// putHeldRun stores a running run of the normal issue holding the platform
+// slot, with the given workflow snapshot and node states.
+func putHeldRun(t *testing.T, s *repo.Store, id, workflowID string, ec domain.TelemetryContext, repo0 domain.RepositoryContext, nodes map[string]string) domain.Run {
+	t.Helper()
+	wf, ok := s.Workflow(workflowID)
+	if !ok {
+		t.Fatalf("workflow %s", workflowID)
+	}
+	run := domain.Run{ID: id, WorkflowID: wf.ID, WorkflowSnapshot: wf, Status: "running", ExecutionContext: ec, Repository: repo0, Nodes: map[string]*domain.NodeRun{}}
+	for node, status := range nodes {
+		run.Nodes[node] = &domain.NodeRun{NodeID: node, Status: status}
+	}
+	if err := s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.RunState(id)
+	if got.Status != "running" || got.AdmissionState != "held" {
+		t.Fatalf("%s: status=%s admission=%s", id, got.Status, got.AdmissionState)
+	}
+	return got
+}
+
+// A scheduled LOOP yields like any other while its graph runs; only once the
+// graph succeeded and the merge into the integration branch is underway is it
+// left alone.
+func TestScheduledRunYieldsUntilItIntegrates(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		nodes map[string]string
+		want  bool
+	}{
+		{"mid graph", map[string]string{"a": "succeeded", "b": "pending"}, true},
+		{"integrating", map[string]string{"a": "succeeded", "b": "succeeded"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, s := preemptionEngine(t, "true")
+			ec := domain.TelemetryContext{ProjectID: "p", IssueID: "issue-normal", ScheduleJobID: "job"}
+			repoCtx := domain.RepositoryContext{RepositoryID: "repo", IntegrateBranch: "agentflow/integration", WorkBranch: "feature/x"}
+			victim := putHeldRun(t, s, "scheduled", "two-steps", ec, repoCtx, tc.nodes)
+			urgent := startIssueRun(t, e, "one-step", "issue-urgent")
+			if urgent.Status != "queued" {
+				t.Fatalf("urgent status = %s", urgent.Status)
+			}
+			ok, err := e.offerSlot(repo.YieldCandidate{ID: victim.ID, Status: "running", Rank: victim.PriorityRank}, urgent.ID)
+			if err != nil || ok != tc.want {
+				t.Fatalf("offerSlot = %v, %v; want %v", ok, err, tc.want)
+			}
+			if got, _ := s.RunState(victim.ID); (got.YieldRequestedBy == urgent.ID) != tc.want {
+				t.Fatalf("yield request = %q", got.YieldRequestedBy)
+			}
+		})
+	}
+}

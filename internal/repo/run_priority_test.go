@@ -534,3 +534,88 @@ func TestPendingYieldRequestsIgnoreSettledRuns(t *testing.T) {
 		t.Fatalf("pending requests = %v", ids)
 	}
 }
+
+// Failed runs holding their slot follow the requirement's priority; failed
+// runs that released it take the current rank when they re-enter admission.
+func TestRankFollowsFailedSlotHolders(t *testing.T) {
+	s := priorityStore(t, 10)
+	priorityIssue(t, s, "issue", "low")
+	held := putPriorityRun(t, s, priorityIssueRun("failed-held", "issue"))
+	held.Status = "failed"
+	putPriorityRun(t, s, held)
+	released := putPriorityRun(t, s, priorityIssueRun("failed-released", "issue"))
+	released.Status = "failed"
+	putPriorityRun(t, s, released)
+	if err := s.DB.Model(&runRow{}).Where("id = ?", "failed-released").Update("admission_state", "released").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	priorityIssue(t, s, "issue", "urgent")
+	changed, err := s.ReconcileLiveRunPriorities()
+	if err != nil || !slices.Equal(changed, []string{"failed-held"}) {
+		t.Fatalf("reconciled %v, %v", changed, err)
+	}
+	if got, _ := s.RunState("failed-released"); got.PriorityRank != 0 {
+		t.Fatalf("a released failed run was reconciled: rank %d", got.PriorityRank)
+	}
+	// Retrying it re-enters admission at the requirement's current rank.
+	retry, _ := s.RunState("failed-released")
+	retry.Status = "running"
+	if got := putPriorityRun(t, s, retry); got.PriorityRank != domain.PriorityRankUrgent {
+		t.Fatalf("retried run rank = %d", got.PriorityRank)
+	}
+
+	priorityIssue(t, s, "issue", "high")
+	ids, err := s.SetIssueRunsPriority("issue", domain.PriorityRankHigh)
+	slices.Sort(ids)
+	if err != nil || !slices.Equal(ids, []string{"failed-held", "failed-released"}) {
+		t.Fatalf("SetIssueRunsPriority = %v, %v", ids, err)
+	}
+}
+
+// A run whose rank rose to its requester's no longer owes it the slot.
+func TestYieldWithdrawnWhenVictimRankRises(t *testing.T) {
+	s := yieldFixture(t)
+	if ok, err := s.RequestRunYield("victim", "urgent"); !ok || err != nil {
+		t.Fatalf("request: %v, %v", ok, err)
+	}
+	if err := s.DB.Model(&runRow{}).Where("id = ?", "victim").Update("priority_rank", domain.PriorityRankUrgent).Error; err != nil {
+		t.Fatal(err)
+	}
+	reqs, err := s.PendingYieldRequests()
+	if err != nil || len(reqs) != 1 || reqs[0].Rank != domain.PriorityRankUrgent {
+		t.Fatalf("pending = %+v, %v", reqs, err)
+	}
+	if ok, err := s.YieldRunAdmission("victim", "worker", 1); ok || err != nil {
+		t.Fatalf("an equal-rank run yielded: %v, %v", ok, err)
+	}
+	got, _ := s.RunState("victim")
+	if got.Status != "running" || got.YieldRequestedBy != "" || got.YieldCount != 0 {
+		t.Fatalf("victim: status=%s by=%q yields=%d", got.Status, got.YieldRequestedBy, got.YieldCount)
+	}
+}
+
+// One waiter has at most one pending victim, also across buckets (a
+// project-auto waiter is planned against several). The requester's row lock
+// serializes concurrent workers; SQLite serializes writers anyway, so this
+// test covers the rule, the MySQL lock order follows run_admission.go.
+func TestOnePendingYieldPerWaiterAcrossBuckets(t *testing.T) {
+	s := yieldFixture(t)
+	if err := s.PutRunner(domain.Runner{ID: "r1", OwnerUserID: 1, Status: domain.RunnerStatusOnline}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRunnerRunLimit("r1", 1); err != nil {
+		t.Fatal(err)
+	}
+	other := priorityIssueRun("victim-runner", "")
+	other.ExecutionContext.ExecutionMode, other.ExecutionContext.ExecutionRunnerID = domain.ExecutionModeRunner, "r1"
+	if got := putPriorityRun(t, s, other); got.Status != "running" {
+		t.Fatalf("runner victim status = %s", got.Status)
+	}
+	if ok, err := s.RequestRunYield("victim", "urgent"); !ok || err != nil {
+		t.Fatalf("first request: %v, %v", ok, err)
+	}
+	if ok, err := s.RequestRunYield("victim-runner", "urgent"); ok || err != nil {
+		t.Fatalf("second victim in another bucket: %v, %v", ok, err)
+	}
+}

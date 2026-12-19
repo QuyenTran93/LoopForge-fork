@@ -47,7 +47,7 @@ ctx.RUN_BADGE_TONES = { info: 'info', ok: 'success', err: 'error', warn: 'warn',
 ctx.runIsGroupMode = () => false;
 ctx.runWorkspaceReclaimed = () => false;
 for (const name of ['normalizeRunStatus', 'runStatus', 'runDisplayStatus', 'runDisplayStatusClass', 'taskStatusLabel',
-  'runIsDeferred', 'runIconSlot', 'runIdleCollaboration', 'runStatusTone', 'runStatusBadgeHTML',
+  'runIsDeferred', 'runYieldPending', 'runYielded', 'runIsUrgent', 'runPriorityChipHTML', 'runIconSlot', 'runIdleCollaboration', 'runStatusTone', 'runStatusBadgeHTML',
   'issueRunHealth', 'issueCurrentStage', 'issueOutcome', 'issueStageTone', 'issueChildren', 'issueRelationChips']) {
   vm.runInContext(fn(name), ctx);
 }
@@ -115,6 +115,17 @@ assert.ok(deferredBadge.includes('data-run-icon="clock"') && deferredBadge.inclu
 assert.ok(deferredBadge.includes('data-status="deferred"') && !deferredBadge.includes('已取消'), deferredBadge);
 const cancelledBadge = ctx.runStatusBadgeHTML({ status: 'cancelled' });
 assert.ok(cancelledBadge.includes('已取消') && cancelledBadge.includes('data-run-icon="close"') && cancelledBadge.includes('data-tone="neutral"'), cancelledBadge);
+
+// Urgent priority: yielding and yielded runs get their own badge; urgent runs a red bolt chip.
+const yieldingBadge = ctx.runStatusBadgeHTML({ status: 'running', yieldRequestedBy: 'run-u' });
+assert.ok(yieldingBadge.includes('将让出名额') && yieldingBadge.includes('hui-lamp') && yieldingBadge.includes('data-tone="info"'), yieldingBadge);
+const yieldedBadge = ctx.runStatusBadgeHTML({ status: 'queued', yieldCount: 1 });
+assert.ok(yieldedBadge.includes('已让出名额') && yieldedBadge.includes('data-run-icon="clock"') && yieldedBadge.includes('data-tone="neutral"'), yieldedBadge);
+assert.ok(ctx.runStatusBadgeHTML({ status: 'queued' }).includes('排队中'));
+const urgentChip = ctx.runPriorityChipHTML({ priorityRank: 3 });
+assert.ok(urgentChip.includes('run-chip-urgent') && urgentChip.includes('data-run-icon="priority-bolt"') && urgentChip.includes('紧急'), urgentChip);
+assert.strictEqual(ctx.runPriorityChipHTML({ priorityRank: 2 }), '');
+assert.ok(ctx.runPriorityChipHTML({ priorityRank: 3 }, 'run-meta-chip').startsWith('<span class="run-meta-chip run-chip-urgent"'));
 
 // The runs list 已取消 filter leaves deferred runs out; plain cancelled runs stay in.
 vm.runInContext(fn('runMatchesFilter'), ctx);

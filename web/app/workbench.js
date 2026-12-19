@@ -96,7 +96,7 @@ const CREDENTIAL_KINDS=[
   {key:'claudeCodeApiKey',group:'model',name:'Claude Code',get short(){return lfT('Claude Code 凭证','Claude Code credential')},logo:'claude',monochrome:true,
     use:'AI 对话选择 Claude 执行器，以及以 Claude Code 运行的 LOOP 节点',
     description:'AI 对话切换到 Claude Code 后可选用模型目录里的模型，LOOP 在执行机器上以 Claude Code 运行的节点也使用它。目录为空时，未填 Base URL 使用 Claude Code 自带模型，填写后跟随服务发布的模型；也可以自己挑选、排序和命名。',
-    guide:[['从模型服务商获取 API Key 或 Bearer Token'],['如走代理或私有网关，记下服务地址'],['选择服务要求的认证方式，填入凭证和对应的 Base URL']],
+    guide:[['从模型服务商获取 API Key 或 Bearer Token'],['如走代理或私有网关，记下服务地址'],['选择服务要求的认证方式，填入凭证和对应的 Base URL'],['使用 Claude 订阅账号时，在已登录的电脑上运行 claude setup-token，认证方式选 Claude OAuth Token（只连接 Anthropic 官方服务，不使用 Base URL）']],
     get secretLabel(){return lfT('密钥或令牌','Key or token')},
     get placeholder(){return lfT('请输入 API Key 或 Token','Enter an API key or token')},
     authMode:'claudeCodeAuthMode',
@@ -153,10 +153,13 @@ function credentialProtocol(kind,user){
 function credentialProtocolHTML(kind,value){
   return `<label class="credential-field"><span>接口协议<em>Base URL 提供的 API</em></span><div class="credential-input is-plain is-select"><select name="protocol" aria-label="接口协议">${kind.protocol.options.map(([id,label])=>`<option value="${id}"${id===value?' selected':''}>${escapeHTML(id==='messages'?lfT(label,'Messages (Anthropic)'):label)}</option>`).join('')}</select></div></label>`;
 }
-const CLAUDE_CODE_AUTH_OPTIONS=[['api-key','API Key','x-api-key'],['bearer','Bearer Token','Authorization: Bearer']];
+// oauth: a long-lived Claude account token from `claude setup-token`; the runner
+// receives it as CLAUDE_CODE_OAUTH_TOKEN and always talks to Anthropic directly.
+const CLAUDE_CODE_AUTH_OPTIONS=[['api-key','API Key','x-api-key'],['bearer','Bearer Token','Authorization: Bearer'],['oauth','Claude OAuth Token','claude setup-token']];
 function credentialAuthMode(kind,user){
   if(!kind?.authMode)return '';
-  return credentialValue(user,kind.authMode)==='bearer'?'bearer':'api-key';
+  const mode=credentialValue(user,kind.authMode);
+  return mode==='bearer'||mode==='oauth'?mode:'api-key';
 }
 function credentialAuthModeLabel(value){
   return CLAUDE_CODE_AUTH_OPTIONS.find(([id])=>id===value)?.[1]||'';
@@ -581,10 +584,11 @@ function hydrateCredentialIcons(root){if(root)window.AgentFlowHarnessIcons?.hydr
 function credentialSecretError(kind,value,authMode){
   const text=String(value||'').trim();
   if(kind?.authMode&&text){
-    const prefixed=/^Bearer(?: |$)/i.test(text);
-    const token=prefixed?text.replace(/^Bearer/i,'').trim():text;
-    if((prefixed||authMode==='bearer')&&!/^[^ \t\r\n\0]+$/.test(token))
-      return lfT('请输入有效的 Bearer Token','Enter a valid Bearer token.');
+    const prefixed=/^(?:Bearer|OAuth)(?: |$)/i.test(text);
+    const token=prefixed?text.replace(/^(?:Bearer|OAuth)/i,'').trim():text;
+    const oauth=authMode==='oauth'||/^OAuth(?: |$)/i.test(text);
+    if((prefixed||authMode==='bearer'||authMode==='oauth')&&!/^[^ \t\r\n\0]+$/.test(token))
+      return oauth?lfT('请输入有效的 Claude OAuth Token（claude setup-token 生成）','Enter a valid Claude OAuth token (from claude setup-token).','Nhập Claude OAuth Token hợp lệ (tạo bằng claude setup-token).'):lfT('请输入有效的 Bearer Token','Enter a valid Bearer token.');
   }
   return '';
 }

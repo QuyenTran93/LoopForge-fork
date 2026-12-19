@@ -54,6 +54,11 @@ func TestProviderCredentialAPIAuthorizationAndURLs(t *testing.T) {
 		{"switch-to-api-key", "provider-alice", `{"claudeCodeAuthMode":"api-key"}`, 200, "explicit-test-secret"},
 		{"switch-to-bearer", "provider-alice", `{"claudeCodeAuthMode":"bearer","claudeCodeApiKey":""}`, 200, "Bearer explicit-test-secret"},
 		{"keep-on-url-change", "provider-alice", `{"claudeCodeBaseUrl":"https://gateway.example"}`, 200, "Bearer explicit-test-secret"},
+		{"select-oauth", "provider-alice", `{"claudeCodeAuthMode":"oauth","claudeCodeApiKey":"sk-ant-oat01-oauth-test-secret"}`, 200, "OAuth sk-ant-oat01-oauth-test-secret"},
+		{"oauth-prefixed", "provider-alice", `{"claudeCodeApiKey":"OAuth prefixed-oauth-test-secret"}`, 200, "OAuth prefixed-oauth-test-secret"},
+		{"oauth-internal-space", "provider-alice", `{"claudeCodeAuthMode":"oauth","claudeCodeApiKey":"two values"}`, 400, ""},
+		{"switch-oauth-to-bearer", "provider-alice", `{"claudeCodeAuthMode":"bearer"}`, 200, "Bearer prefixed-oauth-test-secret"},
+		{"switch-bearer-to-oauth", "provider-alice", `{"claudeCodeAuthMode":"oauth"}`, 200, "OAuth prefixed-oauth-test-secret"},
 		{"clear", "provider-alice", `{"claudeCodeApiKeyClear":true}`, 200, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -90,6 +95,9 @@ func TestProviderCredentialAPIAuthorizationAndURLs(t *testing.T) {
 					wantMode = domain.ClaudeCodeAuthAPIKey
 					if strings.HasPrefix(tc.wantClaude, "Bearer ") {
 						wantMode = domain.ClaudeCodeAuthBearer
+					}
+					if strings.HasPrefix(tc.wantClaude, "OAuth ") {
+						wantMode = domain.ClaudeCodeAuthOAuth
 					}
 				}
 				if public.ClaudeCodeAuthMode != wantMode {

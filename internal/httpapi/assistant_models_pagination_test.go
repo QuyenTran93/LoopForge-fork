@@ -359,3 +359,24 @@ func TestProbeCLIModelsReturnsMoreThan100DiscoveredModels(t *testing.T) {
 		t.Fatalf("probe returned %d models: %s", len(result.Models), rec.Body)
 	}
 }
+
+func TestDiscoverAnthropicModelsWithOAuthToken(t *testing.T) {
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "Bearer sk-ant-oat01-x" ||
+			r.Header.Get("anthropic-beta") != claudeOAuthBeta || r.Header.Get("x-api-key") != "" {
+			t.Errorf("unexpected OAuth model-list request: %s %v", r.URL, r.Header)
+			http.Error(w, "unexpected request", http.StatusUnauthorized)
+			return
+		}
+		writeOpenAIModelPage(t, w, paginationModels("claude", 0, 2), false, "")
+	}))
+	t.Cleanup(service.Close)
+
+	models, err := discoverAssistantEngineModelsWithClient(context.Background(), service.Client(), true, domain.ClaudeCodeAuthOAuth, "sk-ant-oat01-x", service.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 2 {
+		t.Fatalf("models = %d, want 2", len(models))
+	}
+}

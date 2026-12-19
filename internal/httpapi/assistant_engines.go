@@ -633,8 +633,14 @@ func discoverAssistantEngineModels(ctx context.Context, engine string, anthropic
 	var authMode string
 	if engine == assistantEngineClaude {
 		apiKey, authMode = domain.SplitClaudeCodeCredential(apiKey)
-		if authMode == domain.ClaudeCodeAuthBearer && apiKey == "" {
+		switch {
+		case authMode == domain.ClaudeCodeAuthBearer && apiKey == "":
 			return nil, domain.ErrInvalidClaudeCodeBearerCredential
+		case authMode == domain.ClaudeCodeAuthOAuth && apiKey == "":
+			return nil, domain.ErrInvalidClaudeCodeOAuthCredential
+		case authMode == domain.ClaudeCodeAuthOAuth:
+			// Claude account tokens are only accepted by Anthropic itself.
+			baseURL, anthropic = assistantAnthropicAPIBase, true
 		}
 	}
 	return discoverAssistantEngineModelsWithClient(ctx, http.DefaultClient, anthropic, authMode, apiKey, baseURL)
@@ -659,6 +665,8 @@ func discoverAssistantEngineModelsWithClient(ctx context.Context, client *http.C
 	}
 	schemes := []string{"bearer"}
 	switch {
+	case authMode == domain.ClaudeCodeAuthOAuth:
+		schemes = []string{"oauth"}
 	case authMode == domain.ClaudeCodeAuthAPIKey || authMode == "" && anthropic && strings.TrimRight(baseURL, "/") == assistantAnthropicAPIBase:
 		schemes = []string{"x-api-key"}
 	case authMode == "" && anthropic:
@@ -681,6 +689,10 @@ func discoverAssistantEngineModelsWithClient(ctx context.Context, client *http.C
 	}
 	return nil, lastErr
 }
+
+// claudeOAuthBeta lets Anthropic's API accept a Claude account OAuth token
+// (from `claude setup-token`) as a Bearer credential.
+const claudeOAuthBeta = "oauth-2025-04-20"
 
 type assistantModelListAuthError struct {
 	message string
@@ -728,9 +740,13 @@ func discoverAssistantEngineModelPages(ctx context.Context, client *http.Client,
 		if anthropic {
 			req.Header.Set("anthropic-version", "2023-06-01")
 		}
-		if scheme == "bearer" {
+		switch scheme {
+		case "bearer":
 			req.Header.Set("Authorization", "Bearer "+apiKey)
-		} else {
+		case "oauth":
+			req.Header.Set("Authorization", "Bearer "+apiKey)
+			req.Header.Set("anthropic-beta", claudeOAuthBeta)
+		default:
 			req.Header.Set("x-api-key", apiKey)
 		}
 		resp, err := client.Do(req)

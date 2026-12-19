@@ -151,7 +151,7 @@ test('Claude Code credentials show and save the chosen auth method on setup and 
   const mode = wizard.querySelector('select[name="authMode"]');
   assert.equal(mode.value, 'api-key');
   assert.deepEqual(Array.from(mode.options, (option) => option.textContent), [
-    'API Key (x-api-key)', 'Bearer Token (Authorization: Bearer)',
+    'API Key (x-api-key)', 'Bearer Token (Authorization: Bearer)', 'Claude OAuth Token (claude setup-token)',
   ]);
   const secret = wizard.querySelector('input[name="secret"]');
   const endpoint = wizard.querySelector('input[name="extra"]');
@@ -193,6 +193,42 @@ test('Claude Code credentials show and save the chosen auth method on setup and 
   await settle(6);
   assert.deepEqual(saves()[1]?.body, { claudeCodeApiKey: '', claudeCodeAuthMode: 'api-key', claudeCodeBaseUrl: url });
   assert.match(summary(), /^API Key/);
+});
+
+test('Claude Code credentials accept a claude setup-token OAuth token for runners without a login', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  app.evaluate("state.currentUser={...state.data.users[0],id:1,isGuest:false};state.data.users[0]=state.currentUser;renderPersonalSettings();openCredentialWizard('claudeCodeApiKey')");
+  const credentials = '/api/users/1/credentials';
+  app.router.put(credentials, ({ body }) => ({
+    id: 1, claudeCodeApiKeyConfigured: true, claudeCodeAuthMode: body.claudeCodeAuthMode,
+  }));
+  app.router.post('/api/users/1/cli-models/probe', { connected: true });
+  const wizard = app.document.querySelector('#credentialWizard');
+  const hint = wizard.querySelector('[data-credential-hint="secret"]');
+  const mode = wizard.querySelector('select[name="authMode"]');
+  const secret = wizard.querySelector('input[name="secret"]');
+  const save = wizard.querySelector('[data-wizard-next]');
+  const enter = (field, value) => {
+    field.value = value;
+    field.dispatchEvent(new app.window.Event('input', { bubbles: true }));
+  };
+  enter(mode, 'oauth');
+  enter(secret, 'two values');
+  assert.equal(save.disabled, true);
+  assert.equal(hint.className, 'is-err');
+  assert.match(hint.textContent, /OAuth/);
+  enter(secret, 'sk-ant-oat01-fixture');
+  assert.equal(save.disabled, false);
+  save.click();
+  await settle(6);
+  const saved = app.router.calls.find((call) => call.method === 'PUT' && call.path === credentials);
+  assert.equal(saved?.body.claudeCodeApiKey, 'sk-ant-oat01-fixture');
+  assert.equal(saved?.body.claudeCodeAuthMode, 'oauth');
+  const row = app.document.querySelector('[data-credential-row="claudeCodeApiKey"]');
+  assert.match(row.querySelector('.credential-row-who small').textContent, /^Claude OAuth Token/);
+  row.querySelector('.credential-row-main').click();
+  assert.equal(row.querySelector('select[name="authMode"]').value, 'oauth');
 });
 
 test('credential wizard focuses the first field on its own but never pulls focus from a field the user picked', async (t) => {

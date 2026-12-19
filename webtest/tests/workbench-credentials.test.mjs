@@ -151,7 +151,7 @@ test('Claude Code credentials show and save the chosen auth method on setup and 
   const mode = wizard.querySelector('select[name="authMode"]');
   assert.equal(mode.value, 'api-key');
   assert.deepEqual(Array.from(mode.options, (option) => option.textContent), [
-    'API Key (x-api-key)', 'Bearer Token (Authorization: Bearer)',
+    'API Key (x-api-key)', 'Bearer Token (Authorization: Bearer)', 'Claude OAuth Token (claude setup-token)',
   ]);
   const secret = wizard.querySelector('input[name="secret"]');
   const endpoint = wizard.querySelector('input[name="extra"]');
@@ -193,6 +193,81 @@ test('Claude Code credentials show and save the chosen auth method on setup and 
   await settle(6);
   assert.deepEqual(saves()[1]?.body, { claudeCodeApiKey: '', claudeCodeAuthMode: 'api-key', claudeCodeBaseUrl: url });
   assert.match(summary(), /^API Key/);
+});
+
+test('Claude Code credentials accept a claude setup-token OAuth token for runners without a login', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  app.evaluate("state.currentUser={...state.data.users[0],id:1,isGuest:false};state.data.users[0]=state.currentUser;renderPersonalSettings();openCredentialWizard('claudeCodeApiKey')");
+  const credentials = '/api/users/1/credentials';
+  const url = 'https://gateway.example/anthropic';
+  // A stale Base URL in the response must not be presented as the active endpoint.
+  app.router.put(credentials, ({ body }) => ({
+    id: 1, claudeCodeApiKeyConfigured: true, claudeCodeAuthMode: body.claudeCodeAuthMode, claudeCodeBaseUrl: url,
+  }));
+  const probe = '/api/users/1/cli-models/probe';
+  app.router.post(probe, { connected: true });
+  const wizard = app.document.querySelector('#credentialWizard');
+  const hint = wizard.querySelector('[data-credential-hint="secret"]');
+  const mode = wizard.querySelector('select[name="authMode"]');
+  const secret = wizard.querySelector('input[name="secret"]');
+  const endpoint = wizard.querySelector('input[name="extra"]');
+  const note = () => wizard.querySelector('[data-credential-oauth-base-note]');
+  const save = wizard.querySelector('[data-wizard-next]');
+  const enter = (field, value) => {
+    field.value = value;
+    field.dispatchEvent(new app.window.Event('input', { bubbles: true }));
+  };
+  enter(endpoint, url);
+  assert.equal(endpoint.disabled, false);
+  assert.equal(note().hidden, true);
+  enter(mode, 'oauth');
+  assert.equal(endpoint.disabled, true);
+  assert.equal(note().hidden, false);
+  assert.match(note().textContent, /Base URL/);
+  assert.match(secret.placeholder, /setup-token/);
+  enter(secret, 'two values');
+  assert.equal(save.disabled, true);
+  assert.equal(hint.className, 'is-err');
+  assert.match(hint.textContent, /OAuth/);
+  enter(secret, 'sk-ant-oat01-fixture');
+  assert.equal(save.disabled, false);
+  save.click();
+  await settle(6);
+  const saved = app.router.calls.find((call) => call.method === 'PUT' && call.path === credentials);
+  assert.equal(saved?.body.claudeCodeApiKey, 'sk-ant-oat01-fixture');
+  assert.equal(saved?.body.claudeCodeAuthMode, 'oauth');
+  assert.equal(saved?.body.claudeCodeBaseUrl, '');
+  const row = app.document.querySelector('[data-credential-row="claudeCodeApiKey"]');
+  const summary = row.querySelector('.credential-row-who small').textContent;
+  assert.match(summary, /^Claude OAuth Token/);
+  assert.doesNotMatch(summary, /gateway\.example/);
+  row.querySelector('.credential-row-main').click();
+  const editorMode = row.querySelector('select[name="authMode"]');
+  const editorEndpoint = row.querySelector('input[name="extra"]');
+  const catalog = row.querySelector('[data-credential-catalog]');
+  const editorNote = row.querySelector('[data-credential-oauth-base-note]');
+  assert.equal(editorMode.value, 'oauth');
+  assert.equal(editorEndpoint.disabled, true);
+  assert.equal(editorNote.hidden, false);
+  assert.equal(catalog.dataset.catalogMode, 'official');
+  assert.equal(catalog.dataset.catalogSource, '');
+  assert.doesNotMatch(catalog.querySelector('[data-catalog-empty-detail]').textContent, /Base URL/);
+  enter(editorMode, 'bearer');
+  assert.equal(editorEndpoint.disabled, false);
+  assert.equal(editorNote.hidden, true);
+  assert.equal(catalog.dataset.catalogMode, 'remote');
+  enter(editorMode, 'oauth');
+  assert.equal(editorEndpoint.disabled, true);
+  assert.equal(catalog.dataset.catalogMode, 'official');
+  row.querySelector('[data-catalog-act="connection"]').click();
+  await settle(4);
+  const probed = app.router.calls.filter((call) => call.path === probe).at(-1);
+  assert.equal(probed?.body.claudeCodeAuthMode, 'oauth');
+  assert.equal(probed?.body.baseUrl || '', '');
+  row.querySelector('[data-credential-act="cancel"]').click();
+  assert.equal(editorMode.value, 'oauth');
+  assert.equal(editorEndpoint.disabled, true);
 });
 
 test('credential wizard focuses the first field on its own but never pulls focus from a field the user picked', async (t) => {

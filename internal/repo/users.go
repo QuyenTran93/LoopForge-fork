@@ -385,6 +385,11 @@ func (r *UsersRepo) updateUserCredentials(id int64, update UserCredentialUpdate)
 	if update.ClaudeCodeBaseURL != nil {
 		user.ClaudeCodeBaseURL = strings.TrimSpace(*update.ClaudeCodeBaseURL)
 	}
+	// An OAuth token only reaches Anthropic's own endpoint; never keep a Base
+	// URL that the runner and model probe would silently ignore.
+	if _, mode := domain.SplitClaudeCodeCredential(user.ClaudeCodeAPIKey); mode == domain.ClaudeCodeAuthOAuth {
+		user.ClaudeCodeBaseURL = ""
+	}
 	if update.CodexModels != nil {
 		models, err := normalizeCLIModels(*update.CodexModels)
 		if err != nil {

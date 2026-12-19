@@ -98,6 +98,12 @@ func (h *usersHandlers) probeCLIModels(c *gin.Context) {
 			return
 		}
 	}
+	if engine == assistantEngineClaude {
+		// A Claude account OAuth token only works on Anthropic's endpoint.
+		if _, mode := domain.SplitClaudeCodeCredential(apiKey); mode == domain.ClaudeCodeAuthOAuth {
+			baseURL = ""
+		}
+	}
 	if engine == assistantEngineCodeBuddy && req.Environment != nil {
 		selected, ok := domain.NormalizeCodeBuddyInternetEnvironment(*req.Environment)
 		if !ok {

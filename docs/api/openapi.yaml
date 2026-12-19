@@ -1352,8 +1352,8 @@ paths:
                 claudeCodeApiKeyClear: {type: boolean}
                 claudeCodeAuthMode:
                   type: string
-                  enum: [api-key, bearer]
-                  description: "Send x-api-key or Authorization: Bearer. A blank key applies the mode to the saved credential. When the mode is omitted, a Bearer prefix selects Bearer authentication."
+                  enum: [api-key, bearer, oauth]
+                  description: "Send x-api-key or Authorization: Bearer, or use oauth for a Claude account token created by `claude setup-token` (bound to CLAUDE_CODE_OAUTH_TOKEN; always uses the official endpoint; saving in oauth mode clears the stored claudeCodeBaseUrl, even when one is sent in the same request). A blank key applies the mode to the saved credential. When the mode is omitted, a Bearer or OAuth prefix selects that authentication."
                 claudeCodeBaseUrl: {type: string, description: "HTTP(S) Anthropic-compatible service URL. Omitted preserves the value; empty uses the official endpoint."}
       responses:
         "200":
@@ -6247,7 +6247,7 @@ components:
         codexApiKeyConfigured: {type: boolean, readOnly: true}
         codexBaseUrl: {type: string}
         claudeCodeApiKeyConfigured: {type: boolean, readOnly: true}
-        claudeCodeAuthMode: {type: string, enum: [api-key, bearer], readOnly: true}
+        claudeCodeAuthMode: {type: string, enum: [api-key, bearer, oauth], readOnly: true}
         claudeCodeBaseUrl: {type: string}
         codeBuddyInternetEnvironment: {type: string}
     RepositoryInput:

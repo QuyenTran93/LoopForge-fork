@@ -308,3 +308,27 @@ gemini-4-argon-high - Gemini 4 Argon High
 		t.Fatalf("families:\n got %v\nwant %v", got, want)
 	}
 }
+
+// An OAuth token always talks to Anthropic, so saving it drops any Base URL
+// instead of storing an endpoint the runner and probe would silently ignore.
+func TestClaudeCodeOAuthCredentialClearsBaseURL(t *testing.T) {
+	h, owner := workbenchFixture(t)
+	baseURL := "https://gateway.example/anthropic"
+	if _, err := h.repo.UpdateUserCredentials(owner.ID, repo.UserCredentialUpdate{
+		ClaudeCodeAPIKey: "fixture-gateway-token", ClaudeCodeBaseURL: &baseURL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	user, err := h.repo.UpdateUserCredentials(owner.ID, repo.UserCredentialUpdate{
+		ClaudeCodeAPIKey: "sk-ant-oat01-fixture", ClaudeCodeAuthMode: domain.ClaudeCodeAuthOAuth, ClaudeCodeBaseURL: &baseURL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user.ClaudeCodeAPIKey != "OAuth sk-ant-oat01-fixture" || user.ClaudeCodeBaseURL != "" {
+		t.Fatalf("OAuth save kept a Base URL: %q %q", user.ClaudeCodeAPIKey, user.ClaudeCodeBaseURL)
+	}
+	if stored, _ := h.repo.User(owner.ID); stored.ClaudeCodeBaseURL != "" {
+		t.Fatalf("stored Base URL = %q, want empty", stored.ClaudeCodeBaseURL)
+	}
+}

@@ -108,6 +108,7 @@ func (h *usersHandlers) user(c *gin.Context) {
 			errors.Is(err, domain.ErrInvalidAntigravityGeminiBaseURL) ||
 			errors.Is(err, domain.ErrInvalidClaudeCodeAuthMode) ||
 			errors.Is(err, domain.ErrInvalidClaudeCodeBearerCredential) ||
+			errors.Is(err, domain.ErrInvalidClaudeCodeOAuthCredential) ||
 			errors.Is(err, domain.ErrClaudeCodeCredentialRequired) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return

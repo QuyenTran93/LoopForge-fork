@@ -206,6 +206,11 @@ func resolveApprovalHTTPTarget(user domain.User, model string) (approvalHTTPTarg
 	switch engine {
 	case assistantEngineClaude:
 		apiKey, authMode = domain.SplitClaudeCodeCredential(user.ClaudeCodeAPIKey)
+		if authMode == domain.ClaudeCodeAuthOAuth {
+			// Account OAuth tokens are for the Claude Code CLI; keep the
+			// review on the CLI path instead of direct Messages calls.
+			return approvalHTTPTarget{}, false
+		}
 		baseURL = strings.TrimSpace(user.ClaudeCodeBaseURL)
 		protocol = runtime.AgentCLIProtocolMessages
 	case assistantEngineCodex:

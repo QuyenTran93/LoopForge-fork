@@ -276,21 +276,50 @@ func (r *RunsRepo) RunnerLoadSnapshots(ids []string) (map[string]domain.RunnerLo
 	return byID, nil
 }
 
-// hasQueued reports whether a run already waits in the bucket; a new request
-// must not overtake it. Queued rows always carry a persisted bucket.
-func (s *admissionScope) hasQueued(key, exclude string) (bool, error) {
+// hasQueued reports whether a run of at least the given priority rank already
+// waits in the bucket; a new request must not overtake it. A higher-ranked
+// request may. Queued rows always carry a persisted bucket.
+func (s *admissionScope) hasQueued(key, exclude string, rank int) (bool, error) {
 	buckets, args := admissionBuckets([]string{canonicalAdmissionBucketKey(key)})
 	var ids []string
-	err := s.tx.Model(&runRow{}).Where(buckets, args...).Where("status = ? AND id <> ?", "queued", exclude).Limit(1).Pluck("id", &ids).Error
+	err := s.tx.Model(&runRow{}).Where(buckets, args...).Where("status = ? AND id <> ? AND priority_rank >= ?", "queued", exclude, rank).Limit(1).Pluck("id", &ids).Error
 	return len(ids) > 0, err
 }
 
-func (s *admissionScope) wouldQueue(key, exclude string, limit int) (bool, error) {
+func (s *admissionScope) wouldQueue(key, exclude string, limit, rank int) (bool, error) {
 	occupied, err := s.occupied(key, exclude)
 	if err != nil || occupied >= limit {
 		return occupied >= limit, err
 	}
-	return s.hasQueued(key, exclude)
+	return s.hasQueued(key, exclude, rank)
+}
+
+// issuePriorityRank reads the queue rank of a requirement; a missing issue
+// ranks lowest.
+func (s *admissionScope) issuePriorityRank(issueID string) (int, error) {
+	issueID = strings.TrimSpace(issueID)
+	if issueID == "" {
+		return domain.PriorityRankNone, nil
+	}
+	var row issueRow
+	if err := s.tx.Select("id", "priority").Where("id = ?", issueID).Take(&row).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return domain.PriorityRankNone, nil
+		}
+		return 0, err
+	}
+	return domain.IssuePriorityRank(row.Priority), nil
+}
+
+// freezeNewRunPriority gives a new run the rank of its requirement unless the
+// caller already set one. Existing rows keep theirs (see SetIssueRunsPriority).
+func freezeNewRunPriority(tx *gorm.DB, run *domain.Run) error {
+	if run.PriorityRank != domain.PriorityRankNone {
+		return nil
+	}
+	rank, err := newAdmissionScope(tx).issuePriorityRank(run.ExecutionContext.IssueID)
+	run.PriorityRank = rank
+	return err
 }
 
 // RunWouldQueueOnAdmission is a preflight for workspace restoration. Only the
@@ -301,7 +330,7 @@ func (r *RunsRepo) RunWouldQueueOnAdmission(run domain.Run) (bool, error) {
 	}
 	s := newAdmissionScope(r.DB)
 	var row runRow
-	if err := r.DB.Select("quota_bucket", "quota_project_id", "quota_exempt", "execution_context").Where("id = ?", run.ID).Take(&row).Error; err != nil {
+	if err := r.DB.Select("quota_bucket", "quota_project_id", "quota_exempt", "execution_context", "priority_rank").Where("id = ?", run.ID).Take(&row).Error; err != nil {
 		return false, err
 	}
 	key, err := s.rowBucketKey(row)
@@ -315,7 +344,7 @@ func (r *RunsRepo) RunWouldQueueOnAdmission(run domain.Run) (bool, error) {
 	if err != nil || limit <= 0 {
 		return false, err
 	}
-	return s.wouldQueue(key, run.ID, limit)
+	return s.wouldQueue(key, run.ID, limit, row.PriorityRank)
 }
 
 func queuedMessage(key string) string {
@@ -346,6 +375,7 @@ func (r *RunsRepo) prepareRunAdmission(tx *gorm.DB, run *domain.Run, current run
 		if current.QueueEntered != nil {
 			run.QueueEnteredAt = *current.QueueEntered
 		}
+		run.PriorityRank, run.YieldRequestedBy, run.YieldCount = current.PriorityRank, current.YieldRequestedBy, current.YieldCount
 		run.ExecutionContext.ParentRunID = cur.ExecutionContext.ParentRunID
 		if current.QuotaProjectID != nil {
 			run.ExecutionContext.ProjectID = *current.QuotaProjectID
@@ -375,6 +405,9 @@ func (r *RunsRepo) prepareRunAdmission(tx *gorm.DB, run *domain.Run, current run
 			return err
 		}
 		run.ExecutionContext.ProjectID = project
+		if err := freezeNewRunPriority(tx, run); err != nil {
+			return err
+		}
 		exempt, err := s.exempt(*run)
 		if err != nil {
 			return err
@@ -411,6 +444,24 @@ func (r *RunsRepo) prepareRunAdmission(tx *gorm.DB, run *domain.Run, current run
 	if strings.TrimSpace(run.ExecutionContext.ParentRunID) != "" {
 		return r.checkParentAdmission(tx, run)
 	}
+	if exists {
+		// A stopped run that held no slot (released, retried after success)
+		// re-enters admission at its requirement's current rank: rank updates
+		// skip runs that hold no slot.
+		rank, err := s.issuePriorityRank(run.ExecutionContext.IssueID)
+		if err != nil {
+			return err
+		}
+		// persistRun never overwrites priority_rank on conflict (stale
+		// snapshots must not reset it), so the re-admission writes it here,
+		// in the same transaction.
+		if rank != current.PriorityRank {
+			if err := tx.Model(&runRow{}).Where("id = ?", run.ID).Update("priority_rank", rank).Error; err != nil {
+				return err
+			}
+		}
+		run.PriorityRank = rank
+	}
 	key := runAdmissionBucketKey(*run)
 	if key != lockedKey {
 		return &admissionLockRequired{key: key}
@@ -419,7 +470,7 @@ func (r *RunsRepo) prepareRunAdmission(tx *gorm.DB, run *domain.Run, current run
 	if err != nil || limit <= 0 {
 		return err
 	}
-	queued, err := s.wouldQueue(key, run.ID, limit)
+	queued, err := s.wouldQueue(key, run.ID, limit, run.PriorityRank)
 	if err != nil {
 		return err
 	}
@@ -538,8 +589,10 @@ func (r *RunsRepo) checkParentAdmission(tx *gorm.DB, run *domain.Run) error {
 	return nil
 }
 
-// CancelQueuedRun settles a queued run as cancelled-before-start. It takes
-// only the run row: promotion re-checks the status on that same row.
+// CancelQueuedRun settles a queued run as cancelled. A run that never held a
+// slot is cancelled-before-start (unstarted); one that yielded its slot after
+// running nodes has released it, and its workspace follows the usual cleanup.
+// It takes only the run row: promotion re-checks the status on that same row.
 func (r *RunsRepo) CancelQueuedRun(id string) (bool, error) {
 	cancelled := false
 	err := r.DB.Transaction(func(tx *gorm.DB) error {
@@ -551,7 +604,11 @@ func (r *RunsRepo) CancelQueuedRun(id string) (bool, error) {
 			return nil
 		}
 		cancelled = true
-		return tx.Model(&runRow{}).Where("id = ?", id).Updates(map[string]any{"status": "cancelled", "admission_state": "unstarted", "revision": gorm.Expr("revision + 1"), "updated_at": time.Now().UTC()}).Error
+		admission := "unstarted"
+		if row.YieldCount > 0 {
+			admission = "released"
+		}
+		return tx.Model(&runRow{}).Where("id = ?", id).Updates(map[string]any{"status": "cancelled", "admission_state": admission, "yield_requested_by": "", "revision": gorm.Expr("revision + 1"), "updated_at": time.Now().UTC()}).Error
 	})
 	return cancelled, err
 }

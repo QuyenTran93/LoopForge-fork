@@ -307,11 +307,14 @@ type sharedScheduleVersionRow struct {
 func (sharedScheduleVersionRow) TableName() string { return "shared_schedule_versions" }
 
 type issueRow struct {
-	ID             string     `gorm:"column:id;primaryKey;size:64"`
-	ProjectID      string     `gorm:"column:project_id;index:idx_issues_project_status;size:64"`
-	Number         int        `gorm:"column:number"`
-	Title          string     `gorm:"column:title;size:512"`
-	Status         string     `gorm:"column:status;index:idx_issues_project_status,priority:2;size:32"`
+	ID        string `gorm:"column:id;primaryKey;size:64"`
+	ProjectID string `gorm:"column:project_id;index:idx_issues_project_status;size:64"`
+	Number    int    `gorm:"column:number"`
+	Title     string `gorm:"column:title;size:512"`
+	Status    string `gorm:"column:status;index:idx_issues_project_status,priority:2;index:idx_issues_priority_status,priority:2;size:32"`
+	// Priority mirrors payload.priority (lowercased) so the urgent scheduler
+	// pass and run-rank reconciliation query an index, not every payload.
+	Priority       string     `gorm:"column:priority;index:idx_issues_priority_status,priority:1;size:32;not null;default:''"`
 	Kind           string     `gorm:"column:kind;size:32"`
 	Source         string     `gorm:"column:source;index:idx_issues_source_ext;size:32"`
 	WorkflowID     string     `gorm:"column:workflow_id;size:64"`
@@ -346,16 +349,22 @@ type taskRow struct {
 func (taskRow) TableName() string { return "tasks" }
 
 type runRow struct {
-	Kind               string     `gorm:"column:kind;size:32"`
-	ID                 string     `gorm:"column:id;primaryKey;size:64"`
-	WorkflowID         string     `gorm:"column:workflow_id;index:idx_runs_workflow_updated;size:64"`
-	Status             string     `gorm:"column:status;index:idx_runs_status;index:idx_runs_quota_bucket,priority:2;size:32"`
-	QuotaBucket        *string    `gorm:"column:quota_bucket;size:128;index:idx_runs_quota_bucket,priority:1"`
-	QuotaProjectID     *string    `gorm:"column:quota_project_id;size:64"`
-	QuotaParentRunID   *string    `gorm:"column:quota_parent_run_id;size:64"`
-	QuotaExempt        *bool      `gorm:"column:quota_exempt"`
-	AdmissionState     string     `gorm:"column:admission_state;size:32"`
-	QueueEntered       *time.Time `gorm:"column:queue_entered_at;index:idx_runs_quota_bucket,priority:3"`
+	Kind             string     `gorm:"column:kind;size:32"`
+	ID               string     `gorm:"column:id;primaryKey;size:64"`
+	WorkflowID       string     `gorm:"column:workflow_id;index:idx_runs_workflow_updated;size:64"`
+	Status           string     `gorm:"column:status;index:idx_runs_status;index:idx_runs_quota_bucket,priority:2;index:idx_runs_queue_order,priority:2;size:32"`
+	QuotaBucket      *string    `gorm:"column:quota_bucket;size:128;index:idx_runs_quota_bucket,priority:1;index:idx_runs_queue_order,priority:1"`
+	QuotaProjectID   *string    `gorm:"column:quota_project_id;size:64"`
+	QuotaParentRunID *string    `gorm:"column:quota_parent_run_id;size:64"`
+	QuotaExempt      *bool      `gorm:"column:quota_exempt"`
+	AdmissionState   string     `gorm:"column:admission_state;size:32"`
+	QueueEntered     *time.Time `gorm:"column:queue_entered_at;index:idx_runs_quota_bucket,priority:3;index:idx_runs_queue_order,priority:4"`
+	// PriorityRank orders the admission queue (domain.IssuePriorityRank).
+	// It and the yield columns are written only by run_priority.go, never by
+	// persistRun's conflict update, so a stale whole-run write keeps them.
+	PriorityRank       int        `gorm:"column:priority_rank;not null;default:0;index:idx_runs_queue_order,priority:3"`
+	YieldRequestedBy   string     `gorm:"column:yield_requested_by;size:64;not null;default:''"`
+	YieldCount         int        `gorm:"column:yield_count;not null;default:0"`
 	Revision           int        `gorm:"column:revision"`
 	Input              string     `gorm:"column:input;type:text"`
 	HumanContext       string     `gorm:"column:human_context;type:text"`
@@ -571,8 +580,11 @@ type runnerRow struct {
 func (runnerRow) TableName() string { return "runners" }
 
 type runnerTaskRow struct {
-	ID           string     `gorm:"column:id;primaryKey;size:64"`
-	RunnerID     string     `gorm:"column:runner_id;index:idx_runner_tasks_runner;size:64"`
+	ID       string `gorm:"column:id;primaryKey;size:64"`
+	RunnerID string `gorm:"column:runner_id;index:idx_runner_tasks_runner;size:64"`
+	// RunID links the task to its run so a claim can order by the run's
+	// current priority rank (also kept in the payload for older readers).
+	RunID        string     `gorm:"column:run_id;index:idx_runner_tasks_run;size:64;not null;default:''"`
 	Provider     string     `gorm:"column:provider;index:idx_runner_tasks_dispatch,priority:2;size:64"`
 	Status       string     `gorm:"column:status;index:idx_runner_tasks_dispatch;index:idx_runner_tasks_lease;size:32"`
 	LeaseOwner   string     `gorm:"column:lease_owner;size:64"`

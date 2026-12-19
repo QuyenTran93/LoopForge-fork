@@ -94,7 +94,8 @@ func (e *Engine) sopWorkspaceTreeIdle(run domain.Run) bool {
 	for len(pending) > 0 {
 		current := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
-		if current.Status == "running" || current.Status == "queued" || current.HasActiveNode() {
+		// A yielded root waits in the queue without running anything.
+		if current.Status == "running" || current.Status == "queued" && !(current.ID == run.ID && yieldedQueuedSOP(run)) || current.HasActiveNode() {
 			return false
 		}
 		tasks, err := e.repo.ActiveRunnerTasksForRun(current.ID)
@@ -420,7 +421,7 @@ func (e *Engine) claimIdleConversationWorkspace(run domain.Run, now time.Time) (
 	if sharesWorkspace(run) {
 		return false, false, nil, nil
 	}
-	sopIdleReclaim := idleSOPStatus(run)
+	sopIdleReclaim := idleSOPStatus(run) || yieldedQueuedSOP(run)
 	if !run.IsWorkspace() && (run.Status == "failed" || run.Status == "waiting") && !sopIdleReclaim {
 		return true, false, nil, nil
 	}
@@ -544,6 +545,14 @@ func heldWorkspaceCheckpointNeedsSave(meta repo.WorkspaceCheckpoint, idleSince, 
 func workspaceCheckpointNeedsSave(meta repo.WorkspaceCheckpoint, changedAt, now time.Time) bool {
 	return meta.SavedAt == nil || meta.SHA256 == "" || meta.Error != "" ||
 		changedAt.After(*meta.SavedAt) || meta.SaveRetryAt != nil && !now.Before(*meta.SaveRetryAt)
+}
+
+// yieldedQueuedSOP is a top-level LOOP waiting in the queue after it yielded
+// its slot to an urgent run; after the idle TTL its workspace is archived
+// like a stopped LOOP's, but it keeps its queue place.
+func yieldedQueuedSOP(run domain.Run) bool {
+	return !run.IsWorkspace() && run.WorkflowID != domain.FreeCollaborationWorkflowID && run.ExecutionContext.ParentRunID == "" &&
+		run.Status == "queued" && run.YieldCount > 0 && run.AdmissionState == "queued"
 }
 
 func idleSOPStatus(run domain.Run) bool {

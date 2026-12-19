@@ -23,15 +23,23 @@ type Run struct {
 	WorkspaceCleanedAt time.Time          `json:"workspaceCleanedAt,omitempty"`
 	// WorkspaceCleanupNotBefore delays terminal workspace deletion while a
 	// preview finalizer still needs the run directory. Zero means no hold.
-	WorkspaceCleanupNotBefore time.Time         `json:"workspaceCleanupNotBefore,omitempty"`
-	Status                    string            `json:"status"`
-	AdmissionState            string            `json:"admissionState,omitempty"`
-	QueueEnteredAt            time.Time         `json:"queueEnteredAt,omitempty"`
-	ConcurrencyExempt         bool              `json:"concurrencyExempt,omitempty"`
-	CancelRequested           bool              `json:"cancelRequested"`
-	PauseRequested            bool              `json:"pauseRequested"`
-	Input                     string            `json:"input"`
-	Repository                RepositoryContext `json:"repository,omitempty"`
+	WorkspaceCleanupNotBefore time.Time `json:"workspaceCleanupNotBefore,omitempty"`
+	Status                    string    `json:"status"`
+	AdmissionState            string    `json:"admissionState,omitempty"`
+	QueueEnteredAt            time.Time `json:"queueEnteredAt,omitempty"`
+	ConcurrencyExempt         bool      `json:"concurrencyExempt,omitempty"`
+	// PriorityRank is the requirement's queue rank (IssuePriorityRank),
+	// frozen at creation and changed only by RunsRepo.SetIssueRunsPriority.
+	PriorityRank int `json:"priorityRank,omitempty"`
+	// YieldRequestedBy names the queued higher-rank run this run gives its
+	// slot to once its active nodes finish. Written only by the yield
+	// operations of RunsRepo; YieldCount counts completed yields.
+	YieldRequestedBy string            `json:"yieldRequestedBy,omitempty"`
+	YieldCount       int               `json:"yieldCount,omitempty"`
+	CancelRequested  bool              `json:"cancelRequested"`
+	PauseRequested   bool              `json:"pauseRequested"`
+	Input            string            `json:"input"`
+	Repository       RepositoryContext `json:"repository,omitempty"`
 	// Repositories lists every repository frozen into this run. Repository
 	// mirrors the first entry so old readers (UI cards, tasks) keep working;
 	// execution logic must iterate Repositories and treats all entries as

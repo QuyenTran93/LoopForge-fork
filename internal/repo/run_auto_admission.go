@@ -59,13 +59,16 @@ func (r *RunsRepo) TryAdmitRunOnCandidate(run domain.Run, key string) (bool, err
 		if err != nil || !allowed {
 			return err
 		}
+		if err := freezeNewRunPriority(tx, &run); err != nil {
+			return err
+		}
 		s := newAdmissionScope(tx)
 		limit, err := s.limit(key)
 		if err != nil {
 			return err
 		}
 		if limit > 0 {
-			queued, err := s.wouldQueue(key, "", limit)
+			queued, err := s.wouldQueue(key, "", limit, run.PriorityRank)
 			if err != nil || queued {
 				return err
 			}
@@ -101,6 +104,9 @@ func (r *RunsRepo) EnqueueProjectAutoRun(run domain.Run) error {
 		run.CreatedAt = now
 	}
 	return r.DB.Transaction(func(tx *gorm.DB) error {
+		if err := freezeNewRunPriority(tx, &run); err != nil {
+			return err
+		}
 		if err := r.persistRun(tx, run, runRow{}); err != nil {
 			return err
 		}
@@ -194,8 +200,12 @@ func (r *RunsRepo) PromoteQueuedRunsWithAuto(eval *AutoAssignEvaluator) ([]strin
 
 const autoQueuePageSize = 20
 
-// Walk a FIFO page at a time. An incompatible prefix may be waiting for a
-// different machine, so keep looking until this target has enough matches.
+// queueOrder is the admission order: higher priority rank first, then FIFO.
+const queueOrder = "priority_rank DESC, queue_entered_at, created_at, id"
+
+// Walk the queue a page at a time in queueOrder. An incompatible prefix may be
+// waiting for a different machine, so keep looking until this target has
+// enough matches.
 func (r *RunsRepo) visitQueuedAutoRuns(keys []string, visit func(runRow) bool) error {
 	if len(keys) == 0 {
 		return nil
@@ -205,9 +215,10 @@ func (r *RunsRepo) visitQueuedAutoRuns(keys []string, visit func(runRow) bool) e
 		var rows []runRow
 		q := r.DB.Where("quota_bucket IN ? AND status = ?", keys, "queued")
 		if last.ID != "" {
-			q = q.Where("(queue_entered_at, created_at, id) > (?, ?, ?)", last.QueueEntered, last.Created, last.ID)
+			q = q.Where("(priority_rank < ? OR priority_rank = ? AND (queue_entered_at, created_at, id) > (?, ?, ?))",
+				last.PriorityRank, last.PriorityRank, last.QueueEntered, last.Created, last.ID)
 		}
-		if err := q.Order("queue_entered_at, created_at, id").Limit(autoQueuePageSize).Find(&rows).Error; err != nil {
+		if err := q.Order(queueOrder).Limit(autoQueuePageSize).Find(&rows).Error; err != nil {
 			return err
 		}
 		for _, row := range rows {
@@ -287,12 +298,13 @@ func (r *RunsRepo) promoteBucket(key string, plans queuedAutoPlans) ([]string, e
 			args = append(args, projectAutoBucketPrefix+"%", planIDs)
 		}
 		var queued []runRow
-		q := tx.Select("id", "quota_bucket", "revision").Where(buckets, args...).Where("status = ?", "queued")
+		q := tx.Select("id", "quota_bucket", "revision", "yield_count").Where(buckets, args...).Where("status = ?", "queued")
 		if next := plans.next; next != nil {
-			q = q.Where("(queue_entered_at IS NULL OR queue_entered_at < ? OR (queue_entered_at = ? AND created_at IS NULL) OR (queue_entered_at, created_at, id) < (?, ?, ?))",
-				next.QueueEntered, next.QueueEntered, next.QueueEntered, next.Created, next.ID)
+			// Only rows ahead of next in queueOrder.
+			q = q.Where("(priority_rank > ? OR priority_rank = ? AND (queue_entered_at IS NULL OR queue_entered_at < ? OR (queue_entered_at = ? AND created_at IS NULL) OR (queue_entered_at, created_at, id) < (?, ?, ?)))",
+				next.PriorityRank, next.PriorityRank, next.QueueEntered, next.QueueEntered, next.QueueEntered, next.Created, next.ID)
 		}
-		if err := q.Order("queue_entered_at, created_at, id").Find(&queued).Error; err != nil {
+		if err := q.Order(queueOrder).Find(&queued).Error; err != nil {
 			return err
 		}
 		for _, row := range queued {
@@ -355,6 +367,9 @@ func (r *RunsRepo) promoteQueuedRun(tx *gorm.DB, row runRow, key string, runner 
 		if err := appendAdmissionRunEvent(tx, row.ID, "execution.bound", candidate.plan.EventMessage, now); err != nil {
 			return false, err
 		}
+	}
+	if row.YieldCount > 0 {
+		return true, appendAdmissionRunEvent(tx, row.ID, domain.RunEventResumedAfterYield, "Obtained a run slot again; continuing from the next step", now)
 	}
 	return true, appendAdmissionRunEvent(tx, row.ID, "run.started", "Obtained a run slot; starting execution", now)
 }

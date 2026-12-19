@@ -717,3 +717,85 @@ func TestResumePausedChildActivityAcceptsLegacyMarker(t *testing.T) {
 		}
 	}
 }
+
+// A run that yielded its slot to an urgent run and then waits in the queue
+// longer than the idle TTL has its workspace archived like a stopped LOOP,
+// keeps its queue place, and is restored before its next step once promoted
+// (docs/plans/2026-12-19-urgent-issue-priority.md, section 5).
+func TestYieldedQueuedRunWorkspaceReclaimedAndRestored(t *testing.T) {
+	t.Parallel()
+	e, s := newRecoveryEngine(t)
+	ec := domain.TelemetryContext{ProjectID: "idle", ExecutionMode: domain.ExecutionModeCloud}
+	run := stoppedSOPForReclaim(t, s, ec, "running", false)
+	run.Nodes["work"].Status, run.Nodes["work"].Output = "succeeded", sopIdleFile
+	if err := s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	root := e.RunWorkspace(run.ID)
+	writeSOPIdleFile(t, root)
+	freeSlot := putSOPSlotHolders(t, s, ec, repo.ProjectRunLimit-1)
+	// The urgent run queues behind the full bucket, then takes the slot the
+	// yielding run gives up. The yield protocol itself is covered in
+	// internal/repo; here both runs are put straight into the state
+	// YieldRunAdmission and promotion leave them in.
+	if err := s.PutRun(domain.Run{ID: "urgent", Status: "running", ExecutionContext: ec, PriorityRank: domain.PriorityRankUrgent}); err != nil {
+		t.Fatal(err)
+	}
+	for id, values := range map[string]map[string]any{
+		run.ID:   {"status": "queued", "admission_state": "queued", "yield_count": 1, "queue_entered_at": run.CreatedAt, "owner_instance_id": "", "lease_until": nil},
+		"urgent": {"status": "waiting", "admission_state": "held"},
+	} {
+		if err := s.DB.Table("runs").Where("id = ?", id).Updates(values).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	run, _ = s.RunState(run.ID)
+	if promoted, err := s.PromoteQueuedRuns(); err != nil || len(promoted) != 0 {
+		t.Fatalf("the bucket is not full: %v, %v", promoted, err)
+	}
+
+	e.cleanupWorkspace(run, run.UpdatedAt.Add(ConversationWorkspaceIdleTTL-time.Second))
+	if got, _ := s.RunState(run.ID); !got.WorkspaceCleanedAt.IsZero() {
+		t.Fatal("a recently yielded run was reclaimed")
+	}
+	run = setSOPIdleTime(t, s, run, time.Now().UTC().Add(-ConversationWorkspaceIdleTTL))
+	e.reconcileTerminalWorkspaceCleanup()
+	got, _ := s.RunState(run.ID)
+	meta, _ := s.WorkspaceCheckpoint(run.ID)
+	if got.WorkspaceCleanedAt.IsZero() || got.Status != "queued" || got.AdmissionState != "queued" || got.YieldCount != 1 ||
+		meta.SavedAt == nil || meta.Error != "" {
+		t.Fatalf("reclaim: cleaned=%v status=%s admission=%s yields=%d saved=%v error=%q",
+			got.WorkspaceCleanedAt, got.Status, got.AdmissionState, got.YieldCount, meta.SavedAt, meta.Error)
+	}
+	if !slices.ContainsFunc(got.Events, func(event domain.RunEvent) bool { return event.Type == "workspace.reclaimed" }) {
+		t.Fatal("missing workspace.reclaimed event")
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("workspace still present: %v", err)
+	}
+
+	freeSlot()
+	e.ResumeInterruptedRuns()
+	assertSOPRestoredAndSucceeded(t, s, run.ID)
+}
+
+// Runs that did not yield keep the old rule: a queued run is never reclaimed.
+func TestQueuedRunWithoutYieldIsNotReclaimed(t *testing.T) {
+	t.Parallel()
+	e, s := newRecoveryEngine(t)
+	ec := domain.TelemetryContext{ProjectID: "idle", ExecutionMode: domain.ExecutionModeCloud}
+	run := stoppedSOPForReclaim(t, s, ec, "running", false)
+	writeSOPIdleFile(t, e.RunWorkspace(run.ID))
+	if err := s.DB.Table("runs").Where("id = ?", run.ID).Updates(map[string]any{
+		"status": "queued", "admission_state": "queued", "updated_at": time.Now().UTC().Add(-2 * ConversationWorkspaceIdleTTL),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	e.reconcileTerminalWorkspaceCleanup()
+	if got, _ := s.RunState(run.ID); !got.WorkspaceCleanedAt.IsZero() || got.Status != "queued" {
+		t.Fatalf("queued run without yield was reclaimed: cleaned=%v status=%s", got.WorkspaceCleanedAt, got.Status)
+	}
+	if _, err := os.Stat(e.RunWorkspace(run.ID)); err != nil {
+		t.Fatalf("workspace removed: %v", err)
+	}
+}

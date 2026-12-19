@@ -126,6 +126,9 @@ func (e *Engine) reconcileTerminalWorkspaceCleanup() {
 	for _, run := range e.repo.IdleReclaimableSOPRuns(now.Add(-ConversationWorkspaceIdleTimeout())) {
 		visit(run)
 	}
+	for _, run := range e.repo.IdleYieldedSOPRuns(now.Add(-ConversationWorkspaceIdleTimeout())) {
+		visit(run)
+	}
 	for _, run := range e.repo.CleanedSOPRunsHoldingAdmission() {
 		visit(run)
 	}
@@ -182,7 +185,7 @@ func (e *Engine) cleanupRunWorkspace(runID string) {
 }
 
 func (e *Engine) cleanupWorkspace(run domain.Run, now time.Time) {
-	if run.Status == "running" || run.Status == "queued" {
+	if run.Status == "running" || run.Status == "queued" && !yieldedQueuedSOP(run) {
 		return
 	}
 	runnerID := e.defaultExecutionRunner(run)
@@ -209,7 +212,9 @@ func (e *Engine) cleanupWorkspace(run domain.Run, now time.Time) {
 				log.Printf("remove dependency cache for %s: %v", run.ID, err)
 			}
 		}
-		e.releaseCleanedRunAdmission(run, "")
+		if run.Status != "queued" {
+			e.releaseCleanedRunAdmission(run, "")
+		}
 		return
 	}
 	if borrowsConversationWorkspace(run) && sharesWorkspace(run) && idleSOPStatus(run) {
@@ -285,6 +290,17 @@ func (e *Engine) cleanupWorkspace(run domain.Run, now time.Time) {
 	}
 	if run.Status == "cancelled" {
 		e.cleanupCancelledRunBranches(run)
+	}
+	if yieldedQueuedSOP(run) {
+		// The yielded run keeps its queue place; promotion restores the
+		// checkpoint before its next step.
+		if noted, err := e.repo.NoteYieldedWorkspaceReclaimed(run.ID, "Waited long after yielding its slot; the workspace was archived and will be restored when the run continues"); err != nil {
+			log.Printf("note yielded workspace reclaim %s: %v", run.ID, err)
+		} else if noted {
+			e.publish(run.ID)
+		}
+		log.Printf("cleaned workspace %s", run.ID)
+		return
 	}
 	message := ""
 	if idleSOPStatus(run) {

@@ -121,6 +121,9 @@ func (e *Engine) ResumeInterruptedRuns() []string {
 	// Promotion is per bucket; a failing bucket still returns the others and
 	// must not stop interrupted-run recovery below.
 	e.promoteQueuedRuns()
+	// Queued urgent runs that promotion could not admit ask a slot holder
+	// to make room (run_preemption.go).
+	e.planPreemptions()
 	// This scan repeats every few seconds and only acts on waiting/running runs:
 	// filter in SQL instead of hydrating every historical run on each tick.
 	for _, listed := range e.repo.RunsWithStatus("waiting", "running") {

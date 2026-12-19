@@ -27,12 +27,21 @@ async function main() {
   const statuses = load({}, [
     'normalizeRunStatus', 'runStatus', 'runFailurePhase', 'runIsGroupMode',
     'runAwaitsConfirmation', 'runHasFailedStep', 'runLiveState', 'runIsDeferred', 'runMatchesFilter',
-    'runDisplayStatus', 'runDisplayStatusClass', 'runControlSignature', 'runControlToast',
+    'runYieldPending', 'runYielded', 'runIsUrgent', 'runDisplayStatus', 'runDisplayStatusClass', 'runControlSignature', 'runControlToast',
   ]);
   assert.equal(statuses.runStatus('queued'), '排队中');
   assert.equal(statuses.runStatus('canceled'), '已取消');
   assert.equal(statuses.runDisplayStatusClass({status:'queued'}), 'queued');
   assert.match(statuses.runControlToast({status:'queued'},'continued'), /排队/);
+  // Urgent priority: a run asked to yield finishes its step first; a yielded run waits queued.
+  assert.equal(statuses.runDisplayStatus({status:'running',yieldRequestedBy:'run-u'}), '当前步骤完成后让出名额给紧急需求');
+  assert.equal(statuses.runDisplayStatus({status:'running',yieldRequestedBy:'run-u',pauseRequested:true}), '已暂停');
+  assert.equal(statuses.runDisplayStatus({status:'queued',yieldCount:1}), '已为紧急需求让出名额，获得名额后从下一步继续');
+  assert.equal(statuses.runDisplayStatusClass({status:'queued',yieldCount:1}), 'queued');
+  assert.equal(statuses.runMatchesFilter({status:'queued',yieldCount:1},'queued'), true);
+  assert.equal(statuses.runDisplayStatus({status:'queued'}), '排队中');
+  assert.equal(statuses.runIsUrgent({priorityRank:3}), true);
+  assert.equal(statuses.runIsUrgent({priorityRank:2}), false);
   assert.notEqual(statuses.runControlSignature({status:'queued'}), statuses.runControlSignature({status:'running'}));
   const parallelGate={status:'running',nodes:{gate:{status:'waiting_approval'},build:{status:'running'}}};
   assert.equal(statuses.runDisplayStatus(parallelGate), '运行中 · 有节点待确认');
@@ -93,7 +102,7 @@ async function main() {
   load(control, [
     'cachedRun', 'queuedRunActionBlocked', 'patchCachedRun', 'paintRunControl',
     'normalizeRunStatus', 'runStatus', 'runFailurePhase', 'runIsGroupMode',
-    'runAwaitsConfirmation', 'runHasFailedStep', 'runDisplayStatus', 'runControlToast',
+    'runAwaitsConfirmation', 'runHasFailedStep', 'runYieldPending', 'runYielded', 'runDisplayStatus', 'runControlToast',
     'sortRunsDescending', 'syncRunControlState', 'resumePausedRun',
   ]);
   control.$=()=>null;

@@ -276,7 +276,8 @@ func (r *RunsRepo) ClaimCheckpointWorkspaceCleanup(runID, token string, revision
 		if err != nil {
 			return err
 		}
-		if row.Revision != revision || row.Status == "running" || row.Status == "queued" || row.WorkspaceCleaned != nil || row.CleanupNotBefore != nil && now.Before(*row.CleanupNotBefore) {
+		yielded := yieldedQueuedRow(row)
+		if row.Revision != revision || row.Status == "running" || row.Status == "queued" && !yielded || row.WorkspaceCleaned != nil || row.CleanupNotBefore != nil && now.Before(*row.CleanupNotBefore) {
 			return nil
 		}
 		if row.Kind == domain.RunKindWorkspace {
@@ -292,10 +293,15 @@ func (r *RunsRepo) ClaimCheckpointWorkspaceCleanup(runID, token string, revision
 		if checkpoint.SavedAt == nil || checkpoint.SHA256 == "" || checkpoint.Error != "" {
 			return fmt.Errorf("Workspace was not saved successfully; deferring reclaim")
 		}
-		if row.Kind != domain.RunKindWorkspace && (row.Status == "failed" || row.Status == "waiting") {
+		if row.Kind != domain.RunKindWorkspace && (row.Status == "failed" || row.Status == "waiting" || yielded) {
 			run := runFromRow(row)
 			if !isTopLevelSOP(run) || (run.ExecutionContext.WorkspaceRunID != "" && run.ExecutionContext.WorkspaceRunID != run.ID) || !sopWorkspaceIdleAt(run, checkpoint, now) {
 				return nil
+			}
+			if yielded {
+				// The root's queued status is its place in the queue, not
+				// activity; its nodes and child LOOPs are still checked.
+				run.Status = "waiting"
 			}
 			active, err := r.hasActiveSOPTree(tx, run)
 			if err != nil || active {

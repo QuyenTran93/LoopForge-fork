@@ -158,3 +158,8 @@ Mở rộng idle-reclaim (`cleanupWorkspace`/`claimIdleConversationWorkspace`) c
   - Merge `origin/main`, giữ cả hai dòng `Object.assign` ở cuối `web/i18n-en.js`/`web/i18n-vi.js`.
   - Test (đều FAIL trên code cũ): `TestReleaseParkedRunSlotFreesOneSlotPerWaiter`, `TestReleaseParkedRunSlotRefusedWhileRequestPending`, `TestRunsWithoutAdmissionStateCountAsHeld`, `TestYieldedQueuedRunCleanupCanBeReset`, `TestDispatchUrgentNowSkipsStoppedScheduler`. Chưa có test tái hiện cho điểm settle (cùng lý do điểm cuối đợt 1) và cho tạo issue qua tracker (cần scheduler chạy thật mới quan sát được).
   - Kết quả chạy: `domain`, `repo`, `schedule` pass; `engine` chỉ còn 19 FAIL có sẵn trên `main`, không có FAIL mới. `httpapi` chưa chạy test được: build crash nhiều lần (compiler/linker panic không lặp lại, nghi lỗi phần cứng máy dev); thay đổi ở `httpapi` chỉ một dòng, đã qua `go build`/`go vet`. Cần chạy lại test `httpapi` trên máy ổn định.
+- 2026-12-19 — **Sửa theo review PR #45, đợt 3** (1 finding High, xác nhận đúng): run còn node `waiting_approval` mà bị nhường suất sẽ về `queued`, khi đó `Approve` bị từ chối (`AcceptsApproval` chỉ nhận `running`/`waiting`) cho tới khi được cấp lại suất.
+  - Engine: khi có yêu cầu nhường suất mà run còn cổng chờ duyệt, không chạy thêm node nào; node đang chạy xong thì run park ở cổng như bình thường (`ParkRunForApproval`), planner nhả suất qua `ReleaseParkedRunSlot`.
+  - `YieldRunAdmission` coi `waiting_approval` là node còn hoạt động và không nhường suất.
+  - `ParkRunForApproval` xóa `yield_requested_by` để suất của run vừa park được nhả ngay ở lượt lập kế hoạch kế tiếp.
+  - Test: `TestOpenGateBlocksYieldAndParkingWithdrawsRequest` (FAIL trên code cũ).

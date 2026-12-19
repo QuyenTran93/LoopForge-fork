@@ -748,3 +748,33 @@ func TestYieldedQueuedRunCleanupCanBeReset(t *testing.T) {
 		t.Fatal("queued run that never yielded was reset")
 	}
 }
+
+// A run with an open human gate never goes back to the queue, where it could
+// not be approved. Parking it at the gate withdraws the request so the
+// planner can release the parked slot on its next pass.
+func TestOpenGateBlocksYieldAndParkingWithdrawsRequest(t *testing.T) {
+	s := yieldFixture(t)
+	if ok, err := s.RequestRunYield("victim", "urgent"); !ok || err != nil {
+		t.Fatalf("request: %v, %v", ok, err)
+	}
+	victim, _ := s.RunState("victim")
+	victim.Nodes["a"].Status = "waiting_approval"
+	victim = putPriorityRun(t, s, victim)
+	if ok, err := s.YieldRunAdmission("victim", "worker", 1); ok || err != nil {
+		t.Fatalf("yielded with an open gate: %v, %v", ok, err)
+	}
+	victim, _ = s.RunState("victim")
+	if victim.Status != "running" || victim.YieldRequestedBy != "urgent" {
+		t.Fatalf("victim after refused yield: status=%s by=%q", victim.Status, victim.YieldRequestedBy)
+	}
+	if parked, err := s.ParkRunForApproval(victim, false); !parked || err != nil {
+		t.Fatalf("park: %v, %v", parked, err)
+	}
+	got, _ := s.RunState("victim")
+	if got.Status != "waiting" || got.YieldRequestedBy != "" || !got.AcceptsApproval() {
+		t.Fatalf("parked victim: status=%s by=%q", got.Status, got.YieldRequestedBy)
+	}
+	if ok, err := s.ReleaseParkedRunSlot("victim", "urgent"); !ok || err != nil {
+		t.Fatalf("release parked slot: %v, %v", ok, err)
+	}
+}

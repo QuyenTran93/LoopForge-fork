@@ -264,8 +264,10 @@ func (r *RunsRepo) YieldRunAdmission(runID, ownerInstanceID string, generation i
 			row.OwnerInstanceID != ownerInstanceID || row.Generation != generation {
 			return nil
 		}
+		// An open human gate also blocks the yield: a queued run cannot be
+		// approved. The engine parks such a run instead.
 		var active int64
-		if err := tx.Model(&runNodeRow{}).Where("run_id = ? AND status IN ?", runID, []string{"running", "pending_input"}).Count(&active).Error; err != nil {
+		if err := tx.Model(&runNodeRow{}).Where("run_id = ? AND status IN ?", runID, []string{"running", "pending_input", "waiting_approval"}).Count(&active).Error; err != nil {
 			return err
 		}
 		if active > 0 {

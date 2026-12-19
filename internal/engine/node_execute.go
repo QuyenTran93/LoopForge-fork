@@ -254,6 +254,13 @@ func (e *Engine) execute(ctx context.Context, runID string) {
 		}
 		running := len(inflight)
 		inflightMu.Unlock()
+		if r.YieldRequestedBy != "" && len(ready) > 0 && hasWaiting(wf, r) {
+			// A human gate is open: a queued run cannot be approved, so do not
+			// go back to the queue. Start no further node; once the active
+			// ones finish the run parks at the gate (which withdraws the
+			// request) and the planner releases the parked slot instead.
+			ready = nil
+		}
 		if r.YieldRequestedBy != "" && len(ready) > 0 {
 			// A higher-priority run waits for this slot: start no further
 			// node, let the active ones finish, then go back to the queue.

@@ -1574,6 +1574,9 @@ func (r *RunsRepo) ParkRunForApproval(run domain.Run, clearPause bool) (bool, er
 		"status":     "waiting",
 		"revision":   gorm.Expr("revision + 1"),
 		"updated_at": now,
+		// A yield request targets a running run. Withdraw it on parking so
+		// the planner can release the parked slot on its next pass.
+		"yield_requested_by": "",
 	}
 	if clearPause {
 		updates["pause_requested"] = false

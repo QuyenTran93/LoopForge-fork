@@ -938,9 +938,14 @@ func (s *dockerSandbox) start(ctx context.Context, mode dockerStartMode) error {
 		mustRecreate = mustRecreate || container.privileged != p.Privileged || p.Privileged && container.cgroupnsMode == "host" || container.legacyMasks || !s.limits.matches(container)
 		recreate = mustRecreate
 		// Containers created with --user before the daemon was detected as
-		// rootless cannot read the workspace; rebuild them without it.
+		// rootless cannot read the workspace; rebuild them without it. A
+		// container whose image itself declares the service UID never had
+		// --user applied and is kept.
 		if rootless && container.user == fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid()) {
-			recreate = true
+			imageUser, err := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Config.User}}", container.imageID).Output()
+			if err != nil || dockerRootlessContainerHasMappedUser(container.user, string(imageUser), os.Geteuid(), os.Getegid()) {
+				recreate = true
+			}
 		}
 		if container.dependencyCache != "" && !s.matchesDependencyCacheMount(container.dependencyCache, container.imageID) {
 			recreate = true

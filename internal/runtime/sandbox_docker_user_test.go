@@ -2,13 +2,14 @@ package runtime
 
 import (
 	"context"
-	"slices"
-
-	"agentflow/internal/domain"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"agentflow/internal/domain"
 )
 
 func TestDockerSecurityOptionsRootless(t *testing.T) {
@@ -174,5 +175,73 @@ func TestDockerSandboxRootlessReusesContainerWithoutUser(t *testing.T) {
 	}
 	if !sb.mappedUserReady {
 		t.Fatal("rootless Docker must not require a mapped passwd entry")
+	}
+}
+
+func TestDockerRootlessContainerHasMappedUser(t *testing.T) {
+	cases := []struct {
+		name          string
+		containerUser string
+		imageUser     string
+		euid          int
+		want          bool
+	}{
+		{"mapped onto default image", "1000:1001", "", 1000, true},
+		{"mapped onto root image", "1000:1001", "root", 1000, true},
+		{"mapped onto uid 0 image", "1000:1001", "0:0", 1000, true},
+		{"image declares service uid", "1000:1001", "1000:1001", 1000, false},
+		{"image declares service uid only", "1000:1001", "1000", 1000, false},
+		{"image declares named user", "1000:1001", "node", 1000, false},
+		{"container keeps image user", "node", "node", 1000, false},
+		{"container without user", "", "", 1000, false},
+		{"root service", "0:1001", "", 0, false},
+	}
+	for _, tc := range cases {
+		if got := dockerRootlessContainerHasMappedUser(tc.containerUser, tc.imageUser, tc.euid, 1001); got != tc.want {
+			t.Errorf("%s: dockerRootlessContainerHasMappedUser = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestDockerSandboxRootlessExistingServiceUser(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("user mapping only applies to non-root services")
+	}
+	serviceUser := fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid())
+	cases := []struct {
+		name         string
+		imageUser    string
+		wantRecreate bool
+	}{
+		{"image declares service user", serviceUser, false},
+		{"default image mapped with --user", "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stubDockerDaemonRootless(t, true)
+			workspace := t.TempDir()
+			cvRInstallFakeDocker(t, workspace)
+			argsFile := filepath.Join(t.TempDir(), "create-args")
+			t.Setenv("CVR_DOCKER_CREATE_ARGS", argsFile)
+			t.Setenv("CVR_DOCKER_EXISTING_USER", serviceUser)
+			t.Setenv("CVR_DOCKER_IMAGE_USER", tc.imageUser)
+			sb := &dockerSandbox{
+				name:       "box",
+				workspace:  workspace,
+				profile:    domain.SandboxProfile{Driver: "docker"},
+				dockerfile: domain.DockerfileDefinition{Content: "FROM scratch"},
+			}
+			if err := sb.BindWorkspace(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(argsFile)
+			recreated := err == nil
+			if recreated != tc.wantRecreate {
+				t.Fatalf("recreated = %v, want %v", recreated, tc.wantRecreate)
+			}
+			if recreated && slices.Contains(strings.Split(strings.TrimSpace(string(data)), "\n"), "--user") {
+				t.Fatalf("rootless recreate must not pass --user: %s", data)
+			}
+		})
 	}
 }

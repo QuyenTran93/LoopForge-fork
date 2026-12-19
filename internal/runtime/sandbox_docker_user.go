@@ -119,3 +119,15 @@ func dockerSandboxUserSpec(imageUser string, euid, egid int, rootless bool) stri
 	}
 	return ""
 }
+
+// dockerRootlessContainerHasMappedUser reports whether an existing container
+// reporting containerUser was started with an explicit --user mapping to the
+// service user, rather than inheriting the USER declared by its image.
+// Only default/root images ever received --user, so a container whose image
+// already declares a non-root user kept that user and needs no rebuild.
+func dockerRootlessContainerHasMappedUser(containerUser, imageUser string, euid, egid int) bool {
+	if euid == 0 || containerUser != fmt.Sprintf("%d:%d", euid, egid) {
+		return false
+	}
+	return dockerSandboxUserSpec(imageUser, euid, egid, false) != ""
+}

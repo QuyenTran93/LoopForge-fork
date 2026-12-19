@@ -602,7 +602,7 @@ case "$*" in
   "rm -f box") rm -f "$state/status"; exit 0 ;;
   "exec box "*) [ "$(status)" = running ] || { echo 'Error response from daemon: container box is not running' >&2; exit 1; }
     case "$*" in *"cd /workspace && pwd"*) echo /workspace ;; esac; exit 0 ;;
-  "image inspect --format {{.Config.User}} "*) exit 0 ;;
+  "image inspect --format {{.Config.User}} "*) printf '%s\n' "${CVR_DOCKER_IMAGE_USER:-}"; exit 0 ;;
   "image inspect "*) exit 0 ;;
 esac
 exit 0
@@ -664,10 +664,10 @@ if [ "${1-}" = inspect ] && [ "${2-}" = -f ]; then
 fi
 case "$*" in
   "inspect --type container --format "*" box")
-    printf '{"mounts":[{"Destination":"/workspace","Source":"%s"}],"privileged":%s}\n' "$workspace" "${CVR_DOCKER_EXISTING_PRIVILEGED:-false}"; exit 0 ;;
+    printf '{"mounts":[{"Destination":"/workspace","Source":"%s"}],"imageID":"sha256:box","user":"%s","privileged":%s}\n' "$workspace" "${CVR_DOCKER_EXISTING_USER:-}" "${CVR_DOCKER_EXISTING_PRIVILEGED:-false}"; exit 0 ;;
   "inspect --type container "*) echo 'Error: No such container' >&2; exit 1 ;;
   "inspect --format {{.State.Running}}|{{.Id}}|{{.State.StartedAt}} "*) echo 'true|container-id|now'; exit 0 ;;
-  "image inspect --format {{.Config.User}} "*) exit 0 ;;
+  "image inspect --format {{.Config.User}} "*) printf '%s\n' "${CVR_DOCKER_IMAGE_USER:-}"; exit 0 ;;
   "image inspect "*) exit 1 ;;
   "images "*) printf '%s\n' "${CVR_DOCKER_CACHE_TAGS:-}"; exit 0 ;;
   "ps -aq --filter ancestor="*)

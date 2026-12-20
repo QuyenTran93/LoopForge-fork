@@ -54,6 +54,12 @@ function assetDisplayName(a,type=state.assetType){
   }
   return name;
 }
+// Rules and skills travel in catalog bundles; sandboxes do not (plan D4).
+function assetBundleType(type=state.assetType){return ({rules:'rule',skills:'skill'})[type]||''}
+function exportAssetsBundle(items){
+  const type=assetBundleType();
+  if(type&&items.length)openBundleExportDialog(items.map(a=>({type,id:a.id,name:assetDisplayName(a)})));
+}
 function assetCardHTML(a){
   const readonly=!catalogOwned(a.projectId);const go=readonly?'查看':'编辑';
   const name=assetDisplayName(a),label=lfT(`${go}${assetKindLabel()}「${name}」`,`${readonly?'View':'Edit'} ${assetKindLabelEn()} "${name}"`);
@@ -71,6 +77,8 @@ function renderAssetGrid(){
   const items=assetFilteredItems();
   const count=$('#assetCount');if(count)count.innerHTML=`${escapeHTML(lfT(`${scope==='shared'?'共享':'本项目'}${assetKindLabel()}`,scope==='shared'?`Shared ${assetKindLabelEn(true)}`:`${assetKindLabelEn(true).replace(/^./,c=>c.toUpperCase())} in this project`))}<b>${items.length}</b>`;
   list.innerHTML=items.map(assetCardHTML).join('')||assetGridEmptyHTML();
+  const exportAll=$('#exportAssets');
+  if(exportAll){exportAll.hidden=!assetBundleType()||!items.length;exportAll.onclick=()=>exportAssetsBundle(assetFilteredItems())}
   const emptyAction=list.querySelector('[data-empty-new]');
   if($('#newAsset'))$('#newAsset').hidden=scope!=='project'||!!emptyAction;
   emptyAction?.addEventListener('click',()=>openAssetDetail('__new__'));
@@ -123,10 +131,10 @@ function assetDetailHeadHTML(a,{creating=false,dirty=false}={}){
     :'填写标识和名称后创建。'):(a.description||'暂无说明');
   let actions;
   if(creating)actions=`<button type="button" class="button" data-asset-cancel>取消</button><button type="submit" form="assetForm" class="button primary" data-asset-save>${huiIcon('plus')}创建${escapeHTML(kind)}</button>`;
-  else if(readonly)actions=`<span class="asset-badge is-ro">${huiIcon('lock')}只读 · 可直接在本项目使用</span>`;
+  else if(readonly)actions=`<span class="asset-badge is-ro">${huiIcon('lock')}只读 · 可直接在本项目使用</span>`+assetExportButtonHTML();
   else{
     const blocked=assetDeleteBlocked(a);
-    actions=`<span class="asset-dirty" data-asset-dirty ${dirty?'':'hidden'}><i></i>未保存</span>`+
+    actions=`<span class="asset-dirty" data-asset-dirty ${dirty?'':'hidden'}><i></i>未保存</span>`+assetExportButtonHTML()+
       `<button type="button" class="button" data-asset-share>${huiIcon(a.shared?'close':'arrow-up')}${a.shared?'取消共享':'共享给其他项目'}</button>`+
       `<div class="asset-more"><button type="button" class="button hui-icon-button" id="assetMoreBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="assetMoreMenu" aria-label="更多操作" title="更多操作">${huiIcon('more-horizontal')}</button>`+
       `<div id="assetMoreMenu" class="hui-menu asset-menu" role="menu" inert><button type="button" role="menuitem" class="hui-menu-item is-danger" data-asset-delete ${blocked?'disabled aria-disabled="true"':''}>${huiIcon('trash')}<span class="hui-menu-label">删除${escapeHTML(kind)}</span></button>${blocked?`<p class="asset-menu-reason" data-asset-delete-reason data-i18n-data>${escapeHTML(blocked)}</p>`:''}</div></div>`+
@@ -134,6 +142,9 @@ function assetDetailHeadHTML(a,{creating=false,dirty=false}={}){
   }
   const backLabel=lfT(`返回${copy.page}`,`Back to ${copy.page}`);
   return `<div class="asset-dtitle"><button type="button" class="button hui-icon-button asset-back" data-asset-back aria-label="${escapeHTML(backLabel)}" title="${escapeHTML(backLabel)}">${huiIcon('arrow-left')}</button><div class="asset-dtitle-text"><h1><span class="asset-dname"${creating?'':' data-i18n-skip'}>${escapeHTML(title)}</span>${badge}</h1><p${creating?'':assetUserDataAttr(a.description)}>${escapeHTML(desc)}</p></div></div><div class="asset-acts">${actions}</div>`;
+}
+function assetExportButtonHTML(){
+  return assetBundleType()?`<button type="button" class="button" data-asset-export>${huiIcon('download')}导出</button>`:'';
 }
 function renderAssetDetailHead(a){
   const creating=state.selectedAsset==='__new__',copy=assetPageCopy();
@@ -144,6 +155,7 @@ function renderAssetDetailHead(a){
   head.innerHTML=assetDetailHeadHTML(a,{creating,dirty:!!state.assetDirty});
   $$('#assetDetailPane [data-asset-back], #assetDetailPane [data-asset-cancel]').forEach(el=>el.onclick=e=>{e.preventDefault();closeAssetDetail()});
   const share=head.querySelector('[data-asset-share]');if(share)share.onclick=()=>toggleAssetShare(a.id);
+  const exp=head.querySelector('[data-asset-export]');if(exp)exp.onclick=()=>exportAssetsBundle([a]);
   const more=$('#assetMoreBtn');if(more)more.onclick=e=>{e.stopPropagation();$('#assetMoreMenu')?.classList.contains('is-open')?closeAssetMenu(true):openAssetMenu()};
   const del=head.querySelector('[data-asset-delete]');if(del)del.onclick=()=>{if(del.disabled)return;closeAssetMenu();deleteAsset(a.id)};
   bindAssetDetailChrome();

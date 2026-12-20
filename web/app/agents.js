@@ -89,9 +89,9 @@ function openAgentRowMenu(btn,a){
   const id=escapeHTML(a.id);
   if(catalogOwned(a.projectId)){
     const why=agentDeleteBlockReason(a);
-    menu.innerHTML=`<button type="button" role="menuitem" data-agent-act="edit">编辑</button><button type="button" role="menuitem" data-agent-act="clone">复制</button><button type="button" role="menuitem" data-agent-act="share">${a.shared?'取消共享':'共享给其他项目'}</button><hr><button type="button" role="menuitem" class="danger" data-agent-act="delete" ${why?`disabled title="${why}"`:''}>删除</button>${why?`<small>${why}</small>`:''}`;
+    menu.innerHTML=`<button type="button" role="menuitem" data-agent-act="edit">编辑</button><button type="button" role="menuitem" data-agent-act="clone">复制</button><button type="button" role="menuitem" data-agent-act="export">导出</button><button type="button" role="menuitem" data-agent-act="share">${a.shared?'取消共享':'共享给其他项目'}</button><hr><button type="button" role="menuitem" class="danger" data-agent-act="delete" ${why?`disabled title="${why}"`:''}>删除</button>${why?`<small>${why}</small>`:''}`;
   }else{
-    menu.innerHTML=`<button type="button" role="menuitem" data-agent-act="edit">查看</button><button type="button" role="menuitem" data-agent-act="clone">复制到本项目</button>`;
+    menu.innerHTML=`<button type="button" role="menuitem" data-agent-act="edit">查看</button><button type="button" role="menuitem" data-agent-act="clone">复制到本项目</button><button type="button" role="menuitem" data-agent-act="export">导出</button>`;
   }
   menu.dataset.agentId=a.id;state.agentMenuFor=a.id;
   menu.hidden=false;btn.setAttribute('aria-expanded','true');btn.closest('.agent-row')?.classList.add('menu-open');
@@ -104,6 +104,7 @@ function openAgentRowMenu(btn,a){
     const act=item.dataset.agentAct;
     if(act==='edit')openAgentWizard(agent);
     else if(act==='clone')cloneAgent(agent.id);
+    else if(act==='export')openBundleExportDialog([{type:'agent',id:agent.id,name:agent.name}]);
     else if(act==='share')toggleShare('agent',agent.id);
     else if(act==='delete')deleteAgent(agent.id);
   });
@@ -606,6 +607,8 @@ function syncAgentModalChrome(){
   if(save){save.hidden=create||foreign;save.textContent='保存'}
   const cloneBtn=$('#agentClone');
   if(cloneBtn)cloneBtn.hidden=catalogGeneric(state.workflow)||!foreign;
+  const exportBtn=$('#agentExport');
+  if(exportBtn)exportBtn.hidden=create||!state.data?.agents?.some(a=>a.id===state.selectedAgent);
   if(next){next.hidden=!create;next.textContent=step===3?'创建':'下一步'}
   if(prev){prev.hidden=!create||step===1;prev.disabled=false}
   const hint=$('#agentStepHint');if(hint)hint.textContent=create?lfT(`第 ${step} 步，共 3 步`,`Step ${step} of 3`):'';

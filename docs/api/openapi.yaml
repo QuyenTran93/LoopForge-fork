@@ -3297,6 +3297,72 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+  /api/bundles/export:
+    post:
+      tags: [Assets]
+      operationId: exportBundle
+      summary: Export catalog assets as a loopforge.bundle file
+      description: >-
+        Read-only. Needs read access to every asset in the bundle. With
+        includeDependencies (default true) a LOOP brings its nested LOOPs
+        (sop nodes), node roles and their rules, skills and MCP servers;
+        global rules bound to an exported LOOP are included too. Project,
+        owner, sharing, runner, project credential, approver user,
+        notification, knowledge and run-time fields are removed; what is
+        needed to run is listed in manifest.requirements. Literal MCP header
+        and environment values become ${bundle-secret:<ref>} placeholders
+        listed in manifest.secrets.
+      parameters:
+        - name: download
+          in: query
+          required: false
+          schema: {type: string, enum: ["1"]}
+          description: Adds Content-Disposition attachment; filename=<name>.loopforge-bundle.json
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BundleExportRequest"
+      responses:
+        "200":
+          description: The bundle
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Bundle"
+        "400":
+          description: Invalid request (code bundle_invalid_request)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: No read access to an item or dependency (code bundle_forbidden, items lists them)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "404":
+          description: Item not found (code bundle_item_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "413":
+          description: Bundle larger than 64 MiB (code bundle_too_large)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "422":
+          description: Literal secret in free text (code bundle_secret_detected, findings lists the locations)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
   /api/mcp-servers/{id}/probe:
     post:
       tags: [Assets]
@@ -5798,6 +5864,137 @@ components:
     OpenObject:
       type: object
       additionalProperties: true
+    BundleItemRef:
+      type: object
+      required: [type, id]
+      properties:
+        type: {type: string, enum: [agent, workflow, rule, skill, mcp]}
+        id: {type: string, description: Asset ID (stored MCP ID for type mcp)}
+    BundleExportRequest:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items:
+            $ref: "#/components/schemas/BundleItemRef"
+        includeDependencies: {type: boolean, default: true}
+        projectId: {type: string, description: Preferred project when resolving MCP keys of platform-wide or template assets}
+    Bundle:
+      type: object
+      required: [formatVersion, kind, manifest, assets, files, checksum]
+      properties:
+        formatVersion: {type: integer, enum: [1]}
+        kind: {type: string, enum: [loopforge.bundle]}
+        exportedAt: {type: string, format: date-time}
+        source:
+          type: object
+          properties:
+            instance: {type: string}
+            appVersion: {type: string}
+        manifest:
+          type: object
+          required: [assets, files, secrets, requirements]
+          properties:
+            assets:
+              type: array
+              items:
+                type: object
+                required: [type, id, name, sha256, dependsOn]
+                properties:
+                  type: {type: string, enum: [agent, workflow, rule, skill, mcp]}
+                  id: {type: string, description: Bundle ID; MCP servers use their logical key}
+                  name: {type: string}
+                  sha256: {type: string, description: sha256 of the canonical JSON of the asset}
+                  root: {type: boolean, description: Selected by the caller (not pulled in as a dependency)}
+                  dependsOn:
+                    type: array
+                    items:
+                      type: object
+                      required: [type, id]
+                      properties:
+                        type: {type: string}
+                        id: {type: string}
+                        external: {type: boolean, description: The referenced asset is not in the bundle}
+            files:
+              type: array
+              items:
+                type: object
+                required: [assetType, assetId, path, size, sha256]
+                properties:
+                  assetType: {type: string, enum: [skill, mcp]}
+                  assetId: {type: string}
+                  path: {type: string}
+                  size: {type: integer}
+                  sha256: {type: string}
+                  mode: {type: integer}
+            secrets:
+              type: array
+              items:
+                type: object
+                required: [ref, assetType, assetId, field, name]
+                properties:
+                  ref: {type: string, description: "<mcpKey>.<headers|environment>.<NAME>"}
+                  assetType: {type: string}
+                  assetId: {type: string}
+                  field: {type: string, enum: [headers, environment]}
+                  name: {type: string}
+                  hint: {type: string}
+            requirements:
+              type: array
+              items:
+                type: object
+                required: [kind, assetType, assetId]
+                properties:
+                  kind: {type: string, enum: [sandbox, executor, projectCredential, credentialEnv, mcpCredential, approvers, knowledge, notifications]}
+                  assetType: {type: string}
+                  assetId: {type: string}
+                  detail: {type: string}
+        assets:
+          type: object
+          required: [agents, workflows, rules, skills, mcpServers]
+          properties:
+            agents: {type: array, items: {$ref: "#/components/schemas/OpenObject"}}
+            workflows: {type: array, items: {$ref: "#/components/schemas/OpenObject"}}
+            rules: {type: array, items: {$ref: "#/components/schemas/OpenObject"}}
+            skills: {type: array, items: {$ref: "#/components/schemas/OpenObject"}}
+            mcpServers: {type: array, items: {$ref: "#/components/schemas/OpenObject"}}
+        files:
+          type: object
+          description: "<assetType>/<assetId>/<path> -> base64 (standard) content"
+          additionalProperties: {type: string}
+        checksum: {type: string, description: "sha256 of the canonical JSON of {formatVersion, kind, manifest, assets, files}"}
+    BundleError:
+      type: object
+      required: [code, error]
+      properties:
+        code: {type: string, enum: [bundle_invalid_request, bundle_item_not_found, bundle_forbidden, bundle_secret_detected, bundle_too_large, bundle_format_unsupported, bundle_checksum_mismatch, bundle_asset_checksum_mismatch]}
+        error: {type: string}
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BundleItemRef"
+        findings:
+          type: array
+          items:
+            type: object
+            required: [assetType, assetId, field, kind]
+            properties:
+              assetType: {type: string}
+              assetId: {type: string}
+              field: {type: string, description: JSON path inside the asset, or files/<path>}
+              line: {type: integer}
+              kind: {type: string}
+        details:
+          type: array
+          items:
+            type: object
+            properties:
+              assetType: {type: string}
+              assetId: {type: string}
+              path: {type: string}
     RuleAsset:
       type: object
       required: [id, name, content]

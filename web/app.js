@@ -1369,6 +1369,7 @@ function bind(){
   bindAgentPicker('#agentModelPicker',renderAgentModelPicker);
   bindAgentPicker('#agentEffortPicker',renderAgentEffortPicker);
   $('#agentClone')&&($('#agentClone').onclick=()=>cloneAgent(state.selectedAgent));
+  $('#agentExport')&&($('#agentExport').onclick=()=>{const a=state.data.agents.find(x=>x.id===state.selectedAgent);if(a)openBundleExportDialog([{type:'agent',id:a.id,name:a.name}])});
   $('#agentForm').addEventListener('input',()=>renderAgentPreview(state.agentDraft));
   $('#agentForm').addEventListener('change',()=>renderAgentPreview(state.agentDraft)); $('#refreshRuns').onclick=()=>refreshRuns(false);$('#runBackBtn')&&($('#runBackBtn').onclick=()=>showRunList());
 	$('#refreshDashboard').onclick=refreshDashboard;

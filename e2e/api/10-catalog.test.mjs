@@ -196,6 +196,21 @@ test('LOOP CRUD, validation, publish, revisions, restore and clone', async () =>
   }
 });
 
+test('LOOP exports as a loopforge.bundle with its dependencies', async () => {
+  if (!ids.workflow) return;
+  const bundle = await post('/api/bundles/export', { items: [{ type: 'workflow', id: ids.workflow }] });
+  assert.equal(bundle.kind, 'loopforge.bundle');
+  assert.equal(bundle.formatVersion, 1);
+  assert.match(bundle.checksum, /^[0-9a-f]{64}$/);
+  const assets = bundle.manifest.assets.map(a => `${a.type}/${a.id}`);
+  assert.ok(assets.includes(`workflow/${ids.workflow}`), assets.join());
+  if (ids.agent) assert.ok(assets.includes(`agent/${ids.agent}`), assets.join());
+  assert.ok(!JSON.stringify(bundle.assets).includes(`"projectId":"${P}"`), 'bundle must not carry the project');
+  const only = await post('/api/bundles/export', { items: [{ type: 'workflow', id: ids.workflow }], includeDependencies: false });
+  assert.equal(only.manifest.assets.length, 1);
+  await api('POST', '/api/bundles/export', { items: [{ type: 'workflow', id: uid('sop-missing') }] }, { expect: 404 });
+});
+
 test('generic templates are read-only and can be adopted into a project', async t => {
   const templates = list(await get('/api/workflows')).filter(w => w.generic);
   if (!templates.length) return t.skip('no generic LOOP templates (fresh database)');

@@ -405,6 +405,7 @@ const SOP_MENU_ACTIONS={
   archive:{hook:'data-archive-workflow',run:id=>changeWorkflowArchive(id,true)},
   restore:{hook:'data-restore-workflow',run:id=>changeWorkflowArchive(id,false)},
   dependencies:{hook:'data-workflow-dependencies',run:id=>openWorkflowDependencies(id)},
+  export:{hook:'data-export-workflow',run:id=>exportWorkflowBundle(id)},
   delete:{hook:'data-delete-workflow',run:id=>deleteWorkflow(id)},
   run:{hook:'data-run-generic',run:id=>openRunModal(id)},
   edit:{hook:'data-edit-generic',run:id=>openGenericTemplateEditor(id)}
@@ -413,10 +414,10 @@ function sopCardMenuItems(w){
   if(!w)return [];
   if(catalogGeneric(w)){
     if(!issueProjectWritable(state.projectFilter))return [];
-    return [{action:'run',label:'直接运行',icon:'play'},...(isPlatformAdmin()?[{action:'edit',label:'编辑模板',icon:'edit'}]:[])];
+    return [{action:'run',label:'直接运行',icon:'play'},...(isPlatformAdmin()?[{action:'edit',label:'编辑模板',icon:'edit'}]:[]),{action:'export',label:lfT('导出','Export'),icon:'download'}];
   }
   if(!catalogOwned(w.projectId))return [];
-  const actions=[{action:'dependencies',label:lfT('查看运行依赖','View run dependencies'),icon:'check'}];
+  const actions=[{action:'dependencies',label:lfT('查看运行依赖','View run dependencies'),icon:'check'},{action:'export',label:lfT('导出','Export'),icon:'download'}];
   if(!issueProjectWritable(w.projectId))return actions;
   if(w.status==='archived')actions.push({action:'restore',label:lfT('恢复为草稿','Restore as draft'),icon:'refresh'});
   else actions.push(

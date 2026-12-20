@@ -1,0 +1,207 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"mime"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"agentflow/internal/domain"
+	"agentflow/internal/repo"
+
+	"github.com/gin-gonic/gin"
+)
+
+// bundleHandlers owns catalog bundle export (and later import).
+type bundleHandlers struct{ *deps }
+
+// bundleExportMaxItems bounds one export request.
+const bundleExportMaxItems = 200
+
+type bundleExportRequest struct {
+	Items               []domain.BundleItemRef `json:"items"`
+	IncludeDependencies *bool                  `json:"includeDependencies"`
+	ProjectID           string                 `json:"projectId"`
+}
+
+// export answers POST /api/bundles/export. It is read-only: callers need read
+// access to every asset in the bundle, not write access.
+func (h *bundleHandlers) export(c *gin.Context) {
+	var req bundleExportRequest
+	if !decode(c, &req) {
+		return
+	}
+	items, msg := normalizeBundleItems(req.Items)
+	if msg != "" {
+		bundleError(c, http.StatusBadRequest, &domain.BundleError{Code: domain.BundleErrInvalidRequest, Message: msg})
+		return
+	}
+	includeDeps := req.IncludeDependencies == nil || *req.IncludeDependencies
+	projectID := strings.TrimSpace(req.ProjectID)
+	if projectID != "" && !h.projectReadable(c, projectID) {
+		c.JSON(http.StatusNotFound, gin.H{"error": projectNotFoundMessage})
+		return
+	}
+	mcpVisible := h.bundleMCPVisible(c)
+	src, err := h.repo.BundleClosure(items, repo.BundleClosureOptions{IncludeDependencies: includeDeps, ProjectID: projectID, MCPVisible: mcpVisible})
+	if err != nil {
+		h.respondBundleError(c, err)
+		return
+	}
+	if denied := h.unreadableBundleAssets(c, src, mcpVisible); len(denied) > 0 {
+		bundleError(c, http.StatusForbidden, &domain.BundleError{
+			Code:    domain.BundleErrForbidden,
+			Message: "no read access to: " + bundleItemList(denied),
+			Items:   denied,
+		})
+		return
+	}
+	bundle, err := domain.BuildBundle(src, domain.BuildBundleOptions{ExportedAt: time.Now()})
+	if err != nil {
+		h.respondBundleError(c, err)
+		return
+	}
+	raw, err := json.Marshal(bundle)
+	if err != nil {
+		respond(c, err)
+		return
+	}
+	if len(raw) > domain.BundleMaxBytes {
+		bundleError(c, http.StatusRequestEntityTooLarge, &domain.BundleError{Code: domain.BundleErrTooLarge, Message: "bundle exceeds the 64 MiB limit"})
+		return
+	}
+	if c.Query("download") == "1" {
+		c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": bundleFileName(bundle)}))
+	}
+	c.Data(http.StatusOK, "application/json; charset=utf-8", raw)
+}
+
+func normalizeBundleItems(in []domain.BundleItemRef) ([]domain.BundleItemRef, string) {
+	if len(in) == 0 {
+		return nil, "items is required"
+	}
+	if len(in) > bundleExportMaxItems {
+		return nil, "too many items"
+	}
+	seen := map[domain.BundleItemRef]bool{}
+	out := make([]domain.BundleItemRef, 0, len(in))
+	for _, item := range in {
+		ref := domain.BundleItemRef{Type: strings.TrimSpace(item.Type), ID: strings.TrimSpace(item.ID)}
+		if !domain.ValidBundleAssetType(ref.Type) {
+			return nil, "unsupported item type " + strings.TrimSpace(item.Type) + " (use agent, workflow, rule, skill or mcp)"
+		}
+		if ref.ID == "" {
+			return nil, "item id is required"
+		}
+		if !seen[ref] {
+			seen[ref] = true
+			out = append(out, ref)
+		}
+	}
+	return out, ""
+}
+
+// bundleMCPVisible applies the MCP list visibility: personal servers only to
+// their owner, project servers to readers of the project.
+func (h *bundleHandlers) bundleMCPVisible(c *gin.Context) func(domain.MCPServerDefinition) bool {
+	var userID int64
+	if user, ok := h.requestUser(c.Request, true); ok {
+		userID = user.ID
+	}
+	allowed, restricted := h.readableProjectIDSet(c)
+	return func(s domain.MCPServerDefinition) bool {
+		if strings.TrimSpace(s.Scope) == "personal" {
+			return userID > 0 && s.OwnerUserID == userID
+		}
+		project := strings.TrimSpace(s.ProjectID)
+		return !restricted || project == "" || allowed[project]
+	}
+}
+
+// unreadableBundleAssets lists the assets of the closure the caller may not
+// read. Generic templates, shared and platform-wide assets are readable.
+func (h *bundleHandlers) unreadableBundleAssets(c *gin.Context, src domain.BundleSources, mcpVisible func(domain.MCPServerDefinition) bool) []domain.BundleItemRef {
+	var out []domain.BundleItemRef
+	for _, v := range src.Workflows {
+		if !h.catalogItemReadable(c, v.ProjectID, v.Shared, v.Generic) {
+			out = append(out, domain.BundleItemRef{Type: domain.BundleAssetWorkflow, ID: v.ID})
+		}
+	}
+	for _, v := range src.Agents {
+		if !h.catalogItemReadable(c, v.ProjectID, v.Shared, false) {
+			out = append(out, domain.BundleItemRef{Type: domain.BundleAssetAgent, ID: v.ID})
+		}
+	}
+	for _, v := range src.Rules {
+		if !h.catalogItemReadable(c, v.ProjectID, v.Shared, false) {
+			out = append(out, domain.BundleItemRef{Type: domain.BundleAssetRule, ID: v.ID})
+		}
+	}
+	for _, v := range src.Skills {
+		if !h.catalogItemReadable(c, v.ProjectID, v.Shared, false) {
+			out = append(out, domain.BundleItemRef{Type: domain.BundleAssetSkill, ID: v.ID})
+		}
+	}
+	for _, v := range src.MCPServers {
+		if !mcpVisible(v) {
+			out = append(out, domain.BundleItemRef{Type: domain.BundleAssetMCP, ID: domain.BundleMCPID(v)})
+		}
+	}
+	return out
+}
+
+func (h *bundleHandlers) respondBundleError(c *gin.Context, err error) {
+	var be *domain.BundleError
+	if !errors.As(err, &be) {
+		respond(c, err)
+		return
+	}
+	status := http.StatusBadRequest
+	switch be.Code {
+	case domain.BundleErrItemNotFound:
+		status = http.StatusNotFound
+	case domain.BundleErrForbidden:
+		status = http.StatusForbidden
+	case domain.BundleErrSecretDetected:
+		status = http.StatusUnprocessableEntity
+	case domain.BundleErrTooLarge:
+		status = http.StatusRequestEntityTooLarge
+	}
+	bundleError(c, status, be)
+}
+
+func bundleError(c *gin.Context, status int, be *domain.BundleError) {
+	c.JSON(status, be)
+}
+
+func bundleItemList(refs []domain.BundleItemRef) string {
+	parts := make([]string, len(refs))
+	for i, ref := range refs {
+		parts[i] = ref.String()
+	}
+	return strings.Join(parts, ", ")
+}
+
+var bundleFileNameUnsafe = regexp.MustCompile(`[^\p{L}\p{N}._-]+`)
+
+// BundleFileName is <name>.loopforge-bundle.json for the first root asset.
+func bundleFileName(b domain.Bundle) string {
+	name := ""
+	for _, a := range b.Manifest.Assets {
+		if a.Root {
+			name = strings.TrimSpace(a.Name)
+			if name == "" {
+				name = a.ID
+			}
+			break
+		}
+	}
+	name = strings.Trim(bundleFileNameUnsafe.ReplaceAllString(name, "-"), "-.")
+	if name == "" {
+		name = "loopforge"
+	}
+	return name + domain.BundleFileSuffix
+}

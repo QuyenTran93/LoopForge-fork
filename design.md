@@ -490,9 +490,9 @@ AI 助手页（`#assistantView`，路由 `#/assistant`）在设置导航「管�
 
 | 卡片 | 主操作 | 菜单 |
 | --- | --- | --- |
-| 项目 LOOP | 「打开」（`data-open-sop`，进入设计器） | 共享给其他项目 / 取消共享（`toggleShare`）、红字「删除」（`deleteWorkflow`） |
+| 项目 LOOP | 「打开」（`data-open-sop`，进入设计器） | 查看运行依赖、「导出」（`exportWorkflowBundle`）、共享给其他项目 / 取消共享（`toggleShare`）、红字「删除」（`deleteWorkflow`） |
 | 共享 LOOP | 「复制到本项目」（`cloneWorkflow`） | 无，不渲染「⋯」 |
-| 通用模板 | 「复制到本项目」（`openGenericTemplateModal`）；已有副本时为「查看项目副本」 | 「直接运行」（`openRunModal`）；平台管理员另有「编辑模板」（`openGenericTemplateEditor`） |
+| 通用模板 | 「复制到本项目」（`openGenericTemplateModal`）；已有副本时为「查看项目副本」 | 「直接运行」（`openRunModal`）；平台管理员另有「编辑模板」（`openGenericTemplateEditor`）；「导出」 |
 
 整卡（`tabindex=0`、`role=button`）点击或 Enter / 空格：项目与共享 LOOP 进入设计器，通用模板打开复制预检弹窗。「⋯」菜单是挂在 `<body>` 的单例浮层（`issue-action-popover sop-action-popover`），复用需求列表的浮层规格；打开时关闭需求页菜单，聚焦首项，方向键 / Home / End 移动，Escape 或 Tab 关闭并把焦点还给「⋯」，外部点击、滚动和窗口缩放关闭；触发器同步 `aria-expanded`。
 
@@ -515,6 +515,19 @@ AI 助手页（`#assistantView`，路由 `#/assistant`）在设置导航「管�
 - 刷新不重播：显示上下文 = 视图激活次数 + 项目 + 范围 + 健康筛选 + 排序。上下文不变时 `refreshWorkflowMetrics` 等内容刷新只替换内容；入场途中的刷新用负延迟接续，不从头播放。从其他页面切回 `#sopsView` 时重置并重播一次。刷新时保留卡片或按钮上的键盘焦点，已打开的菜单重新挂到新的「⋯」上。
 - 悬停只加深阴影（紫调 `0 12px 28px -16px`）并换强边框，显式覆盖 product-v3 / v4 / sops.css 的 `translateY`；键盘焦点为强调色边框 + 3px 淡紫外圈。主操作与「⋯」带 `data-hover-ink-control`，由 `hover-ink.js` 驱动落点 ink。
 - 减少动态效果时控制器跳过入场、FLIP 与退出节点，CSS 同时关闭卡片内动画、过渡和呼吸点。
+
+## 资产包：导出 / 导入
+
+角色、LOOP、规则、技能和 MCP 可以导出为一个 `<名称>.loopforge-bundle.json` 文件（`POST /api/bundles/export`，格式见 `docs/plans/2026-12-20-catalog-bundle-import-export.md`）。导出只需读权限；导入向导属于后续 D3。
+
+| 页面 | 列表入口 | 详情入口 |
+| --- | --- | --- |
+| 角色（`agents.js`） | 行「⋯」菜单「导出」（项目与共享角色都有） | 角色弹窗底部 ghost 按钮「导出」（`#agentExport`，创建中隐藏） |
+| LOOP（`sops.js`、`flows.js`） | 项目 LOOP 与通用模板卡片「⋯」菜单「导出」；共享卡和只读通用卡仍不渲染「⋯」，从设计器导出 | 设计器顶栏 `fd-tools` 的「导出」（`#flowExportBundle`，已保存的 LOOP 才显示；导出的是已保存版本） |
+| 规则 / 技能（`assets.js`） | 页头「导出」（`#exportAssets`）导出当前筛选出的全部卡片；沙箱不显示 | 详情页头「导出」（`data-asset-export`），只读详情也有 |
+| MCP（`mcp.js`） | 已添加卡片操作区「导出」（`data-mcp-export`） | MCP 没有独立详情页 |
+
+导出对话框（`openBundleExportDialog(items)`，`web/app/bundles.js`）复用 `afOpenDialog`：标题「导出资产包」，说明列出前 3 项资产并提示密钥不会导出；`fieldset.bundle-export-options` 内一个默认勾选的「包含依赖」复选框（LOOP 的子 LOOP、节点角色及其规则 / 技能 / MCP）；主按钮「导出」。成功后浏览器下载文件，toast 显示资产数和需重新配置的密钥数。服务端返回 422 `bundle_secret_detected` 时，改为打开一个只有「知道了」的 danger 对话框，按 `类型 ID · 字段（第 N 行）` 列出位置（`.bundle-secret-findings`），不回显密钥本身；其他错误走 toast。
 
 ## 实现位置
 
@@ -546,6 +559,7 @@ AI 助手页（`#assistantView`，路由 `#/assistant`）在设置导航「管�
 | `web/app/hui-date.js`、`hui-upload.js`、`hui-tooltip.js` | 日期浮层、上传拖拽区、`title` 接管的 Tooltip |
 | `web/app.js`（`afOpenDialog`、`afConfirm`、`afPrompt`、`afAlert`） | 确认对话框的排队、焦点管理和模板 |
 | `chatbot/src/HarnessSelect.jsx`、`harness-select-model.js`、`harness-controls.css` | 工作台的 React 下拉组件、可测试的选项 / 键盘 / 定位逻辑及样式 |
+| `web/app/bundles.js`、`web/product-v4.css`（`.bundle-*`） | 资产包导出对话框、下载与密钥位置列表 |
 | `web/app/sops.js`、`web/app/sop-catalog.css` | 流程模板卡片模板（`projectSOPCard`、`sharedSOPCard`、`genericSOPCard`）、徽标映射、「⋯」菜单浮层、`sopCatalogMotion` 入场 / FLIP / 退出动效 |
 
 ## 验证与交付

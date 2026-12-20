@@ -19,7 +19,7 @@ function element(tag) {
   };
 }
 
-function setup({ apiResult, dialogAnswer = true, uncheck = false } = {}) {
+function setup({ apiResult, dialogAnswer = true, uncheck = false, lang = 'zh', apiGate = null } = {}) {
   const calls = { api: [], toasts: [], downloads: [], inserted: [], dialogs: [] };
   const nodes = { '#confirmTitle': element('h3'), '#confirmMessage': element('p'), '#confirmOkBtn': element('button'), '#confirmCancelBtn': element('button') };
   const footer = { before(el) { calls.inserted.push(el); } };
@@ -27,10 +27,10 @@ function setup({ apiResult, dialogAnswer = true, uncheck = false } = {}) {
   const context = {
     state: { projectFilter: 'p1' },
     $: sel => nodes[sel],
-    lfT: zh => zh,
+    lfT: (zh, en, vi) => (lang === 'vi' ? vi || zh : lang === 'en' ? en || zh : zh),
     escapeHTML: v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
     setConfirmIcon() {},
-    toast: (...args) => calls.toasts.push(args),
+    toast: (...args) => { const entry = { args, dismissed: false }; calls.toasts.push(args); calls.toastEntries = (calls.toastEntries || []).concat(entry); return () => { entry.dismissed = true; }; },
     afOpenDialog: async fn => {
       const opened = fn(modal);
       calls.dialogs.push({ title: nodes['#confirmTitle'].textContent, html: calls.inserted.at(-1)?.innerHTML || '', cancelHidden: nodes['#confirmCancelBtn'].hidden });
@@ -39,6 +39,7 @@ function setup({ apiResult, dialogAnswer = true, uncheck = false } = {}) {
     },
     api: async (url, opts) => {
       calls.api.push([url, JSON.parse(opts.body)]);
+      if (apiGate) await apiGate;
       if (apiResult instanceof Error) throw apiResult;
       return apiResult;
     },
@@ -70,7 +71,10 @@ const bundle = { formatVersion: 1, kind: 'loopforge.bundle', manifest: { assets:
   assert.deepEqual(env.calls.api[0], ['/api/bundles/export', { items: [{ type: 'workflow', id: 'wf' }], includeDependencies: true, projectId: 'p1' }]);
   assert.deepEqual(env.calls.downloads, ['Main-LOOP.loopforge-bundle.json']);
   assert.ok(env.calls.inserted[0].removed, 'the options fieldset is removed after the dialog');
-  assert.match(env.calls.toasts[0][0], /已导出 2 项资产，1 个密钥/);
+  // A persistent busy toast shows while the request runs, then is dismissed.
+  assert.deepEqual(env.calls.toasts[0], ['正在导出资产包…', 'info', 0]);
+  assert.equal(env.calls.toastEntries[0].dismissed, true);
+  assert.match(env.calls.toasts[1][0], /已导出 2 项资产，1 个密钥/);
 
   // Unchecking the box exports only the selected assets.
   env = setup({ apiResult: bundle, uncheck: true });
@@ -97,13 +101,46 @@ const bundle = { formatVersion: 1, kind: 'loopforge.bundle', manifest: { assets:
   assert.equal(list.cancelHidden, true);
   assert.match(list.html, /<code>dev<\/code> · <code>prompt<\/code>/);
   assert.match(list.html, /<code>files\/run.sh<\/code> 第 3 行/);
-  assert.equal(env.calls.toasts.length, 0);
+  assert.equal(env.calls.toasts.length, 1, 'only the busy toast, no error toast');
+  assert.equal(env.calls.toastEntries[0].dismissed, true);
   assert.equal(env.calls.downloads.length, 0);
 
   // Other errors surface as a toast.
-  env = setup({ apiResult: Object.assign(new Error('no read access to: agent/x'), { code: 'bundle_forbidden', status: 403 }) });
+  env = setup({ apiResult: Object.assign(new Error('boom'), { code: 'other', status: 500 }) });
   await env.context.openBundleExportDialog([{ type: 'workflow', id: 'wf' }]);
-  assert.deepEqual(env.calls.toasts[0], ['no read access to: agent/x', 'err']);
+  assert.deepEqual(env.calls.toasts[1], ['boom', 'err']);
+
+  // Known codes are worded in the page language (Vietnamese by default), listing the assets.
+  env = setup({ lang: 'vi', apiResult: Object.assign(new Error('no read access to: agent/x'), { code: 'bundle_forbidden', status: 403, body: { items: [{ type: 'agent', id: 'x' }] } }) });
+  await env.context.openBundleExportDialog([{ type: 'workflow', id: 'wf', name: 'Main' }]);
+  assert.equal(env.calls.dialogs[0].title, 'Xuất gói tài sản');
+  assert.match(env.calls.dialogs[0].html, /Kèm phụ thuộc/);
+  assert.deepEqual(env.calls.toasts[0], ['Đang xuất gói…', 'info', 0]);
+  assert.deepEqual(env.calls.toasts[1], ['Không có quyền đọc: Vai trò x', 'err']);
+  env = setup({ lang: 'vi', apiResult: Object.assign(new Error('missing'), { code: 'bundle_item_not_found', status: 404, body: { items: [{ type: 'rule', id: 'r9' }] } }) });
+  await env.context.openBundleExportDialog([{ type: 'rule', id: 'r9' }]);
+  assert.deepEqual(env.calls.toasts[1], ['Không tìm thấy tài sản: Quy tắc r9', 'err']);
+  env = setup({ lang: 'vi', apiResult: secretErr });
+  await env.context.openBundleExportDialog([{ type: 'workflow', id: 'wf' }]);
+  assert.equal(env.calls.dialogs[1].title, 'Gói chứa bí mật dạng văn bản, không thể xuất');
+  assert.match(env.calls.dialogs[1].html, /<code>files\/run.sh<\/code> dòng 3/);
+  assert.match(env.calls.dialogs[1].html, /<b>Skill<\/b>/);
+  env = setup({ lang: 'vi', apiResult: bundle });
+  await env.context.openBundleExportDialog([{ type: 'workflow', id: 'wf' }]);
+  assert.equal(env.calls.toasts[1][0], 'Đã xuất 2 tài sản; 1 bí mật cần cấu hình lại khi nhập');
+
+  // While an export runs, a second one does not start another request.
+  let release;
+  env = setup({ apiResult: bundle, apiGate: new Promise(r => { release = r; }) });
+  const first = env.context.exportBundle([{ type: 'workflow', id: 'wf' }], true);
+  assert.equal(await env.context.exportBundle([{ type: 'workflow', id: 'wf' }], true), null);
+  assert.equal(env.calls.api.length, 1);
+  assert.deepEqual(env.calls.toasts.at(-1), ['正在导出资产包，请稍候', 'info']);
+  release();
+  assert.equal(await first, bundle);
+  // Finished: a new export is allowed again.
+  await env.context.exportBundle([{ type: 'workflow', id: 'wf' }], true);
+  assert.equal(env.calls.api.length, 2);
 
   assert.equal(env.context.bundleFileName([{ id: 'x', name: '  ../a b  ' }]), 'a-b.loopforge-bundle.json');
   console.log('bundles export ok');

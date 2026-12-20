@@ -4,7 +4,7 @@
 // locations when the server refuses with bundle_secret_detected.
 const BUNDLE_FILE_SUFFIX='.loopforge-bundle.json';
 function bundleTypeLabel(type){
-  return ({agent:lfT('角色','Role'),workflow:'LOOP',rule:lfT('规则','Rule'),skill:lfT('技能','Skill'),mcp:'MCP'})[type]||type;
+  return ({agent:lfT('角色','Role','Vai trò'),workflow:'LOOP',rule:lfT('规则','Rule','Quy tắc'),skill:lfT('技能','Skill','Skill'),mcp:'MCP'})[type]||type;
 }
 function bundleFileName(items,bundle){
   const root=(bundle?.manifest?.assets||[]).find(a=>a.root);
@@ -18,18 +18,18 @@ async function openBundleExportDialog(items,opts={}){
   const list=(items||[]).filter(item=>item&&item.type&&item.id);
   if(!list.length)return null;
   const choice=await afOpenDialog(modal=>{
-    $('#confirmTitle').textContent=lfT('导出资产包','Export bundle');
-    const names=list.slice(0,3).map(item=>`${bundleTypeLabel(item.type)}「${item.name||item.id}」`).join('、')+(list.length>3?lfT(` 等 ${list.length} 项`,` and ${list.length-3} more`):'');
-    $('#confirmMessage').textContent=lfT(`导出 ${names} 为 ${BUNDLE_FILE_SUFFIX} 文件。密钥不会导出，导入时需要重新配置。`,`Export ${names} as a ${BUNDLE_FILE_SUFFIX} file. Secrets are not exported; they must be configured again on import.`);
+    $('#confirmTitle').textContent=lfT('导出资产包','Export bundle','Xuất gói tài sản');
+    const names=list.slice(0,3).map(item=>`${bundleTypeLabel(item.type)}「${item.name||item.id}」`).join('、')+(list.length>3?lfT(` 等 ${list.length} 项`,` and ${list.length-3} more`,` và ${list.length-3} mục khác`):'');
+    $('#confirmMessage').textContent=lfT(`导出 ${names} 为 ${BUNDLE_FILE_SUFFIX} 文件。密钥不会导出，导入时需要重新配置。`,`Export ${names} as a ${BUNDLE_FILE_SUFFIX} file. Secrets are not exported; they must be configured again on import.`,`Xuất ${names} thành tệp ${BUNDLE_FILE_SUFFIX}. Bí mật không được xuất; khi nhập cần cấu hình lại.`);
     $('#confirmMessage').setAttribute('data-i18n-data','');
     const ok=$('#confirmOkBtn');
-    ok.textContent=lfT('导出','Export');
+    ok.textContent=lfT('导出','Export','Xuất');
     ok.className='button primary';
-    $('#confirmCancelBtn').textContent=lfT('取消','Cancel');
+    $('#confirmCancelBtn').textContent=lfT('取消','Cancel','Hủy');
     setConfirmIcon('info','download');
     const fields=document.createElement('fieldset');
     fields.className='bundle-export-options';
-    fields.innerHTML=`<label><input type="checkbox" name="bundleIncludeDependencies" checked> <span>${escapeHTML(lfT('包含依赖','Include dependencies'))}</span></label><small>${escapeHTML(lfT('LOOP 的子 LOOP、节点角色，以及角色引用的规则、技能和 MCP','Nested LOOPs, node roles, and the rules, skills and MCP servers they use'))}</small>`;
+    fields.innerHTML=`<label><input type="checkbox" name="bundleIncludeDependencies" checked> <span>${escapeHTML(lfT('包含依赖','Include dependencies','Kèm phụ thuộc'))}</span></label><small>${escapeHTML(lfT('LOOP 的子 LOOP、节点角色，以及角色引用的规则、技能和 MCP','Nested LOOPs, node roles, and the rules, skills and MCP servers they use','LOOP con, vai trò của các bước, cùng quy tắc, skill và MCP mà vai trò dùng'))}</small>`;
     modal.querySelector('.confirm-modal-footer').before(fields);
     const box=fields.querySelector('input');
     return {focus:box,value:accepted=>{
@@ -40,22 +40,50 @@ async function openBundleExportDialog(items,opts={}){
   if(!choice)return null;
   return exportBundle(list,choice.includeDependencies,opts);
 }
+// One export at a time: a large bundle can take a while, so a persistent
+// "exporting" toast shows progress and a second click does not start another.
+let bundleExportInFlight=false;
 async function exportBundle(items,includeDependencies,opts={}){
+  if(bundleExportInFlight){
+    toast(lfT('正在导出资产包，请稍候','A bundle export is already running','Đang xuất gói, vui lòng đợi'),'info');
+    return null;
+  }
   const body={items:items.map(({type,id})=>({type,id})),includeDependencies:includeDependencies!==false};
   const projectId=opts.projectId??state?.projectFilter;
   if(projectId)body.projectId=projectId;
+  bundleExportInFlight=true;
+  const busy=toast(lfT('正在导出资产包…','Exporting bundle…','Đang xuất gói…'),'info',0);
   try{
     const bundle=await api('/api/bundles/export',{method:'POST',body:JSON.stringify(body)});
     downloadBundleFile(bundle,bundleFileName(items,bundle));
     const count=(bundle.manifest?.assets||[]).length,secrets=(bundle.manifest?.secrets||[]).length;
+    if(typeof busy==='function')busy();
     toast(secrets
-      ?lfT(`已导出 ${count} 项资产，${secrets} 个密钥需在导入时重新配置`,`Exported ${count} assets; ${secrets} secrets must be configured again on import`)
-      :lfT(`已导出 ${count} 项资产`,`Exported ${count} assets`),'ok');
+      ?lfT(`已导出 ${count} 项资产，${secrets} 个密钥需在导入时重新配置`,`Exported ${count} assets; ${secrets} secrets must be configured again on import`,`Đã xuất ${count} tài sản; ${secrets} bí mật cần cấu hình lại khi nhập`)
+      :lfT(`已导出 ${count} 项资产`,`Exported ${count} assets`,`Đã xuất ${count} tài sản`),'ok');
     return bundle;
   }catch(err){
+    if(typeof busy==='function')busy();
     if(err.code==='bundle_secret_detected')await showBundleSecretFindings(err.body?.findings||[]);
-    else toast(err.message,'err');
+    else toast(bundleExportErrorMessage(err),'err');
     return null;
+  }finally{
+    bundleExportInFlight=false;
+  }
+}
+// Server messages are English; known bundle codes get a message in the page
+// language, naming the assets the server listed.
+function bundleExportErrorMessage(err){
+  const refs=(err.body?.items||[]).map(ref=>`${bundleTypeLabel(ref.type)} ${ref.id}`).join(', ');
+  switch(err.code){
+    case 'bundle_forbidden':return refs
+      ?lfT(`没有读取权限：${refs}`,`No read access to: ${refs}`,`Không có quyền đọc: ${refs}`)
+      :lfT('没有读取权限','No read access','Không có quyền đọc');
+    case 'bundle_item_not_found':return refs
+      ?lfT(`资产不存在：${refs}`,`Asset not found: ${refs}`,`Không tìm thấy tài sản: ${refs}`)
+      :lfT('资产不存在','Asset not found','Không tìm thấy tài sản');
+    case 'bundle_too_large':return lfT('资产包超过 64 MiB 上限','The bundle exceeds the 64 MiB limit','Gói vượt quá giới hạn 64 MiB');
+    default:return err.message||lfT('导出失败','Export failed','Xuất thất bại');
   }
 }
 function downloadBundleFile(bundle,name){
@@ -69,15 +97,15 @@ function downloadBundleFile(bundle,name){
   setTimeout(()=>URL.revokeObjectURL(a.href),0);
 }
 function bundleSecretFindingsHTML(findings){
-  return `<ul class="bundle-secret-findings">${findings.map(f=>`<li><b>${escapeHTML(bundleTypeLabel(f.assetType))}</b> <code>${escapeHTML(f.assetId)}</code> · <code>${escapeHTML(f.field)}</code>${f.line?escapeHTML(lfT(` 第 ${f.line} 行`,` line ${f.line}`)):''}</li>`).join('')}</ul>`;
+  return `<ul class="bundle-secret-findings">${findings.map(f=>`<li><b>${escapeHTML(bundleTypeLabel(f.assetType))}</b> <code>${escapeHTML(f.assetId)}</code> · <code>${escapeHTML(f.field)}</code>${f.line?escapeHTML(lfT(` 第 ${f.line} 行`,` line ${f.line}`,` dòng ${f.line}`)):''}</li>`).join('')}</ul>`;
 }
 // The server never echoes the secret itself, only where it is.
 function showBundleSecretFindings(findings){
   return afOpenDialog(modal=>{
-    $('#confirmTitle').textContent=lfT('包含明文密钥，无法导出','Bundle contains literal secrets');
-    $('#confirmMessage').textContent=lfT('以下位置包含疑似密钥。请改为 ${secret:NAME} 引用或删除后再导出。','These places look like literal secrets. Replace them with a ${secret:NAME} reference or remove them, then export again.');
+    $('#confirmTitle').textContent=lfT('包含明文密钥，无法导出','Bundle contains literal secrets','Gói chứa bí mật dạng văn bản, không thể xuất');
+    $('#confirmMessage').textContent=lfT('以下位置包含疑似密钥。请改为 ${secret:NAME} 引用或删除后再导出。','These places look like literal secrets. Replace them with a ${secret:NAME} reference or remove them, then export again.','Các vị trí sau có vẻ chứa bí mật dạng văn bản. Hãy thay bằng tham chiếu ${secret:NAME} hoặc xóa đi, rồi xuất lại.');
     const ok=$('#confirmOkBtn');
-    ok.textContent=lfT('知道了','OK');
+    ok.textContent=lfT('知道了','OK','Đã hiểu');
     ok.className='button primary';
     $('#confirmCancelBtn').hidden=true;
     setConfirmIcon('danger','alert');

@@ -204,7 +204,11 @@ var bundleSecretPatterns = []bundleSecretPattern{
 	{"aws-access-key", regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`)},
 	{"slack-token", regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9\-]{10,}`)},
 	{"bearer-token", regexp.MustCompile(`\bBearer\s+[A-Za-z0-9\-._~+/]{20,}=*`)},
-	{"credential-assignment", regexp.MustCompile(`(?i)\b(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key)\s*[=:]\s*["']?([^\s"'$<{}\[\]()]{8,})`)},
+	// A password in URL userinfo: scheme://user:password@host.
+	{"url-credentials", regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.\-]*://[^\s/:@]*:([^\s/@]{3,})@`)},
+	// Keys may carry a prefix: access_token=, --client_secret=, auth_token:,
+	// "apiKey": "...".
+	{"credential-assignment", regexp.MustCompile(`(?i)(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key)["']?\s*[=:]\s*["']?([^\s"'$<{}\[\]()&,;]{8,})`)},
 }
 
 // ScanBundleSecrets looks for literal credentials in every string of the
@@ -272,6 +276,9 @@ func scanBundleText(ref BundleItemRef, field, text string) []BundleSecretFinding
 			}
 			if p.kind == "credential-assignment" && !strings.ContainsAny(m[1], "0123456789") {
 				continue // "token: required" style prose, not a literal value
+			}
+			if p.kind == "url-credentials" && strings.HasPrefix(m[1], "${") {
+				continue // ${secret:NAME} reference
 			}
 			finding := BundleSecretFinding{AssetType: ref.Type, AssetID: ref.ID, Field: field, Kind: p.kind}
 			if strings.Contains(text, "\n") {

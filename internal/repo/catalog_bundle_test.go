@@ -3,6 +3,7 @@ package repo
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"agentflow/internal/domain"
@@ -82,6 +83,13 @@ func TestBundleClosureFollowsNestedLOOPsAgentsAndAssets(t *testing.T) {
 	if !slices.Contains(devDeps, domain.BundleDependency{Type: "rule", ID: "missing-rule", External: true}) || !slices.Contains(devDeps, domain.BundleDependency{Type: "mcp", ID: "gh"}) {
 		t.Fatalf("dev deps = %+v", devDeps)
 	}
+	if len(src.Files) != 0 {
+		t.Fatalf("closure must not read file contents: %v", src.Files)
+	}
+	if got := src.EstimatedFileBytes(); got != 24 {
+		t.Fatalf("estimated file bytes = %d", got)
+	}
+	s.LoadBundleFiles(&src)
 	if string(src.Files[domain.BundleItemRef{Type: "skill", ID: "sk1"}]["bin/run.sh"]) != "#!/bin/sh\necho hi\n" {
 		t.Fatalf("skill files = %v", src.Files)
 	}
@@ -161,5 +169,86 @@ func TestBundleClosureGenericTemplateAndMissingItem(t *testing.T) {
 	var be *domain.BundleError
 	if !errors.As(err, &be) || be.Code != domain.BundleErrItemNotFound || len(be.Items) != 1 || be.Items[0].ID != "nope" {
 		t.Fatalf("missing item err = %v", err)
+	}
+}
+
+func TestBundleClosureGenericLOOPGlobalRulesStayInExportProject(t *testing.T) {
+	s := bundleTestStore(t)
+	if err := SeedTestGenericTemplates(s); err != nil {
+		t.Fatal(err)
+	}
+	wfID := GenericProductDeliveryWorkflowID
+	for _, rule := range []domain.RuleDefinition{
+		{ID: "gen-p1", Name: "p1", ProjectID: "p1", Content: "x", Global: true, WorkflowIDs: []string{wfID}},
+		{ID: "gen-p2", Name: "p2", ProjectID: "p2", Content: "x", Global: true, WorkflowIDs: []string{wfID}},
+		{ID: "gen-shared", Name: "shared", ProjectID: "p2", Shared: true, Content: "x", Global: true, WorkflowIDs: []string{wfID}},
+	} {
+		if err := s.PutRule(rule); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rules := func(project string) []string {
+		src, err := s.BundleClosure([]domain.BundleItemRef{{Type: "workflow", ID: wfID}}, BundleClosureOptions{IncludeDependencies: true, ProjectID: project})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, r := range src.Rules {
+			if strings.HasPrefix(r.ID, "gen-") {
+				out = append(out, r.ID)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	if got := rules("p1"); !slices.Equal(got, []string{"gen-p1", "gen-shared"}) {
+		t.Fatalf("p1 rules = %v", got)
+	}
+	if got := rules(""); !slices.Equal(got, []string{"gen-shared"}) {
+		t.Fatalf("no-project rules = %v", got)
+	}
+}
+
+func TestBundleClosureRejectsConflictingDefinitions(t *testing.T) {
+	s := bundleTestStore(t)
+	// An agent in p2 uses MCP key "gh", which resolves to the p2 server,
+	// while the p1 agent "dev" resolves the same key to the p1 server.
+	if err := s.PutAgent(domain.AgentDefinition{ID: "ops", Name: "Ops", ProjectID: "p2", MCPServers: []string{"gh"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.BundleClosure([]domain.BundleItemRef{{Type: "agent", ID: "dev"}, {Type: "agent", ID: "ops"}}, BundleClosureOptions{IncludeDependencies: true})
+	var be *domain.BundleError
+	if !errors.As(err, &be) || be.Code != domain.BundleErrConflict || len(be.Items) != 1 || be.Items[0] != (domain.BundleItemRef{Type: "mcp", ID: "gh"}) {
+		t.Fatalf("mcp conflict err = %v", err)
+	}
+	// A root rule resolved by ID and the same ID resolved as a template rule
+	// for a role in another project are different definitions.
+	if err := SeedTestGenericTemplates(s); err != nil {
+		t.Fatal(err)
+	}
+	templates := s.GenericTemplates()
+	var templateRule string
+	for _, tpl := range templates {
+		if len(tpl.Rules) > 0 {
+			templateRule = tpl.Rules[0].ID
+			break
+		}
+	}
+	if templateRule == "" {
+		t.Skip("no template rule in seeded templates")
+	}
+	if err := s.PutRule(domain.RuleDefinition{ID: templateRule, Name: "Shadow", ProjectID: "p1", Content: "project copy"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutAgent(domain.AgentDefinition{ID: "p2role", Name: "P2", ProjectID: "p2", Rules: []string{templateRule}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.BundleClosure([]domain.BundleItemRef{{Type: "rule", ID: templateRule}, {Type: "agent", ID: "p2role"}}, BundleClosureOptions{IncludeDependencies: true})
+	if !errors.As(err, &be) || be.Code != domain.BundleErrConflict {
+		t.Fatalf("rule conflict err = %v", err)
+	}
+	// The same definition reached twice is not a conflict.
+	if _, err := s.BundleClosure([]domain.BundleItemRef{{Type: "rule", ID: "r1"}, {Type: "agent", ID: "dev"}}, BundleClosureOptions{IncludeDependencies: true}); err != nil {
+		t.Fatalf("same definition twice: %v", err)
 	}
 }

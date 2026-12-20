@@ -31,7 +31,9 @@ type bundleExportRequest struct {
 // access to every asset in the bundle, not write access.
 func (h *bundleHandlers) export(c *gin.Context) {
 	var req bundleExportRequest
-	if !decode(c, &req) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, defaultJSONBodyLimit)
+	if err := json.NewDecoder(c.Request.Body).Decode(&req); err != nil {
+		bundleError(c, http.StatusBadRequest, &domain.BundleError{Code: domain.BundleErrInvalidRequest, Message: "invalid request body: " + err.Error()})
 		return
 	}
 	items, msg := normalizeBundleItems(req.Items)
@@ -42,7 +44,7 @@ func (h *bundleHandlers) export(c *gin.Context) {
 	includeDeps := req.IncludeDependencies == nil || *req.IncludeDependencies
 	projectID := strings.TrimSpace(req.ProjectID)
 	if projectID != "" && !h.projectReadable(c, projectID) {
-		c.JSON(http.StatusNotFound, gin.H{"error": projectNotFoundMessage})
+		bundleError(c, http.StatusNotFound, &domain.BundleError{Code: domain.BundleErrItemNotFound, Message: projectNotFoundMessage})
 		return
 	}
 	mcpVisible := h.bundleMCPVisible(c)
@@ -59,6 +61,12 @@ func (h *bundleHandlers) export(c *gin.Context) {
 		})
 		return
 	}
+	// Refuse oversized exports before reading any file content.
+	if src.EstimatedFileBytes() > domain.BundleMaxBytes {
+		bundleError(c, http.StatusRequestEntityTooLarge, bundleTooLarge())
+		return
+	}
+	h.repo.LoadBundleFiles(&src)
 	bundle, err := domain.BuildBundle(src, domain.BuildBundleOptions{ExportedAt: time.Now()})
 	if err != nil {
 		h.respondBundleError(c, err)
@@ -70,7 +78,7 @@ func (h *bundleHandlers) export(c *gin.Context) {
 		return
 	}
 	if len(raw) > domain.BundleMaxBytes {
-		bundleError(c, http.StatusRequestEntityTooLarge, &domain.BundleError{Code: domain.BundleErrTooLarge, Message: "bundle exceeds the 64 MiB limit"})
+		bundleError(c, http.StatusRequestEntityTooLarge, bundleTooLarge())
 		return
 	}
 	if c.Query("download") == "1" {
@@ -169,8 +177,14 @@ func (h *bundleHandlers) respondBundleError(c *gin.Context, err error) {
 		status = http.StatusUnprocessableEntity
 	case domain.BundleErrTooLarge:
 		status = http.StatusRequestEntityTooLarge
+	case domain.BundleErrConflict:
+		status = http.StatusConflict
 	}
 	bundleError(c, status, be)
+}
+
+func bundleTooLarge() *domain.BundleError {
+	return &domain.BundleError{Code: domain.BundleErrTooLarge, Message: "bundle exceeds the 64 MiB limit"}
 }
 
 func bundleError(c *gin.Context, status int, be *domain.BundleError) {

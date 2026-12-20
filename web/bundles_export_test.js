@@ -120,6 +120,9 @@ const bundle = { formatVersion: 1, kind: 'loopforge.bundle', manifest: { assets:
   env = setup({ lang: 'vi', apiResult: Object.assign(new Error('missing'), { code: 'bundle_item_not_found', status: 404, body: { items: [{ type: 'rule', id: 'r9' }] } }) });
   await env.context.openBundleExportDialog([{ type: 'rule', id: 'r9' }]);
   assert.deepEqual(env.calls.toasts[1], ['Không tìm thấy tài sản: Quy tắc r9', 'err']);
+  env = setup({ lang: 'vi', apiResult: Object.assign(new Error('conflict'), { code: 'bundle_conflict', status: 409, body: { items: [{ type: 'mcp', id: 'gh' }] } }) });
+  await env.context.openBundleExportDialog([{ type: 'agent', id: 'a' }, { type: 'agent', id: 'b' }]);
+  assert.match(env.calls.toasts[1][0], /^Các định nghĩa khác nhau dùng chung một ID trong gói: .+ gh\. Hãy xuất riêng\.$/);
   env = setup({ lang: 'vi', apiResult: secretErr });
   await env.context.openBundleExportDialog([{ type: 'workflow', id: 'wf' }]);
   assert.equal(env.calls.dialogs[1].title, 'Gói chứa bí mật dạng văn bản, không thể xuất');

@@ -41,6 +41,7 @@ const (
 	BundleErrForbidden             = "bundle_forbidden"
 	BundleErrSecretDetected        = "bundle_secret_detected"
 	BundleErrTooLarge              = "bundle_too_large"
+	BundleErrConflict              = "bundle_conflict"
 	BundleErrFormatUnsupported     = "bundle_format_unsupported"
 	BundleErrChecksumMismatch      = "bundle_checksum_mismatch"
 	BundleErrAssetChecksumMismatch = "bundle_asset_checksum_mismatch"
@@ -296,6 +297,28 @@ type BundleSources struct {
 	MCPAliases map[string]string
 	// Files holds binary file contents by asset (path -> bytes).
 	Files map[BundleItemRef]map[string][]byte
+}
+
+// EstimatedFileBytes is the encoded size of the files listed by the skills
+// and MCP servers of src (base64 grows content by 4/3), so an export can be
+// refused before any file content is read.
+func (src BundleSources) EstimatedFileBytes() int64 {
+	var raw int64
+	for _, s := range src.Skills {
+		for _, f := range s.FileRefs {
+			if f.Size > 0 {
+				raw += f.Size
+			}
+		}
+	}
+	for _, s := range src.MCPServers {
+		for _, f := range s.FileRefs {
+			if f.Size > 0 {
+				raw += f.Size
+			}
+		}
+	}
+	return (raw + 2) / 3 * 4
 }
 
 // BundleMCPID is the bundle ID of an MCP server: its logical key, so the

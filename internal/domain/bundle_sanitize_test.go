@@ -113,6 +113,11 @@ func TestScanBundleSecrets(t *testing.T) {
 		"xoxb" + "-1234567890-abcdef",
 		"curl -H 'Authorization: " + "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6',",
 		"password=" + "hunter2hunter2",
+		"https://api.example.com/v1?access_token=" + "abcd1234efgh5678",
+		"run --client_secret=" + "s3cr3tvalue99",
+		"auth_token: " + "abcd1234efgh",
+		`{"apiKey": "` + `k3y-1234567890"}`,
+		"git clone https://user:" + "p4ssw0rd1234@git.example.com/repo.git",
 	}
 	for _, text := range positives {
 		if got := scanBundleText(BundleItemRef{"agent", "a"}, "prompt", text); len(got) != 1 {
@@ -126,6 +131,10 @@ func TestScanBundleSecrets(t *testing.T) {
 		"token=${{ secrets.GITHUB_TOKEN }}",
 		"Use the GitHub API to list issues.",
 		"sk-short",
+		"https://user:${secret:GIT_PASSWORD}@git.example.com/repo.git",
+		"http://localhost:8080/path@v2",
+		"max_tokens: 100000000",
+		"https://api.example.com/v1?access_token=${secret:API_TOKEN}",
 	}
 	for _, text := range negatives {
 		if got := scanBundleText(BundleItemRef{"agent", "a"}, "prompt", text); len(got) != 0 {

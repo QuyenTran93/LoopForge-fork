@@ -3351,8 +3351,19 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BundleError"
+        "409":
+          description: >-
+            Two different definitions resolve to the same bundle asset, e.g.
+            MCP servers of two projects sharing one key (code bundle_conflict,
+            items names the asset); export them separately
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
         "413":
-          description: Bundle larger than 64 MiB (code bundle_too_large)
+          description: >-
+            Bundle larger than 64 MiB (code bundle_too_large); checked from the
+            file manifest before file contents are read
           content:
             application/json:
               schema:
@@ -5970,7 +5981,7 @@ components:
       type: object
       required: [code, error]
       properties:
-        code: {type: string, enum: [bundle_invalid_request, bundle_item_not_found, bundle_forbidden, bundle_secret_detected, bundle_too_large, bundle_format_unsupported, bundle_checksum_mismatch, bundle_asset_checksum_mismatch]}
+        code: {type: string, enum: [bundle_invalid_request, bundle_item_not_found, bundle_forbidden, bundle_secret_detected, bundle_too_large, bundle_conflict, bundle_format_unsupported, bundle_checksum_mismatch, bundle_asset_checksum_mismatch]}
         error: {type: string}
         items:
           type: array

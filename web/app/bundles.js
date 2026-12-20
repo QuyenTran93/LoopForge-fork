@@ -82,6 +82,7 @@ function bundleExportErrorMessage(err){
     case 'bundle_item_not_found':return refs
       ?lfT(`资产不存在：${refs}`,`Asset not found: ${refs}`,`Không tìm thấy tài sản: ${refs}`)
       :lfT('资产不存在','Asset not found','Không tìm thấy tài sản');
+    case 'bundle_conflict':return lfT(`不同定义使用了同一资产 ID：${refs}，请分开导出`,`Different definitions share one bundle ID: ${refs}. Export them separately.`,`Các định nghĩa khác nhau dùng chung một ID trong gói: ${refs}. Hãy xuất riêng.`);
     case 'bundle_too_large':return lfT('资产包超过 64 MiB 上限','The bundle exceeds the 64 MiB limit','Gói vượt quá giới hạn 64 MiB');
     default:return err.message||lfT('导出失败','Export failed','Xuất thất bại');
   }

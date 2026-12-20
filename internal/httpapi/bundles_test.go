@@ -219,6 +219,47 @@ func TestBundleExportErrors(t *testing.T) {
 	if w = env.export("", `{"items":[{"type":"workflow","id":"wf-main"}]}`); w.Code != http.StatusUnauthorized {
 		t.Fatalf("anonymous: %d", w.Code)
 	}
+	// Every error path carries a BundleError code.
+	w = env.export("owner", `{"items":`)
+	if w.Code != http.StatusBadRequest || decodeBundleError(t, w).Code != domain.BundleErrInvalidRequest {
+		t.Fatalf("malformed body: %d %s", w.Code, w.Body.String())
+	}
+	w = env.export("outsider", `{"items":[{"type":"workflow","id":"wf-open"}],"projectId":"proj-confidential"}`)
+	if w.Code != http.StatusNotFound || decodeBundleError(t, w).Code != domain.BundleErrItemNotFound {
+		t.Fatalf("unreadable project: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// The size limit applies before any file content is read: a skill whose
+// file manifest exceeds 64 MiB is refused with 413.
+func TestBundleExportRefusesOversizedFilesBeforeLoading(t *testing.T) {
+	env := newBundleTestEnv(t)
+	skill, _ := env.s.Skill("skill-tool")
+	skill.FileRefs = []domain.SkillFileRef{{Path: "bin/tool", Size: domain.BundleMaxBytes, Mode: 0o755}}
+	payload, _ := json.Marshal(skill)
+	if err := env.s.DB.Table("skills").Where("id = ?", "skill-tool").Update("payload", payload).Error; err != nil {
+		t.Fatal(err)
+	}
+	w := env.export("owner", `{"items":[{"type":"skill","id":"skill-tool"}]}`)
+	if w.Code != http.StatusRequestEntityTooLarge || decodeBundleError(t, w).Code != domain.BundleErrTooLarge {
+		t.Fatalf("oversized: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// Two MCP servers that share one logical key cannot both travel as mcp/<key>.
+func TestBundleExportRejectsConflictingDefinitions(t *testing.T) {
+	env := newBundleTestEnv(t)
+	if err := env.s.PutMCPServer(domain.MCPServerDefinition{ID: "mcp-custom-tracker-project-open", Key: "tracker", Name: "Tracker open", Scope: "project", ProjectID: "open", Transport: "http", URL: "https://open.example/mcp"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.s.PutAgent(domain.AgentDefinition{ID: "agent-open", Name: "Open", ProjectID: "open", Prompt: "Work.", MCPServers: []string{"tracker"}}); err != nil {
+		t.Fatal(err)
+	}
+	w := env.export("owner", `{"items":[{"type":"agent","id":"agent-dev"},{"type":"agent","id":"agent-open"}]}`)
+	be := decodeBundleError(t, w)
+	if w.Code != http.StatusConflict || be.Code != domain.BundleErrConflict || len(be.Items) != 1 || be.Items[0] != (domain.BundleItemRef{Type: "mcp", ID: "tracker"}) {
+		t.Fatalf("conflict: %d %s", w.Code, w.Body.String())
+	}
 }
 
 func TestBundleExportRejectsSecretInPrompt(t *testing.T) {

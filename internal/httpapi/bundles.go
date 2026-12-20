@@ -61,12 +61,21 @@ func (h *bundleHandlers) export(c *gin.Context) {
 		})
 		return
 	}
-	// Refuse oversized exports before reading any file content.
-	if src.EstimatedFileBytes() > domain.BundleMaxBytes {
+	// Refuse oversized exports before reading any file content. The size
+	// comes from the stored file rows, not the client-writable fileRefs.
+	fileBytes, err := h.repo.BundleFileBytes(src)
+	if err != nil {
+		respond(c, err)
+		return
+	}
+	if fileBytes > domain.BundleMaxBytes {
 		bundleError(c, http.StatusRequestEntityTooLarge, bundleTooLarge())
 		return
 	}
-	h.repo.LoadBundleFiles(&src)
+	if err := h.repo.LoadBundleFiles(&src, domain.BundleMaxBytes); err != nil {
+		h.respondBundleError(c, err)
+		return
+	}
 	bundle, err := domain.BuildBundle(src, domain.BuildBundleOptions{ExportedAt: time.Now()})
 	if err != nil {
 		h.respondBundleError(c, err)

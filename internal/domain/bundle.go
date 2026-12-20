@@ -299,24 +299,11 @@ type BundleSources struct {
 	Files map[BundleItemRef]map[string][]byte
 }
 
-// EstimatedFileBytes is the encoded size of the files listed by the skills
-// and MCP servers of src (base64 grows content by 4/3), so an export can be
-// refused before any file content is read.
-func (src BundleSources) EstimatedFileBytes() int64 {
-	var raw int64
-	for _, s := range src.Skills {
-		for _, f := range s.FileRefs {
-			if f.Size > 0 {
-				raw += f.Size
-			}
-		}
-	}
-	for _, s := range src.MCPServers {
-		for _, f := range s.FileRefs {
-			if f.Size > 0 {
-				raw += f.Size
-			}
-		}
+// BundleBase64Size is the encoded size of raw file bytes in a bundle
+// (base64 grows content by 4/3).
+func BundleBase64Size(raw int64) int64 {
+	if raw <= 0 {
+		return 0
 	}
 	return (raw + 2) / 3 * 4
 }

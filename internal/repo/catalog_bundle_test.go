@@ -86,10 +86,12 @@ func TestBundleClosureFollowsNestedLOOPsAgentsAndAssets(t *testing.T) {
 	if len(src.Files) != 0 {
 		t.Fatalf("closure must not read file contents: %v", src.Files)
 	}
-	if got := src.EstimatedFileBytes(); got != 24 {
-		t.Fatalf("estimated file bytes = %d", got)
+	if got, err := s.BundleFileBytes(src); err != nil || got != 24 {
+		t.Fatalf("bundle file bytes = %d, %v", got, err)
 	}
-	s.LoadBundleFiles(&src)
+	if err := s.LoadBundleFiles(&src, domain.BundleMaxBytes); err != nil {
+		t.Fatal(err)
+	}
 	if string(src.Files[domain.BundleItemRef{Type: "skill", ID: "sk1"}]["bin/run.sh"]) != "#!/bin/sh\necho hi\n" {
 		t.Fatalf("skill files = %v", src.Files)
 	}
@@ -250,5 +252,70 @@ func TestBundleClosureRejectsConflictingDefinitions(t *testing.T) {
 	// The same definition reached twice is not a conflict.
 	if _, err := s.BundleClosure([]domain.BundleItemRef{{Type: "rule", ID: "r1"}, {Type: "agent", ID: "dev"}}, BundleClosureOptions{IncludeDependencies: true}); err != nil {
 		t.Fatalf("same definition twice: %v", err)
+	}
+}
+
+// Role rules and skills bind like the engine's resolveAssets: only a stored
+// asset of the role's project or a shared one. A platform-wide or other
+// project copy does not bind inside a project and the reference is external
+// unless a template asset with that ID exists.
+func TestBundleClosureRoleAssetsFollowEngineVisibility(t *testing.T) {
+	s := bundleTestStore(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.PutRule(domain.RuleDefinition{ID: "r-platform", Name: "Platform", Content: "platform"}))
+	must(s.PutRule(domain.RuleDefinition{ID: "r-p2", Name: "P2", ProjectID: "p2", Content: "p2"}))
+	must(s.PutRule(domain.RuleDefinition{ID: "r-shared", Name: "Shared", ProjectID: "p2", Shared: true, Content: "shared"}))
+	must(s.PutSkill(domain.SkillDefinition{ID: "s-platform", Name: "Platform", Content: "platform"}))
+	must(s.PutSkill(domain.SkillDefinition{ID: "s-p2", Name: "P2", ProjectID: "p2", Content: "p2"}))
+	must(s.PutAgent(domain.AgentDefinition{ID: "role", Name: "Role", ProjectID: "p1",
+		Rules: []string{"r1", "r-platform", "r-p2", "r-shared"}, Skills: []string{"sk1", "s-platform", "s-p2"}}))
+	src, err := s.BundleClosure([]domain.BundleItemRef{{Type: "agent", ID: "role"}}, BundleClosureOptions{IncludeDependencies: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := bundleIDs(src), []string{"agent/role", "rule/r-shared", "rule/r1", "skill/sk1"}; !slices.Equal(got, want) {
+		t.Fatalf("closure = %v\nwant %v", got, want)
+	}
+	deps := src.DependsOn[domain.BundleItemRef{Type: "agent", ID: "role"}]
+	for _, d := range []domain.BundleDependency{
+		{Type: "rule", ID: "r-platform", External: true}, {Type: "rule", ID: "r-p2", External: true},
+		{Type: "skill", ID: "s-platform", External: true}, {Type: "skill", ID: "s-p2", External: true},
+	} {
+		if !slices.Contains(deps, d) {
+			t.Fatalf("deps %+v missing %+v", deps, d)
+		}
+	}
+	// Selected directly, the rule is exported whatever its project.
+	src, err = s.BundleClosure([]domain.BundleItemRef{{Type: "rule", ID: "r-p2"}}, BundleClosureOptions{})
+	if err != nil || len(src.Rules) != 1 || src.Rules[0].ProjectID != "p2" {
+		t.Fatalf("root rule = %+v, %v", src.Rules, err)
+	}
+}
+
+// The export size comes from the stored file rows, not the payload fileRefs,
+// and loading stops once the limit is passed.
+func TestBundleFileBytesUsesStoredRows(t *testing.T) {
+	s := bundleTestStore(t)
+	skill, _ := s.Skill("sk1")
+	skill.FileRefs = nil
+	src := domain.BundleSources{Skills: []domain.SkillDefinition{skill}}
+	if got, err := s.BundleFileBytes(src); err != nil || got != 24 {
+		t.Fatalf("bundle file bytes = %d, %v", got, err)
+	}
+	if err := s.LoadBundleFiles(&src, 8); err == nil {
+		t.Fatal("load over the limit should fail")
+	} else {
+		var be *domain.BundleError
+		if !errors.As(err, &be) || be.Code != domain.BundleErrTooLarge {
+			t.Fatalf("load err = %v", err)
+		}
+	}
+	if err := s.LoadBundleFiles(&src, domain.BundleMaxBytes); err != nil || len(src.Files[domain.BundleItemRef{Type: "skill", ID: "sk1"}]) != 1 {
+		t.Fatalf("files = %v, %v", src.Files, err)
 	}
 }

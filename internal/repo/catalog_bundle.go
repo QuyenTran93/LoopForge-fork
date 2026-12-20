@@ -112,7 +112,7 @@ func (r *CatalogRepo) BundleClosure(items []domain.BundleItemRef, opts BundleClo
 		var def any
 		ok := domain.ValidBundleAssetType(ref.Type)
 		if ok {
-			def, ok = res.resolve(ref, "", nil)
+			def, ok = res.resolve(ref, "", nil, true)
 		}
 		if !ok {
 			missing = append(missing, ref)
@@ -162,7 +162,7 @@ func (r *CatalogRepo) BundleClosure(items []domain.BundleItemRef, opts BundleClo
 					continue
 				}
 				added[ref] = true
-				def, ok := res.resolve(ref, project, &wf)
+				def, ok := res.resolve(ref, project, &wf, false)
 				if !ok {
 					deps = append(deps, domain.BundleDependency{Type: ref.Type, ID: ref.ID, External: true})
 					continue
@@ -194,7 +194,7 @@ func (r *CatalogRepo) BundleClosure(items []domain.BundleItemRef, opts BundleClo
 			}
 			for _, id := range agent.Rules {
 				ref := domain.BundleItemRef{Type: domain.BundleAssetRule, ID: strings.TrimSpace(id)}
-				if rule, ok := res.rule(ref.ID, project); ok {
+				if rule, ok := res.rule(ref.ID, project, false); ok {
 					follow(ref, rule, project)
 				} else {
 					deps = append(deps, domain.BundleDependency{Type: ref.Type, ID: ref.ID, External: true})
@@ -202,7 +202,7 @@ func (r *CatalogRepo) BundleClosure(items []domain.BundleItemRef, opts BundleClo
 			}
 			for _, id := range agent.Skills {
 				ref := domain.BundleItemRef{Type: domain.BundleAssetSkill, ID: strings.TrimSpace(id)}
-				if skill, ok := res.skill(ref.ID, project); ok {
+				if skill, ok := res.skill(ref.ID, project, false); ok {
 					follow(ref, skill, project)
 				} else {
 					deps = append(deps, domain.BundleDependency{Type: ref.Type, ID: ref.ID, External: true})
@@ -250,28 +250,74 @@ func (r *CatalogRepo) BundleClosure(items []domain.BundleItemRef, opts BundleClo
 	return src, nil
 }
 
+// BundleFileBytes is the base64-encoded size of every stored file of the
+// skills and MCP servers in src. It sums the server-computed size column of
+// the file tables, never the client-writable fileRefs of the payloads, so an
+// export can be refused before any file content is read.
+func (r *CatalogRepo) BundleFileBytes(src domain.BundleSources) (int64, error) {
+	var raw int64
+	sum := func(table, column string, ids []string) error {
+		if len(ids) == 0 {
+			return nil
+		}
+		var total int64
+		if err := r.DB.Table(table).Where(column+" IN ?", ids).Select("COALESCE(SUM(size),0)").Scan(&total).Error; err != nil {
+			return err
+		}
+		raw += total
+		return nil
+	}
+	skillIDs := make([]string, 0, len(src.Skills))
+	for _, s := range src.Skills {
+		skillIDs = append(skillIDs, s.ID)
+	}
+	mcpIDs := make([]string, 0, len(src.MCPServers))
+	for _, s := range src.MCPServers {
+		mcpIDs = append(mcpIDs, s.ID)
+	}
+	if err := sum("skill_files", "skill_id", skillIDs); err != nil {
+		return 0, err
+	}
+	if err := sum("mcp_files", "mcp_id", mcpIDs); err != nil {
+		return 0, err
+	}
+	return domain.BundleBase64Size(raw), nil
+}
+
 // LoadBundleFiles reads the file contents of the skills and MCP servers in
-// src. Call it after the access and size checks.
-func (r *CatalogRepo) LoadBundleFiles(src *domain.BundleSources) {
+// src. Call it after the access check and BundleFileBytes. Files are read
+// from the file tables whatever the payload fileRefs say, one asset at a
+// time; once the encoded total passes limit it stops with
+// BundleErrTooLarge (files can change between the size check and the read).
+func (r *CatalogRepo) LoadBundleFiles(src *domain.BundleSources, limit int64) error {
 	if src.Files == nil {
 		src.Files = map[domain.BundleItemRef]map[string][]byte{}
 	}
-	for _, skill := range src.Skills {
-		if len(skill.FileRefs) == 0 {
-			continue
+	var raw int64
+	add := func(ref domain.BundleItemRef, files map[string][]byte) error {
+		if len(files) == 0 {
+			return nil
 		}
-		if files := r.SkillFileContents(skill.ID); len(files) > 0 {
-			src.Files[domain.BundleItemRef{Type: domain.BundleAssetSkill, ID: skill.ID}] = files
+		for _, content := range files {
+			raw += int64(len(content))
+		}
+		if limit > 0 && domain.BundleBase64Size(raw) > limit {
+			return &domain.BundleError{Code: domain.BundleErrTooLarge, Message: "bundle exceeds the 64 MiB limit"}
+		}
+		src.Files[ref] = files
+		return nil
+	}
+	for _, skill := range src.Skills {
+		if err := add(domain.BundleItemRef{Type: domain.BundleAssetSkill, ID: skill.ID}, r.SkillFileContents(skill.ID)); err != nil {
+			return err
 		}
 	}
 	for _, server := range src.MCPServers {
-		if len(server.FileRefs) == 0 {
-			continue
-		}
-		if files := r.MCPFileContents(server.ID); len(files) > 0 {
-			src.Files[domain.BundleItemRef{Type: domain.BundleAssetMCP, ID: domain.BundleMCPID(server)}] = files
+		if err := add(domain.BundleItemRef{Type: domain.BundleAssetMCP, ID: domain.BundleMCPID(server)}, r.MCPFileContents(server.ID)); err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
 func bundleConflict(ref domain.BundleItemRef) *domain.BundleError {
@@ -302,16 +348,18 @@ func bundleFirstNonEmpty(values ...string) string {
 }
 
 // resolve looks up a reference in the context of the referencing asset.
-func (b *bundleResolver) resolve(ref domain.BundleItemRef, project string, parent *domain.WorkflowDefinition) (any, bool) {
+// Roots (parent == nil, project == "") are the caller's own selection and
+// resolve by ID.
+func (b *bundleResolver) resolve(ref domain.BundleItemRef, project string, parent *domain.WorkflowDefinition, root bool) (any, bool) {
 	switch ref.Type {
 	case domain.BundleAssetWorkflow:
 		return b.r.Workflow(ref.ID)
 	case domain.BundleAssetAgent:
 		return b.agent(ref.ID, parent)
 	case domain.BundleAssetRule:
-		return b.rule(ref.ID, project)
+		return b.rule(ref.ID, project, root)
 	case domain.BundleAssetSkill:
-		return b.skill(ref.ID, project)
+		return b.skill(ref.ID, project, root)
 	}
 	return nil, false
 }
@@ -356,10 +404,13 @@ func (b *bundleResolver) genericAgent(id string) (domain.AgentDefinition, bool) 
 	return domain.AgentDefinition{}, false
 }
 
-// rule resolves a role rule as the engine does: a stored rule visible to the
-// project, else the template rule with that ID.
-func (b *bundleResolver) rule(id, project string) (domain.RuleDefinition, bool) {
-	if v, ok := b.r.Rule(id); ok && (project == "" || v.ProjectID == project || v.Shared || v.ProjectID == "") {
+// rule resolves a role rule exactly as the engine does (resolveAssets): a
+// stored rule of the project or a shared one, else the template rule with
+// that ID. A stored rule of another project, or a platform-wide rule when the
+// role runs inside a project, does not bind; without a template rule the
+// reference stays external. root selects a rule by ID regardless of project.
+func (b *bundleResolver) rule(id, project string, root bool) (domain.RuleDefinition, bool) {
+	if v, ok := b.r.Rule(id); ok && (root || v.ProjectID == project || v.Shared) {
 		return v, true
 	}
 	for _, template := range b.genericTemplates() {
@@ -372,8 +423,9 @@ func (b *bundleResolver) rule(id, project string) (domain.RuleDefinition, bool) 
 	return domain.RuleDefinition{}, false
 }
 
-func (b *bundleResolver) skill(id, project string) (domain.SkillDefinition, bool) {
-	if v, ok := b.r.Skill(id); ok && (project == "" || v.ProjectID == project || v.Shared || v.ProjectID == "") {
+// skill resolves a role skill with the engine's visibility, like rule.
+func (b *bundleResolver) skill(id, project string, root bool) (domain.SkillDefinition, bool) {
+	if v, ok := b.r.Skill(id); ok && (root || v.ProjectID == project || v.Shared) {
 		return v, true
 	}
 	for _, template := range b.genericTemplates() {

@@ -230,19 +230,34 @@ func TestBundleExportErrors(t *testing.T) {
 	}
 }
 
-// The size limit applies before any file content is read: a skill whose
-// file manifest exceeds 64 MiB is refused with 413.
+// The size limit applies before any file content is read and comes from the
+// stored file rows: a skill whose payload fileRefs under-report the size
+// (fileRefs are client-writable) is still refused with 413.
 func TestBundleExportRefusesOversizedFilesBeforeLoading(t *testing.T) {
 	env := newBundleTestEnv(t)
 	skill, _ := env.s.Skill("skill-tool")
-	skill.FileRefs = []domain.SkillFileRef{{Path: "bin/tool", Size: domain.BundleMaxBytes, Mode: 0o755}}
+	skill.FileRefs = []domain.SkillFileRef{{Path: "bin/tool", Size: 1, Mode: 0o755}}
 	payload, _ := json.Marshal(skill)
 	if err := env.s.DB.Table("skills").Where("id = ?", "skill-tool").Update("payload", payload).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Stand in for a large stored file without allocating 64 MiB: the size
+	// column is what the server computed when the file was written.
+	if err := env.s.DB.Table("skill_files").Where("skill_id = ?", "skill-tool").Update("size", int64(domain.BundleMaxBytes)).Error; err != nil {
 		t.Fatal(err)
 	}
 	w := env.export("owner", `{"items":[{"type":"skill","id":"skill-tool"}]}`)
 	if w.Code != http.StatusRequestEntityTooLarge || decodeBundleError(t, w).Code != domain.BundleErrTooLarge {
 		t.Fatalf("oversized: %d %s", w.Code, w.Body.String())
+	}
+	// Clearing fileRefs does not hide the stored files either.
+	skill.FileRefs = nil
+	payload, _ = json.Marshal(skill)
+	if err := env.s.DB.Table("skills").Where("id = ?", "skill-tool").Update("payload", payload).Error; err != nil {
+		t.Fatal(err)
+	}
+	if w := env.export("owner", `{"items":[{"type":"skill","id":"skill-tool"}]}`); w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized without fileRefs: %d %s", w.Code, w.Body.String())
 	}
 }
 

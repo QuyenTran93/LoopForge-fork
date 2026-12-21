@@ -1284,10 +1284,16 @@ func (r *RunsRepo) writeRunOnce(run domain.Run, lockKey string, guard ...runWrit
 }
 
 func (r *RunsRepo) persistRun(tx *gorm.DB, run domain.Run, current runRow) error {
+	// gorm does not scan into the unexported fields, so logs/telemetry/
+	// events stay zero and every write re-upserts (idempotently) all rows;
+	// callers rely on that (events replaced in place are re-enqueued).
+	// StoredEvents is the real stored event count, used only to find the
+	// events new to this write for the action card outbox.
 	var cur struct {
-		logs      int64
-		telemetry int64
-		events    int64
+		logs         int64
+		telemetry    int64
+		events       int64
+		StoredEvents int64 `gorm:"column:events"`
 	}
 	if current.ID != "" {
 		if err := tx.Raw(`SELECT
@@ -1347,6 +1353,18 @@ func (r *RunsRepo) persistRun(tx *gorm.DB, run domain.Run, current runRow) error
 			}); err != nil {
 				return err
 			}
+		}
+	}
+	// Action card outbox: cards whose gate this write closed are queued
+	// for sync in the same transaction (no-op without new events or a run
+	// status change; node-only changes are caught by the reconcile sweep).
+	if current.ID != "" {
+		var newEvents []domain.RunEvent
+		if stored := cur.StoredEvents; int64(len(run.Events)) > stored && stored >= 0 {
+			newEvents = run.Events[stored:]
+		}
+		if err := r.notifications.markStaleActionCards(tx, run, newEvents, current.Status != run.Status); err != nil {
+			return err
 		}
 	}
 	if current.ID != "" && current.Status != "queued" && run.Status == "queued" && run.AdmissionState == "queued" {

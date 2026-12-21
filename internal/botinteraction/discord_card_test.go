@@ -187,25 +187,76 @@ func TestDiscordPushPlatformMessageIDUsesComponentChunk(t *testing.T) {
 	}
 }
 
-func TestEditDiscordMessage(t *testing.T) {
+func TestDiscordUpdateCardResolvesAndClassifies(t *testing.T) {
 	var gotMethod, gotPath string
 	var body map[string]any
+	status := http.StatusOK
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotMethod, gotPath = r.Method, r.URL.Path
+		body = nil
 		json.NewDecoder(r.Body).Decode(&body)
-		w.WriteHeader(200)
+		w.WriteHeader(status)
+		if status == http.StatusNotFound {
+			io.WriteString(w, `{"message":"Unknown Message","code":10008}`)
+			return
+		}
 		io.WriteString(w, `{"id":"m1"}`)
 	}))
 	t.Cleanup(srv.Close)
-	err := EditDiscordMessage(context.Background(), srv.URL, "tok", "ch", "m1", "done", []map[string]any{})
-	if err != nil {
-		t.Fatal(err)
+	ch := NewDiscordChannelAt(srv.URL).(CardUpdater)
+	delivery := domain.NotificationDelivery{ID: "d1", TargetID: "ch", PlatformMessageID: "m1"}
+	res := domain.GateCardResolution{Outcome: domain.CardOutcomeApproved, Language: "en", Actor: domain.RunActor{Kind: domain.RunActorUser, Name: "Alice", Channel: "web"}}
+	card := &PushCard{DeliveryID: "d1", Tag: "Awaiting human confirmation", Title: "Ship it", Actions: []PushCardAction{{Key: "approve", Text: "Approve"}}}
+	card.Resolve(res)
+	out := ch.UpdateCard(context.Background(), domain.NotificationBot{}, Credential{Secret: "tok"}, delivery, card, res)
+	if out.Outcome != CardUpdated {
+		t.Fatalf("outcome = %+v", out)
 	}
 	if gotMethod != http.MethodPatch || gotPath != "/channels/ch/messages/m1" {
 		t.Fatalf("req %s %s", gotMethod, gotPath)
 	}
-	if body["content"] != "done" {
-		t.Fatalf("body = %#v", body)
+	comps, ok := body["components"].([]any)
+	if !ok || len(comps) != 0 {
+		t.Fatalf("components = %#v", body["components"])
+	}
+	content, _ := body["content"].(string)
+	if !strings.Contains(content, "Handled: Ship it") || !strings.Contains(content, "approved") || !strings.Contains(content, "by Alice (Web)") {
+		t.Fatalf("content = %q", content)
+	}
+	for code, want := range map[int]CardUpdateOutcome{500: CardUpdateRetryable, 503: CardUpdateRetryable, 429: CardUpdateRetryable, 404: CardUpdatePermanent, 403: CardUpdatePermanent} {
+		status = code
+		if got := ch.UpdateCard(context.Background(), domain.NotificationBot{}, Credential{Secret: "tok"}, delivery, card, res); got.Outcome != want {
+			t.Errorf("status %d: outcome %q, want %q", code, got.Outcome, want)
+		} else if strings.Contains(got.SafeDetail, "tok") {
+			t.Errorf("status %d: detail leaks token: %q", code, got.SafeDetail)
+		}
+	}
+	if got := ch.UpdateCard(context.Background(), domain.NotificationBot{}, Credential{Secret: "tok"}, domain.NotificationDelivery{TargetID: "ch"}, card, res); got.Outcome != CardUpdatePermanent {
+		t.Fatalf("missing message id: %+v", got)
+	}
+	srv.Close()
+	if got := ch.UpdateCard(context.Background(), domain.NotificationBot{}, Credential{Secret: "tok"}, delivery, card, res); got.Outcome != CardUpdateRetryable {
+		t.Fatalf("transport error: %+v", got)
+	}
+}
+
+func TestCardStatusTextLanguagesAndActors(t *testing.T) {
+	cases := []struct {
+		res  domain.GateCardResolution
+		want []string
+	}{
+		{domain.GateCardResolution{Outcome: domain.CardOutcomeApproved, Language: "en", Actor: domain.RunActor{Kind: domain.RunActorUser, Name: "Alice", Channel: domain.BotChannelDiscord}}, []string{"Handled: approved", "by Alice (Discord)"}},
+		{domain.GateCardResolution{Outcome: domain.CardOutcomeCancelled, Language: "en", Actor: domain.RunActor{Kind: domain.RunActorAutomation, Name: "Nightly"}}, []string{"cancelled", "by automation (Nightly)"}},
+		{domain.GateCardResolution{Outcome: domain.CardOutcomeSuperseded, Language: "en", Actor: domain.EngineActor()}, []string{"no longer needed", "by LoopForge"}},
+		{domain.GateCardResolution{Outcome: domain.CardOutcomeReworked, Language: "zh", Actor: domain.RunActor{Kind: domain.RunActorUser, Name: "张三", Channel: "mcp"}}, []string{"已处理", "退回上游", "张三（MCP）"}},
+	}
+	for _, tc := range cases {
+		got := CardStatusText(tc.res)
+		for _, want := range tc.want {
+			if !strings.Contains(got, want) {
+				t.Errorf("%+v: %q lacks %q", tc.res, got, want)
+			}
+		}
 	}
 }
 

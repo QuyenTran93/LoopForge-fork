@@ -302,21 +302,24 @@ func (h *assistantHandlers) handleBotCardAction(ctx context.Context, bot domain.
 	if humanNote == "" {
 		humanNote = note
 	}
+	// The decision goes through the run write outbox: the card itself is
+	// edited by the card sync worker (plan Q7), attributed to this user.
+	actx := botRunActorContext(ctx, bot, user)
 	switch item.Action {
 	case "approve":
-		err = h.engine.Approve(delivery.RunID, delivery.NodeID, note, expected)
+		err = h.engine.ApproveContext(actx, delivery.RunID, delivery.NodeID, note, expected)
 	case "retry":
-		err = h.engine.Retry(delivery.RunID, delivery.NodeID, note, humanNote, expected)
+		err = h.engine.RetryContext(actx, delivery.RunID, delivery.NodeID, note, humanNote, expected)
 	case "pass":
-		err = h.engine.Pass(delivery.RunID, delivery.NodeID, note, expected)
+		err = h.engine.PassContext(actx, delivery.RunID, delivery.NodeID, note, expected)
 	case "decline":
-		err = h.engine.DeclineRetry(delivery.RunID, delivery.NodeID, expected)
+		err = h.engine.DeclineRetryContext(actx, delivery.RunID, delivery.NodeID, expected)
 	case "resume":
-		err = h.engine.ResumePaused(delivery.RunID, note, expected)
+		err = h.engine.ResumePausedContext(actx, delivery.RunID, note, expected)
 	case "reject":
-		err = h.engine.Reject(delivery.RunID, domain.RejectRequest{NodeID: delivery.NodeID, Reason: note}, expected)
+		err = h.engine.RejectContext(actx, delivery.RunID, domain.RejectRequest{NodeID: delivery.NodeID, Reason: note}, expected)
 	case "cancel":
-		err = h.engine.Cancel(delivery.RunID)
+		err = h.engine.CancelContext(actx, delivery.RunID)
 	default:
 		return "此按钮已处理，请查看最新消息。", nil
 	}
@@ -332,7 +335,6 @@ func (h *assistantHandlers) handleBotCardAction(ctx context.Context, bot domain.
 	if conv.ChatType == "group" {
 		done += "操作人：" + botinteraction.DisplayName(user) + "。"
 	}
-	h.disableDiscordApprovalCards(ctx, bot, delivery, done)
 	return done, nil
 }
 

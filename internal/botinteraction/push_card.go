@@ -119,23 +119,7 @@ func (s *Service) PushCardFor(item domain.NotificationDelivery, content, details
 	if !ok {
 		return nil
 	}
-	reason, required := cardReason(run, item, content)
-	issue := notificationCardIssue(content)
-	title := issue
-	if isNoLinkedIssue(title) {
-		title = run.WorkflowSnapshot.Name
-	}
-	card := &PushCard{DeliveryID: item.ID, Title: cardText(title, 60), Tag: map[string]string{"waiting": "Awaiting human confirmation", "failed": "Execution failed"}[item.EventType], Reason: cardText(reason, 300), Required: cardText(required, 120), DetailsURL: detailsURL}
-	card.Rows = [][2]string{{"Issue", cardText(issue, 60)}, {"Node", cardText(item.SourceName, 60)}, {"LOOP", cardText(run.WorkflowSnapshot.Name, 60)}}
-	if question := nodeQuestion(run.Nodes[item.NodeID]); question != "" && item.EventType == "waiting" {
-		card.Tag, card.Required, card.RequiredLabel = "More information needed", cardText(question, 300), "Question"
-		if bot, err := s.Store.NotificationBot(item.BotID); err == nil {
-			card.Hint = domain.NodeAnswerHint(bot.ChannelKind(), item.TargetType)
-			if bot.ChannelKind() == domain.BotChannelFeishu {
-				card.Hint = "Enter your answer below and submit. It goes to this node, and the flow continues."
-			}
-		}
-	}
+	card := s.pushCardBase(run, item, content, detailsURL)
 	buttons, _ := notificationCardActions(actions)
 	for _, b := range buttons {
 		key, _ := b["key"].(string)
@@ -147,6 +131,34 @@ func (s *Service) PushCardFor(item domain.NotificationDelivery, content, details
 			}
 		}
 		card.Actions = append(card.Actions, PushCardAction{Key: key, Text: text, Danger: style == 4})
+	}
+	return card
+}
+
+// pushCardTag is the header tag of a waiting or failed node card.
+func pushCardTag(eventType string) string {
+	return map[string]string{"waiting": "Awaiting human confirmation", "failed": "Execution failed"}[eventType]
+}
+
+// pushCardBase is the card of a node delivery without its buttons: header,
+// reason, rows and the node question.
+func (s *Service) pushCardBase(run domain.Run, item domain.NotificationDelivery, content, detailsURL string) *PushCard {
+	reason, required := cardReason(run, item, content)
+	issue := notificationCardIssue(content)
+	title := issue
+	if isNoLinkedIssue(title) {
+		title = run.WorkflowSnapshot.Name
+	}
+	card := &PushCard{DeliveryID: item.ID, Title: cardText(title, 60), Tag: pushCardTag(item.EventType), Reason: cardText(reason, 300), Required: cardText(required, 120), DetailsURL: detailsURL}
+	card.Rows = [][2]string{{"Issue", cardText(issue, 60)}, {"Node", cardText(item.SourceName, 60)}, {"LOOP", cardText(run.WorkflowSnapshot.Name, 60)}}
+	if question := nodeQuestion(run.Nodes[item.NodeID]); question != "" && item.EventType == "waiting" {
+		card.Tag, card.Required, card.RequiredLabel = "More information needed", cardText(question, 300), "Question"
+		if bot, err := s.Store.NotificationBot(item.BotID); err == nil {
+			card.Hint = domain.NodeAnswerHint(bot.ChannelKind(), item.TargetType)
+			if bot.ChannelKind() == domain.BotChannelFeishu {
+				card.Hint = "Enter your answer below and submit. It goes to this node, and the flow continues."
+			}
+		}
 	}
 	return card
 }

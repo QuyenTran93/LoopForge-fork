@@ -34,6 +34,9 @@ type Engine struct {
 	restoreTimings      *workspaceRestoreTimings
 	restoreLeaseRenewer func(id, token string, now time.Time) error
 	conversationSaves   sync.Map // background save token -> context.CancelFunc
+	// actors holds the decider of an in-flight …Context operation per run
+	// (runID -> *actorBinding); see actor.go.
+	actors sync.Map
 	// workspaceFacts are the latest facts an execution machine reported
 	// per run, read where the engine used to inspect its own workspace copy.
 	workspaceFacts map[string]domain.RunnerWorkspaceFacts

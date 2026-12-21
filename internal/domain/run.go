@@ -380,7 +380,33 @@ type RunEvent struct {
 	Type      string    `json:"type"`
 	Message   string    `json:"message"`
 	Timestamp time.Time `json:"timestamp"`
+	// Actor is who made the decision this event records (a person, an
+	// automation or the engine). Empty on engine-made events and on events
+	// written before actors were recorded.
+	Actor *RunActor `json:"actor,omitempty"`
 }
+
+// Run actor kinds.
+const (
+	RunActorUser       = "user"
+	RunActorAutomation = "automation"
+	RunActorEngine     = "engine"
+)
+
+// RunActor names who decided a run event. Channel is how a person acted
+// (web, api, mcp, or an IM channel kind); SourceType/SourceID/Name identify
+// an automation (schedule_job or assistant_task).
+type RunActor struct {
+	Kind       string `json:"kind"`
+	UserID     int64  `json:"userId,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Channel    string `json:"channel,omitempty"`
+	SourceType string `json:"sourceType,omitempty"`
+	SourceID   string `json:"sourceId,omitempty"`
+}
+
+// EngineActor is the actor of decisions the platform made by itself.
+func EngineActor() RunActor { return RunActor{Kind: RunActorEngine} }
 
 // Artifact is an immutable, attempt-scoped snapshot. Keeping old attempts makes
 // rework auditable while downstream nodes consume the newest successful version.

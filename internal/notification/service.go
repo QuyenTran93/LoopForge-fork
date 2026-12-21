@@ -215,6 +215,7 @@ func (s *Service) Start(ctx context.Context) {
 	if s.Interactions != nil {
 		s.Interactions.Start(ctx)
 	}
+	s.startCardSync(ctx)
 	go func() {
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
@@ -236,13 +237,32 @@ func (s *Service) Start(ctx context.Context) {
 
 // waitingNodeStale reports whether the node a waiting notification refers to
 // is no longer waiting for the same approval round (run finished, node gone,
-// status changed, or a newer attempt/rework has started).
+// status changed, or a newer attempt/rework has started). It is the action
+// card rule shared with the card sync outbox (domain.ActionCardStale).
 func waitingNodeStale(run domain.Run, item domain.NotificationDelivery) bool {
-	node := run.Nodes[item.NodeID]
-	if item.EventType == domain.NotificationEventWaitingReminder && !run.AcceptsApproval() {
-		return true
+	if item.EventType != domain.NotificationEventWaitingReminder {
+		item.EventType = "waiting"
 	}
-	return domain.TerminalRunStatus(run.Status) || node == nil || node.Status != "waiting_approval" || node.Attempt != item.Attempt || node.ReworkCount != item.ReworkCount
+	return domain.ActionCardStale(run, item)
+}
+
+// renderedContent is the frozen delivery content with its platform link.
+func (s *Service) renderedContent(item domain.NotificationDelivery) string {
+	link := "View it in the platform run history"
+	if address := s.PublicAddress(); domain.UsablePublicURL(address) {
+		if item.SourceType == "schedule_job" {
+			link = address + "/#/issues"
+		} else if item.SourceType == "assistant_task" {
+			link = address + "/#/dashboard"
+		} else {
+			link = address + "/#/runs/" + url.PathEscape(item.RunID)
+		}
+	}
+	content := strings.ReplaceAll(item.Content, domain.NotificationURLMarker, link)
+	if item.ContentSource == "" {
+		content = strings.ReplaceAll(content, "{{url}}", link)
+	}
+	return content
 }
 
 func (s *Service) ProcessOne(ctx context.Context) (bool, error) {
@@ -310,21 +330,7 @@ func (s *Service) ProcessOne(ctx context.Context) (bool, error) {
 			return true, err
 		}
 	}
-	content := item.Content
-	link := "View it in the platform run history"
-	if address := s.PublicAddress(); domain.UsablePublicURL(address) {
-		if item.SourceType == "schedule_job" {
-			link = address + "/#/issues"
-		} else if item.SourceType == "assistant_task" {
-			link = address + "/#/dashboard"
-		} else {
-			link = address + "/#/runs/" + url.PathEscape(item.RunID)
-		}
-	}
-	content = strings.ReplaceAll(content, domain.NotificationURLMarker, link)
-	if item.ContentSource == "" {
-		content = strings.ReplaceAll(content, "{{url}}", link)
-	}
+	content := s.renderedContent(*item)
 	beforeSend := func() error {
 		if !actionableWaiting {
 			return nil

@@ -514,6 +514,7 @@ func (e *Engine) Retry(runID, nodeID, reason, humanContext string, expected ...N
 
 // RetryContext reuses the caller's workspace lease while restoring a reclaimed run.
 func (e *Engine) RetryContext(ctx context.Context, runID, nodeID, reason, humanContext string, expected ...NodeExpectation) error {
+	defer e.bindActor(ctx, runID)()
 	if err := e.retryContext(ctx, runID, nodeID, reason, humanContext, "", expected...); err != nil {
 		return err
 	}
@@ -853,6 +854,7 @@ func (e *Engine) ResumePaused(runID, humanContext string, expected ...NodeExpect
 
 // ResumePausedContext retains workspace ownership while restoring a paused LOOP.
 func (e *Engine) ResumePausedContext(ctx context.Context, runID, humanContext string, expected ...NodeExpectation) error {
+	defer e.bindActor(ctx, runID)()
 	r, ok := e.repo.RunState(runID)
 	if !ok {
 		return fmt.Errorf("run not found")
@@ -1061,6 +1063,7 @@ func (e *Engine) RefreshRunSOPWith(runID string, opts RefreshSOPOptions) error {
 // validated and before any node is reset; a run without a saved checkpoint is
 // refused with workspace_reclaimed.
 func (e *Engine) RefreshRunSOPWithContext(ctx context.Context, runID string, opts RefreshSOPOptions) error {
+	defer e.bindActor(ctx, runID)()
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	r, ok := e.repo.RunState(runID)

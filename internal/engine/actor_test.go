@@ -44,9 +44,6 @@ func TestApproveContextStampsActorOnDecisionEvent(t *testing.T) {
 	if ev.Actor == nil || *ev.Actor != actor {
 		t.Fatalf("actor = %+v", ev.Actor)
 	}
-	if _, bound := e.actors.Load("run-actor"); bound {
-		t.Fatal("actor binding leaked after the operation")
-	}
 }
 
 func TestOldSignatureLeavesEngineActor(t *testing.T) {
@@ -87,29 +84,52 @@ func TestCancelContextStampsRunCancelled(t *testing.T) {
 	}
 }
 
-func TestBindActorNestedKeepsOuterAndIgnoresEmpty(t *testing.T) {
+// The actor belongs to the operation that writes the event, not to the run:
+// another write on the same run (an engine decision, or a second operation
+// without an actor) never inherits it.
+func TestDecisionEventActorIsPerOperation(t *testing.T) {
 	e := &Engine{}
-	if got := e.boundActor("r"); got != nil {
-		t.Fatalf("unbound = %+v", got)
+	run := actorTestRun("r")
+	alice := domain.RunActor{Kind: domain.RunActorUser, Name: "Alice", Channel: "web"}
+	e.decisionEvent(&run, &alice, "gate", "gate.approved", "approved")
+	e.decisionEvent(&run, nil, "", "run.failed", "engine")
+	e.event(&run, "", "run.succeeded", "engine")
+	alice.Name = "changed"
+	if got := run.Events[0].Actor; got == nil || got.Name != "Alice" {
+		t.Fatalf("operation actor = %+v", got)
 	}
-	release := e.bindActor(context.Background(), "r")
-	release()
-	if got := e.boundActor("r"); got != nil {
-		t.Fatal("empty context bound an actor")
+	if run.Events[1].Actor != nil || run.Events[2].Actor != nil {
+		t.Fatalf("engine events inherited an actor: %+v %+v", run.Events[1].Actor, run.Events[2].Actor)
 	}
-	outer := e.bindActor(WithActor(context.Background(), domain.RunActor{Kind: domain.RunActorUser, Name: "outer"}), "r")
-	inner := e.bindActor(WithActor(context.Background(), domain.RunActor{Kind: domain.RunActorUser, Name: "inner"}), "r")
-	inner()
-	if got := e.boundActor("r"); got == nil || got.Name != "outer" {
-		t.Fatalf("nested = %+v", got)
+	if got := actorOf(WithActor(context.Background(), domain.RunActor{})); got != nil {
+		t.Fatalf("empty actor = %+v", got)
 	}
-	outer()
-	if got := e.boundActor("r"); got != nil {
-		t.Fatalf("after release = %+v", got)
+	if got := actorOf(context.Background()); got != nil {
+		t.Fatalf("no actor = %+v", got)
 	}
-	if ctx := WithActor(context.Background(), domain.RunActor{}); ctx != context.Background() {
-		if _, ok := actorFrom(ctx); ok {
-			t.Fatal("empty actor stored")
-		}
+}
+
+// An engine decision after an attributed operation on the same run stays the
+// engine's.
+func TestEngineDecisionAfterContextOperationHasNoActor(t *testing.T) {
+	store, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	e := New(store, nil)
+	if err := store.PutRun(actorTestRun("run-mixed")); err != nil {
+		t.Fatal(err)
+	}
+	bob := domain.RunActor{Kind: domain.RunActorUser, Name: "Bob", Channel: "im"}
+	if err := e.RejectContext(WithActor(context.Background(), bob), "run-mixed", domain.RejectRequest{NodeID: "gate", TargetID: "gate", Reason: "redo"}); err != nil {
+		t.Fatal(err)
+	}
+	if ev := lastEvent(t, store, "run-mixed", "gate.rejected"); ev.Actor == nil || ev.Actor.Name != "Bob" {
+		t.Fatalf("reject actor = %+v", ev.Actor)
+	}
+	e.forceTerminate("run-mixed", "cancelled", "engine stop")
+	if ev := lastEvent(t, store, "run-mixed", "run.cancelled"); ev.Actor != nil {
+		t.Fatalf("engine cancel actor = %+v", ev.Actor)
 	}
 }

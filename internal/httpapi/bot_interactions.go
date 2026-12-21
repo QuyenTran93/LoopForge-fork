@@ -303,8 +303,11 @@ func (h *assistantHandlers) handleBotCardAction(ctx context.Context, bot domain.
 		humanNote = note
 	}
 	// The decision goes through the run write outbox: the card itself is
-	// edited by the card sync worker (plan Q7), attributed to this user.
-	actx := botRunActorContext(ctx, bot, user)
+	// edited by the card sync worker (plan Q7), attributed to this user. The
+	// operation keeps the chat turn's values (actor, workspace lease) but not
+	// its deadline: a run decision must not be cut off halfway when the
+	// 2-minute chat turn times out or is cancelled.
+	actx := botRunActorContext(context.WithoutCancel(ctx), bot, user)
 	switch item.Action {
 	case "approve":
 		err = h.engine.ApproveContext(actx, delivery.RunID, delivery.NodeID, note, expected)

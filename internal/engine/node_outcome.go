@@ -376,6 +376,11 @@ func (e *Engine) requeueInterruptedNode(runID, nodeID string, attempt, generatio
 }
 
 func (e *Engine) pauseAt(runID string, generation int, message string) {
+	e.pauseAtBy(nil, runID, generation, message)
+}
+
+// pauseAtBy is pauseAt attributed to actor (nil: the engine).
+func (e *Engine) pauseAtBy(actor *domain.RunActor, runID string, generation int, message string) {
 	e.stopRunScheduler(runID)
 	_, _ = e.updateRunAfterCheck(runID, false, func(r domain.Run) (bool, bool, error) {
 		if r.Generation != generation || ((r.OwnerInstanceID != "" || r.Generation > 0) && !e.ownsRun(r)) {
@@ -427,7 +432,7 @@ func (e *Engine) pauseAt(runID string, generation int, message string) {
 		r.Status = "waiting"
 		r.CancelRequested = false
 		r.PauseRequested = true
-		e.event(r, "", "run.paused", message)
+		e.decisionEvent(r, actor, "", "run.paused", message)
 	})
 }
 

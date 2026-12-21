@@ -17,10 +17,6 @@ func (e *Engine) AppendRunEvent(runID, typ, msg string) {
 
 func (e *Engine) event(r *domain.Run, nodeID, t, msg string) {
 	ev := domain.RunEvent{ID: fmt.Sprintf("evt-%d", time.Now().UnixNano()), RunID: r.ID, NodeID: nodeID, Type: t, Message: msg, Timestamp: time.Now().UTC()}
-	// Decision events of an operation started with an actor name it.
-	if domain.CardOutcomeForEvent(t) != "" {
-		ev.Actor = e.boundActor(r.ID)
-	}
 	r.Events = append(r.Events, ev)
 }
 

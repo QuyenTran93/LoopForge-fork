@@ -14,6 +14,7 @@ const (
 	ChannelFeishu   = "feishu"
 	ChannelDingTalk = "dingtalk"
 	ChannelDiscord  = "discord"
+	ChannelSlack    = "slack"
 )
 
 // ErrChannelNotReady is returned for a channel kind without a registered or

@@ -62,6 +62,7 @@ func New(store *repo.Store) *Service {
 	s.channels[ChannelFeishu] = newFeishuChannel()
 	s.channels[ChannelDingTalk] = newDingTalkChannel()
 	s.channels[ChannelDiscord] = newDiscordChannel()
+	s.channels[ChannelSlack] = newSlackChannel()
 	return s
 }
 
@@ -375,6 +376,14 @@ func (s *Service) process(ctx context.Context, bot domain.NotificationBot, lease
 						sendWeComCard(ctx, conn, conv.ChatID, s.clarifyCardFor(sending))
 					}
 					return res
+				}
+				if current.ChannelKind() == domain.BotChannelSlack {
+					// Slack has no PushSender (notification push is a later
+					// step); a conversation post (clarify questions,
+					// conclusions) is a new top-level chat.postMessage into
+					// the conversation channel (a DM is its D… channel id)
+					// through the live connection's Web API client.
+					return conn.Reply(ctx, OutboundMessage{InteractionID: sending.ID, Action: sending.Action, ChatID: conv.ChatID, ChatType: conv.ChatType, Text: sending.Reply, SendKey: sending.SendKey})
 				}
 				// A new message into the conversation: the group itself, or
 				// the private chat of the sender.

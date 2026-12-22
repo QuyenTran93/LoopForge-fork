@@ -5779,7 +5779,7 @@ components:
         kind: {type: string, enum: [user, automation, engine]}
         userId: {type: integer, format: int64}
         name: {type: string, description: "User display name, IM sender name, or automation (job/task) name"}
-        channel: {type: string, description: "web, api, mcp, or an IM channel kind (discord, feishu, dingtalk, wecom)"}
+        channel: {type: string, description: "web, api, mcp, or an IM channel kind (discord, feishu, dingtalk, wecom, slack)"}
         sourceType: {type: string, enum: [schedule_job, assistant_task]}
         sourceId: {type: string}
     RunEvent:
@@ -5830,20 +5830,20 @@ components:
       properties:
         projectId: {type: string}
         name: {type: string, maxLength: 80}
-        channel: {type: string, enum: [wecom, feishu, dingtalk, discord]}
-        botId: {type: string, description: "WeCom Bot ID, Feishu App ID, DingTalk Client ID or Discord Application ID", maxLength: 191}
-        secret: {type: string, description: "Empty keeps the stored secret", maxLength: 512}
+        channel: {type: string, enum: [wecom, feishu, dingtalk, discord, slack]}
+        botId: {type: string, description: "WeCom Bot ID, Feishu App ID, DingTalk Client ID, Discord Application ID or Slack App ID (A…)", maxLength: 191}
+        secret: {type: string, description: "Empty keeps the stored secret. Slack: a JSON string {\"appToken\":\"xapp-…\",\"botToken\":\"xoxb-…\"}; verified with auth.test and apps.connections.open before it is stored encrypted. Responses never return it (secretConfigured + masked secretHint).", maxLength: 512}
         enabled: {type: boolean}
         interactionEnabled: {type: boolean}
         model: {type: string}
-        writeApproval: {type: string, enum: [readonly, confirm, auto], description: "auto is WeCom/Discord; confirm is web approval; default on create is readonly"}
+        writeApproval: {type: string, enum: [readonly, confirm, auto], description: "auto is WeCom/Discord; confirm is web approval (all channels, including Slack); default on create is readonly"}
         targetId: {type: string, description: "WeCom chat, Feishu/DingTalk bound sender, or Discord guild/DM channel id"}
         configVersion: {type: integer, description: "Expected version for updates"}
-        tenantKey: {type: string, maxLength: 191, description: "DingTalk CorpId or Discord Guild ID; required on create for those channels, changeable until locked"}
+        tenantKey: {type: string, maxLength: 191, description: "DingTalk CorpId, Discord Guild ID or Slack Team ID (T…); required on create for those channels, changeable until locked"}
         notifyEvents: {type: array, maxItems: 5, items: {type: string, enum: [waiting, succeeded, failed, cancelled, pr_opened]}, description: "Discord default SOP notify events"}
-        shared: {type: boolean, description: "Discord only: expose this bot to other projects' LOOP notification bindings"}
+        shared: {type: boolean, description: "Discord and Slack only: expose this bot to other projects' LOOP notification bindings"}
         publicKey: {type: string, maxLength: 128, description: "Discord Interactions public key hex (optional; interactions_endpoint_url unused)"}
-        allowedChannelIds: {type: array, maxItems: 50, items: {type: string}}
+        allowedChannelIds: {type: array, maxItems: 50, items: {type: string}, description: "Discord/Slack channel allowlist; empty allows every channel. Slack direct messages are always allowed."}
         defaultWorkflowId: {type: string, maxLength: 191}
     BotManualAction:
       type: object

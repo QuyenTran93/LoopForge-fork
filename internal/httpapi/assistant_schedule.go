@@ -134,6 +134,7 @@ func (h *assistantHandlers) runScheduleJobPromptResult(job domain.ScheduleJob, o
 		Notifications: domain.CloneNotificationBindings(job.Notifications),
 	}
 	ctx = withAssistantSessionOrigin(ctx, domain.AssistantSourceScheduled, job.ID)
+	ctx = withRunAutomation(ctx, runAutomation{SourceType: "schedule_job", SourceID: job.ID, Name: job.Name})
 	policy := scheduledSessionPolicy{KeepHistory: true, Timeout: job.ExecutionTimeout(), Opened: opened, ReportUsage: func(model string, usage *domain.TokenUsage) {
 		result.Model, result.Usage = model, usage
 	}}

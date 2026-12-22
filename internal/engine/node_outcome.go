@@ -376,6 +376,11 @@ func (e *Engine) requeueInterruptedNode(runID, nodeID string, attempt, generatio
 }
 
 func (e *Engine) pauseAt(runID string, generation int, message string) {
+	e.pauseAtBy(nil, runID, generation, message)
+}
+
+// pauseAtBy is pauseAt attributed to actor (nil: the engine).
+func (e *Engine) pauseAtBy(actor *domain.RunActor, runID string, generation int, message string) {
 	e.stopRunScheduler(runID)
 	_, _ = e.updateRunAfterCheck(runID, false, func(r domain.Run) (bool, bool, error) {
 		if r.Generation != generation || ((r.OwnerInstanceID != "" || r.Generation > 0) && !e.ownsRun(r)) {
@@ -427,7 +432,7 @@ func (e *Engine) pauseAt(runID string, generation int, message string) {
 		r.Status = "waiting"
 		r.CancelRequested = false
 		r.PauseRequested = true
-		e.event(r, "", "run.paused", message)
+		e.decisionEvent(r, controlActor(actor, r), "", "run.paused", message)
 	})
 }
 
@@ -500,8 +505,12 @@ func (e *Engine) finishAtReason(id string, generation int, status, msg string, r
 		if finalStatus == "cancelled" || finalStatus == "failed" {
 			e.cancelRunningNodes(r)
 		}
+		var by *domain.RunActor
+		if finalStatus == "cancelled" && r.CancelRequested {
+			by = controlActor(nil, r)
+		}
 		r.Status, settledStatus = finalStatus, finalStatus
-		e.event(r, "", "run."+finalStatus, finalMessage)
+		e.decisionEvent(r, by, "", "run."+finalStatus, finalMessage)
 		// A child LOOP shares the parent's issue; only the top-level run delivers it.
 		// Evolution replays never deliver.
 		if finalStatus == "succeeded" && r.ExecutionContext.IssueID != "" && r.ExecutionContext.ParentRunID == "" && !r.ExecutionContext.IsEvolutionReplay() {

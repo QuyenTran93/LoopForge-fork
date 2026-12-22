@@ -463,10 +463,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			if rejectBlockedIssueRun(h.deps, c, id) || !h.requireRunNodeApprover(c, id, req.NodeID) {
 				return
 			}
-			err := h.engine.Approve(id, req.NodeID, req.Context, decisionExpectation(req.NodeID, req.Expected)...)
-			if err == nil {
-				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, req.NodeID, "Approved on the platform; continuing the flow.")
-			}
+			err := h.engine.ApproveContext(h.runActorContext(c.Request), id, req.NodeID, req.Context, decisionExpectation(req.NodeID, req.Expected)...)
 			respond(c, err)
 		}
 	case "/api/runs/:id/reject":
@@ -475,10 +472,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			if rejectBlockedIssueRun(h.deps, c, id) || !h.requireRunNodeApprover(c, id, req.NodeID) {
 				return
 			}
-			err := h.engine.Reject(id, req, decisionExpectation(req.NodeID, req.Expected)...)
-			if err == nil {
-				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, req.NodeID, "Sent back upstream for rework on the platform.")
-			}
+			err := h.engine.RejectContext(h.runActorContext(c.Request), id, req, decisionExpectation(req.NodeID, req.Expected)...)
 			respond(c, err)
 		}
 	case "/api/runs/:id/retry":
@@ -490,10 +484,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			if h.prepareRunActivationWorkspace(c, id) {
 				return
 			}
-			err := h.engine.RetryContext(c.Request.Context(), id, req.NodeID, req.Reason, req.Context, decisionExpectation(req.NodeID, req.Expected)...)
-			if err == nil {
-				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, req.NodeID, "Retrying the current node from the platform.")
-			}
+			err := h.engine.RetryContext(h.runActorContext(c.Request), id, req.NodeID, req.Reason, req.Context, decisionExpectation(req.NodeID, req.Expected)...)
 			respond(c, err)
 		}
 	case "/api/runs/:id/decline-retry":
@@ -504,20 +495,14 @@ func (h *runsHandlers) run(c *gin.Context) {
 			if !h.requireRunNodeApprover(c, id, req.NodeID) {
 				return
 			}
-			err := h.engine.DeclineRetry(id, req.NodeID)
-			if err == nil {
-				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, req.NodeID, "Platform chose not to retry.")
-			}
+			err := h.engine.DeclineRetryContext(h.runActorContext(c.Request), id, req.NodeID)
 			respond(c, err)
 		}
 	case "/api/runs/:id/cancel":
-		err := h.engine.Cancel(id)
-		if err == nil {
-			h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, "", "Platform cancelled the whole run.")
-		}
+		err := h.engine.CancelContext(h.runActorContext(c.Request), id)
 		respond(c, err)
 	case "/api/runs/:id/pause":
-		respond(c, h.engine.Pause(id))
+		respond(c, h.engine.PauseContext(h.runActorContext(c.Request), id))
 	case "/api/runs/:id/resume":
 		var req domain.HumanDecision
 		if decode(c, &req) {
@@ -527,10 +512,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			if h.prepareRunActivationWorkspace(c, id) {
 				return
 			}
-			err := h.engine.ResumePausedContext(c.Request.Context(), id, req.Context)
-			if err == nil {
-				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, "", "Platform resumed the run.")
-			}
+			err := h.engine.ResumePausedContext(h.runActorContext(c.Request), id, req.Context)
 			respond(c, err)
 		}
 	case "/api/runs/:id/refresh-sop":
@@ -541,10 +523,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			if rejectBlockedIssueRun(h.deps, c, id) {
 				return
 			}
-			err := h.engine.Pass(id, req.NodeID, req.Context, decisionExpectation(req.NodeID, req.Expected)...)
-			if err == nil {
-				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, req.NodeID, "Platform passed the node manually.")
-			}
+			err := h.engine.PassContext(h.runActorContext(c.Request), id, req.NodeID, req.Context, decisionExpectation(req.NodeID, req.Expected)...)
 			respond(c, err)
 		}
 	default:

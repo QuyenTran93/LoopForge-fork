@@ -192,3 +192,32 @@ type cardConn interface {
 	sendCard(ctx context.Context, chatID string, card map[string]any) SendResult
 	updateActionCard(ctx context.Context, item domain.BotInteraction, result string, finish bool) error
 }
+
+// CardUpdateOutcome classifies an attempt to edit a sent action card.
+type CardUpdateOutcome string
+
+const (
+	// CardUpdated: the platform accepted the edit.
+	CardUpdated CardUpdateOutcome = "updated"
+	// CardUpdateRetryable: transient failure (timeout, 5xx, rate limit).
+	CardUpdateRetryable CardUpdateOutcome = "retryable"
+	// CardUpdatePermanent: the platform refused the edit (4xx, message gone,
+	// missing permission); retrying cannot help.
+	CardUpdatePermanent CardUpdateOutcome = "permanent"
+	// CardUpdateUnsupported: the channel cannot edit sent cards.
+	CardUpdateUnsupported CardUpdateOutcome = "unsupported"
+)
+
+// CardUpdateResult is the outcome of CardUpdater.UpdateCard.
+type CardUpdateResult struct {
+	Outcome    CardUpdateOutcome
+	SafeDetail string // admin visible, never contains secrets
+}
+
+// CardUpdater edits an already-sent action card to its resolved state. It is
+// an optional capability of a Channel; channels without it keep their cards
+// as sent (card_state unsupported).
+type CardUpdater interface {
+	UpdateCard(ctx context.Context, bot domain.NotificationBot, cred Credential,
+		delivery domain.NotificationDelivery, card *PushCard, res domain.GateCardResolution) CardUpdateResult
+}

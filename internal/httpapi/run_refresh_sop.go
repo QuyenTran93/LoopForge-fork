@@ -34,7 +34,7 @@ func (h *runsHandlers) refreshRunSOP(c *gin.Context, id string) {
 	req.RewindTo = strings.TrimSpace(req.RewindTo)
 	req.Reason = strings.TrimSpace(req.Reason)
 	if req.RewindTo == "" {
-		respond(c, h.engine.RefreshRunSOPWith(id, req))
+		respond(c, h.engine.RefreshRunSOPWithContext(h.runActorContext(c.Request), id, req))
 		return
 	}
 	if rejectBlockedIssueRun(h.deps, c, id) {
@@ -48,5 +48,5 @@ func (h *runsHandlers) refreshRunSOP(c *gin.Context, id string) {
 			}
 		}
 	}
-	respond(c, h.engine.RefreshRunSOPWithContext(c.Request.Context(), id, req))
+	respond(c, h.engine.RefreshRunSOPWithContext(h.runActorContext(c.Request), id, req))
 }

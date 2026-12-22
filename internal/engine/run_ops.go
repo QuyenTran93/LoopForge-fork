@@ -51,6 +51,10 @@ func (e *Engine) persistControlDecision(runID string, r domain.Run, guardRevisio
 }
 
 func (e *Engine) Cancel(runID string) error {
+	return e.cancel(nil, runID)
+}
+
+func (e *Engine) cancel(actor *domain.RunActor, runID string) error {
 	cancelled, err := e.repo.CancelQueuedRun(runID)
 	if err != nil {
 		return err
@@ -67,19 +71,19 @@ func (e *Engine) Cancel(runID string) error {
 	lang := locale.Language(r.ExecutionContext.Language)
 	if !isLiveStatus(r.Status) {
 		if domain.TerminalRunStatus(r.Status) && r.HasActiveNode() {
-			e.forceTerminate(runID, "cancelled", lang.Text("流水线已取消", "Pipeline cancelled"))
+			e.forceTerminateBy(actor, runID, "cancelled", lang.Text("流水线已取消", "Pipeline cancelled"))
 			return nil
 		}
 		return fmt.Errorf("run is not active")
 	}
-	r, err = e.repo.RequestRunCancel(runID)
+	r, err = e.repo.RequestRunCancelBy(runID, actor)
 	if err != nil {
 		return err
 	}
 	full, _ := e.repo.RunState(runID)
 	for _, childID := range childRunIDs(full) {
 		if child, ok := e.repo.RunState(childID); ok && isLiveStatus(child.Status) {
-			_ = e.Cancel(childID)
+			_ = e.cancel(actor, childID)
 		}
 	}
 	if err := e.cancelRunnerTasksForRun(runID); err != nil {
@@ -90,7 +94,7 @@ func (e *Engine) Cancel(runID string) error {
 	// synchronously so approval/pause records can always be cancelled from the
 	// control-plane-only API process.
 	if r.Status == "waiting" {
-		e.forceTerminate(runID, "cancelled", lang.Text("流水线已取消", "Pipeline cancelled"))
+		e.forceTerminateBy(actor, runID, "cancelled", lang.Text("流水线已取消", "Pipeline cancelled"))
 		return nil
 	}
 	if e.Interrupt(runID) {
@@ -106,7 +110,7 @@ func (e *Engine) Cancel(runID string) error {
 	if err != nil {
 		return nil
 	}
-	e.settleOrphan(runID, lang.Text("运行已被手动终止（调度协程不存在，可能由服务重启导致）", "Run was stopped manually (no active scheduler goroutine, likely after a service restart)."))
+	e.settleOrphanBy(actor, runID, lang.Text("运行已被手动终止（调度协程不存在，可能由服务重启导致）", "Run was stopped manually (no active scheduler goroutine, likely after a service restart)."))
 	_ = e.repo.ReleaseRunLease(runID, e.instanceID, r.Generation)
 	return nil
 }
@@ -115,13 +119,17 @@ func (e *Engine) Cancel(runID string) error {
 // its workspace. The worker settles at a human decision point where an
 // operator can add context and continue the interrupted node.
 func (e *Engine) Pause(runID string) error {
+	return e.pause(nil, runID)
+}
+
+func (e *Engine) pause(actor *domain.RunActor, runID string) error {
 	// A pause that lands after the run settled at an ordinary human gate has
 	// nothing to interrupt: the gate already stops the run at a human decision.
 	// Rejecting it keeps the stale flag from blocking the decision itself.
 	if current, ok := e.repo.RunState(runID); ok && current.Status == "waiting" && parkedAtOrdinaryGate(current) {
 		return fmt.Errorf("%s", locale.Language(current.ExecutionContext.Language).Text("运行正在等待人工确认，无需暂停", "The run is already waiting for human approval and does not need to be paused."))
 	}
-	r, err := e.repo.RequestRunPause(runID)
+	r, err := e.repo.RequestRunPauseBy(runID, actor)
 	if err != nil {
 		return err
 	}
@@ -129,7 +137,7 @@ func (e *Engine) Pause(runID string) error {
 	full, _ := e.repo.RunState(runID)
 	for _, childID := range childRunIDs(full) {
 		if child, ok := e.repo.RunState(childID); ok && child.Status == "running" {
-			_ = e.Pause(childID)
+			_ = e.pause(actor, childID)
 		}
 	}
 	if err := e.cancelRunnerTasksForRun(runID); err != nil {
@@ -147,12 +155,16 @@ func (e *Engine) Pause(runID string) error {
 	if err != nil {
 		return nil
 	}
-	e.pauseAt(runID, r.Generation, lang.Text("运行已由用户暂停", "Run paused by user"))
+	e.pauseAtBy(actor, runID, r.Generation, lang.Text("运行已由用户暂停", "Run paused by user"))
 	_ = e.repo.ReleaseRunLease(runID, e.instanceID, r.Generation)
 	return nil
 }
 
 func (e *Engine) Approve(runID, nodeID, humanContext string, expected ...NodeExpectation) error {
+	return e.approve(nil, runID, nodeID, humanContext, expected...)
+}
+
+func (e *Engine) approve(actor *domain.RunActor, runID, nodeID, humanContext string, expected ...NodeExpectation) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	r, ok := e.repo.RunState(runID)
@@ -233,7 +245,7 @@ func (e *Engine) Approve(runID, nodeID, humanContext string, expected ...NodeExp
 	}
 	appendArtifact(&r, nodeID, n.Attempt, "decision", "decision.md", "text/markdown", []byte(decision))
 	approvedMsg := lang.Text("人工门禁已通过", "Human approval passed")
-	e.event(&r, nodeID, "gate.approved", approvedMsg)
+	e.decisionEvent(&r, actor, nodeID, "gate.approved", approvedMsg)
 	appendControlTelemetry(&r, nodeID, "gate.approved", approvedMsg)
 	if routeDecision != nil {
 		e.event(&r, nodeID, "route.decided", fmt.Sprintf(lang.Text("人工批准路由：%v", "Approved route: %v"), routeDecision.Values))
@@ -257,14 +269,18 @@ func errLoopBackApproval(lang locale.Language) error {
 }
 
 func (e *Engine) Pass(runID, nodeID, humanContext string, expected ...NodeExpectation) error {
-	if err := e.pass(runID, nodeID, humanContext, expected...); err != nil {
+	return e.passAndResumeParent(nil, runID, nodeID, humanContext, expected...)
+}
+
+func (e *Engine) passAndResumeParent(actor *domain.RunActor, runID, nodeID, humanContext string, expected ...NodeExpectation) error {
+	if err := e.pass(actor, runID, nodeID, humanContext, expected...); err != nil {
 		return err
 	}
 	e.resumeParentAfterChildRecovery(runID)
 	return nil
 }
 
-func (e *Engine) pass(runID, nodeID, humanContext string, expected ...NodeExpectation) error {
+func (e *Engine) pass(actor *domain.RunActor, runID, nodeID, humanContext string, expected ...NodeExpectation) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	r, ok := e.repo.RunState(runID)
@@ -345,7 +361,7 @@ func (e *Engine) pass(runID, nodeID, humanContext string, expected ...NodeExpect
 		decision += "\n" + note + "\n"
 	}
 	appendArtifact(&r, nodeID, n.Attempt, "decision", "decision.md", "text/markdown", []byte(decision))
-	e.event(&r, nodeID, "node.passed", passedMsg)
+	e.decisionEvent(&r, actor, nodeID, "node.passed", passedMsg)
 	appendControlTelemetry(&r, nodeID, "node.passed", passedMsg)
 	r.CancelRequested = false
 	r.PauseRequested = false
@@ -362,13 +378,13 @@ func (e *Engine) pass(runID, nodeID, humanContext string, expected ...NodeExpect
 // rework parks on a human again. Every other gate keeps its budget, so a
 // failed step cannot be sent upstream without limit.
 func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...NodeExpectation) error {
-	return e.reject(runID, req, false, expected...)
+	return e.reject(runID, req, false, nil, expected...)
 }
 
 // rejectWithinBudget is the agent-driven path and stays within the gate's
 // MaxReworks.
 func (e *Engine) rejectWithinBudget(runID string, req domain.RejectRequest, expected ...NodeExpectation) error {
-	return e.reject(runID, req, true, expected...)
+	return e.reject(runID, req, true, nil, expected...)
 }
 
 // gateReworks is how often gate has sent target back in this run. Runs
@@ -380,7 +396,7 @@ func gateReworks(r domain.Run, target, gate string) int {
 	return 0
 }
 
-func (e *Engine) reject(runID string, req domain.RejectRequest, enforceBudget bool, expected ...NodeExpectation) error {
+func (e *Engine) reject(runID string, req domain.RejectRequest, enforceBudget bool, actor *domain.RunActor, expected ...NodeExpectation) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	r, ok := e.repo.RunState(runID)
@@ -442,7 +458,7 @@ func (e *Engine) reject(runID string, req domain.RejectRequest, enforceBudget bo
 	overlayLatestNodeBindings(e.repo, &r, reset)
 	feedback := recordHumanContext(&r, req.NodeID, req.Reason, req.Context)
 	stale, interrupted := resetNodesForRework(&r, reset, target, req.NodeID, feedback)
-	e.event(&r, req.NodeID, "gate.rejected", fmt.Sprintf("Rejected back to %s: %s", target, req.Reason))
+	e.decisionEvent(&r, actor, req.NodeID, "gate.rejected", fmt.Sprintf("Rejected back to %s: %s", target, req.Reason))
 	appendControlTelemetry(&r, req.NodeID, "gate.rejected", fmt.Sprintf("Rejected back to %s: %s", target, req.Reason))
 	r.Status = "running"
 	e.cancelLiveChildRuns(stale)
@@ -796,9 +812,10 @@ func (e *Engine) retryContext(ctx context.Context, runID, nodeID, reason, humanC
 	if explicitNode {
 		retryLabel = "Rerun from the specified node"
 	}
-	e.event(&r, nodeID, "node.retry_requested", labelRetryMessage(retryLabel, note))
+	actor := actorOf(ctx)
+	e.decisionEvent(&r, actor, nodeID, "node.retry_requested", labelRetryMessage(retryLabel, note))
 	if len(revived) > 0 {
-		e.event(&r, "", "node.retry_requested", "Also restoring cancelled parallel branches: "+strings.Join(revived, ", "))
+		e.decisionEvent(&r, actor, "", "node.retry_requested", "Also restoring cancelled parallel branches: "+strings.Join(revived, ", "))
 	}
 	appendControlTelemetry(&r, nodeID, "node.retry_requested", labelRetryMessage(retryLabel, reason))
 	r.CancelRequested = false
@@ -886,7 +903,7 @@ func (e *Engine) ResumePausedContext(ctx context.Context, runID, humanContext st
 			return err
 		}
 	}
-	return e.resumePaused(runID, humanContext, expected...)
+	return e.resumePaused(actorOf(ctx), runID, humanContext, expected...)
 }
 
 func resumeChildrenAfterAdmission(run domain.Run) bool {
@@ -915,7 +932,7 @@ func childRunIDs(r domain.Run) []string {
 	return ids
 }
 
-func (e *Engine) resumePaused(runID, humanContext string, expected ...NodeExpectation) error {
+func (e *Engine) resumePaused(actor *domain.RunActor, runID, humanContext string, expected ...NodeExpectation) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	r, ok := e.repo.RunState(runID)
@@ -946,7 +963,7 @@ func (e *Engine) resumePaused(runID, humanContext string, expected ...NodeExpect
 		// decision becomes available again — resume must not approve the gate.
 		if !r.CancelRequested && parkedAtOrdinaryGate(r) {
 			r.PauseRequested = false
-			e.event(&r, "", "run.resumed", "已解除暂停：运行仍在等待人工确认")
+			e.decisionEvent(&r, actor, "", "run.resumed", "已解除暂停：运行仍在等待人工确认")
 			appendControlTelemetry(&r, "", "run.resumed", "已解除暂停：运行仍在等待人工确认")
 			if err := e.repo.PutRunAtRevision(r, r.Revision); err != nil {
 				return err
@@ -976,7 +993,7 @@ func (e *Engine) resumePaused(runID, humanContext string, expected ...NodeExpect
 		if r.IsWorkspace() && r.Status == "waiting" {
 			message = "Continue free collaboration"
 		}
-		e.event(&r, "", "run.resumed", message)
+		e.decisionEvent(&r, actor, "", "run.resumed", message)
 		appendControlTelemetry(&r, "", "run.resumed", message)
 		if r.Status == "running" {
 			markRunRelationsRunning(e.repo, r)
@@ -1033,7 +1050,7 @@ func (e *Engine) resumePaused(runID, humanContext string, expected ...NodeExpect
 	if note != "" {
 		message = "Continuing the run after human-provided information"
 	}
-	e.event(&r, paused[0], "run.resumed", message)
+	e.decisionEvent(&r, actor, paused[0], "run.resumed", message)
 	appendControlTelemetry(&r, paused[0], "run.resumed", message)
 	markRunRelationsRunning(e.repo, r)
 	return e.persistControlDecision(runID, r, len(expected) > 0)
@@ -1176,7 +1193,7 @@ func (e *Engine) RefreshRunSOPWithContext(ctx context.Context, runID string, opt
 	message := fmt.Sprintf("Updated to the latest LOOP: v%d #%d → v%d #%d (keeping the current run environment)", previousVersion, previousRevision, latest.Version, latest.Revision)
 	if rewind != nil {
 		rewound := fmt.Sprintf("Rewound to %s before updating the LOOP; reset: %s", rewindTo, strings.Join(rewind.Resets, ", "))
-		e.event(&r, rewindTo, "run.rewound_for_refresh", rewound)
+		e.decisionEvent(&r, actorOf(ctx), rewindTo, "run.rewound_for_refresh", rewound)
 		appendControlTelemetry(&r, rewindTo, "run.rewound_for_refresh", rewound)
 		message += "; rewound to " + rewindTo
 	}
@@ -1319,6 +1336,10 @@ func markRunRelationsRunning(st *repo.Store, r domain.Run) {
 }
 
 func (e *Engine) DeclineRetry(runID, nodeID string, expected ...NodeExpectation) error {
+	return e.declineRetry(nil, runID, nodeID, expected...)
+}
+
+func (e *Engine) declineRetry(actor *domain.RunActor, runID, nodeID string, expected ...NodeExpectation) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	r, ok := e.repo.RunState(runID)
@@ -1338,7 +1359,7 @@ func (e *Engine) DeclineRetry(runID, nodeID string, expected ...NodeExpectation)
 	}
 	n.Activity = "Human chose not to retry"
 	n.FinishedAt = time.Now().UTC()
-	e.event(&r, nodeID, "agent.turns.declined", "Human chose not to retry this node")
+	e.decisionEvent(&r, actor, nodeID, "agent.turns.declined", "Human chose not to retry this node")
 	appendControlTelemetry(&r, nodeID, "agent.turns.declined", "Human chose not to retry this node")
 	r.Status = "failed"
 	var err error

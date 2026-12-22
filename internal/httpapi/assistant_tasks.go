@@ -233,6 +233,10 @@ func (h *assistantHandlers) executeAssistantTask(ctx context.Context, user domai
 		origin.TaskID = strings.TrimSpace(task.ID)
 	}
 	ctx = withAssistantSessionOrigin(ctx, origin.Source, origin.TaskID)
+	if origin.Source == domain.AssistantSourceScheduled {
+		// Runs this task decides are attributed to the automation (A1).
+		ctx = withRunAutomation(ctx, runAutomation{SourceType: "assistant_task", SourceID: origin.TaskID, Name: task.Name})
+	}
 	// Each task runs in its own conversation, so one owner's loops run side
 	// by side; only the same task is kept from overlapping itself.
 	activeKey := assistantTaskActiveKey(origin.TaskID, user.ID)

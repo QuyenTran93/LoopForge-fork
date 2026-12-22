@@ -112,6 +112,7 @@ func TestSlackBotSaveValidatesVerifiesAndSealsSecret(t *testing.T) {
 		}, "credential_invalid", "App-level token"},
 		{"auto writes", func(b map[string]any) { b["writeApproval"] = "auto" }, "", "read-only"},
 		{"bad channel", func(b map[string]any) { b["allowedChannelIds"] = []string{"general"} }, "", "Channel ID"},
+		{"bad channel sop map", func(b map[string]any) { b["channelWorkflowIds"] = map[string]string{"general": "wf-2"} }, "", "Channel to SOP mapping"},
 	}
 	for _, tc := range cases {
 		body := base()
@@ -127,6 +128,7 @@ func TestSlackBotSaveValidatesVerifiesAndSealsSecret(t *testing.T) {
 	ok := base()
 	ok["allowedChannelIds"] = []string{" C1 ", "C1", "G2"}
 	ok["defaultWorkflowId"] = "wf-1"
+	ok["channelWorkflowIds"] = map[string]string{" C1 ": " wf-2 ", "": "wf-x", "C9": ""}
 	ok["writeApproval"] = "confirm"
 	ok["shared"] = true
 	code, out, raw := save(http.MethodPost, "/api/notification-bots", ok)
@@ -145,6 +147,9 @@ func TestSlackBotSaveValidatesVerifiesAndSealsSecret(t *testing.T) {
 	stored, _ := f.s.NotificationBot(id)
 	if len(stored.AllowedChannelIDs) != 2 || stored.AllowedChannelIDs[0] != "C1" || stored.DefaultWorkflowID != "wf-1" || stored.WriteApproval != domain.BotWriteConfirm || stored.TenantState != domain.BotTenantAwaiting {
 		t.Fatalf("stored = %+v", stored)
+	}
+	if len(stored.ChannelWorkflowIDs) != 1 || stored.ChannelWorkflowIDs["C1"] != "wf-2" {
+		t.Fatalf("stored channel SOP map = %v", stored.ChannelWorkflowIDs)
 	}
 	var sealed string
 	f.s.DB.Table("user_bot_credentials").Where("bot_id = ?", id).Pluck("ciphertext", &sealed)

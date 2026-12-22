@@ -72,6 +72,7 @@ Dự án → **Bots** → **Thêm** → kênh **Slack**. Ba bước: **Thông ti
 | Team ID | Có khi tạo | `T…`; khóa workspace như Guild ID của Discord |
 | Kênh cho phép | Không | ID kênh `C…`/`G…`, tối đa 50; trống = mọi kênh. Tin nhắn riêng luôn được phép |
 | Default SOP | Không | Workflow ID mặc định cho `/task` (sau map kênh → SOP nếu có; trống thì dùng SOP mặc định của dự án) |
+| Map kênh → SOP | Không | Chỉ qua API (`channelWorkflowIds`, ví dụ `{"C0123ABC": "<workflowId>"}`), tối đa 50; ID kênh dạng `C…`/`G…`. `/task` trong kênh có map dùng SOP đó trước Default SOP |
 | Chia sẻ | Không | Cho dự án khác chọn bot này khi cấu hình thông báo LOOP |
 | Quyền thực thi | — | Chỉ đọc hoặc xác nhận trên web. `/task` cần “xác nhận trên web” (tạo bản nháp, người gọi xác nhận trên trang rồi requirement mới được tạo/chạy); chỉ đọc thì `/task` bị từ chối |
 

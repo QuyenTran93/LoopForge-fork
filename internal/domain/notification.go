@@ -77,7 +77,7 @@ type NotificationBot struct {
 	// DefaultWorkflowID is the default SOP for Discord /task when no
 	// per-channel mapping matches.
 	DefaultWorkflowID string `json:"defaultWorkflowId,omitempty"`
-	// ChannelWorkflowIDs maps Discord channel ID → SOP workflow ID.
+	// ChannelWorkflowIDs maps Discord or Slack channel ID → SOP workflow ID.
 	ChannelWorkflowIDs map[string]string `json:"channelWorkflowIds,omitempty"`
 	// NotifyEvents is the Discord default notification event set shown in
 	// bot settings (waiting / succeeded / failed / cancelled / pr_opened).

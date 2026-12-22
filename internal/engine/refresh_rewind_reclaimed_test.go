@@ -140,14 +140,16 @@ func TestRefreshSOPRewindRestoreFailureLeavesRunUnchanged(t *testing.T) {
 	if err == nil {
 		t.Fatal("rewind succeeded although the workspace could not be restored")
 	}
-	if ae, ok := apperr.As(err); !ok || ae.Kind != apperr.Conflict || ae.Fields["code"] != "workspace_restore_failed" {
-		t.Fatalf("failed restore error = %#v", err)
+	// A busy workspace is transient: the client is told to retry, and no
+	// restore failure is recorded on the run (retries must not pile them up).
+	if ae, ok := apperr.As(err); !ok || ae.Kind != apperr.Conflict || ae.Fields["code"] != domain.WorkspaceErrorBusy || ae.Fields["retryAfterMs"] == nil {
+		t.Fatalf("busy restore error = %#v", err)
 	}
 	after, _ := s.Run(id)
-	if after.Status != before.Status || after.WorkflowSnapshot.Version != 1 || after.WorkspaceCleanedAt.IsZero() {
+	if after.Revision != before.Revision || after.Status != before.Status || after.WorkflowSnapshot.Version != 1 || after.WorkspaceCleanedAt.IsZero() {
 		t.Fatalf("failed restore changed run: %+v", after)
 	}
-	if !hasRunEvent(after, "run.refresh_restore_failed") || hasRunEvent(after, "run.rewound_for_refresh") || hasRunEvent(after, "run.workflow_refreshed") {
+	if hasRunEvent(after, "run.refresh_restore_failed") || hasRunEvent(after, "run.rewound_for_refresh") || hasRunEvent(after, "run.workflow_refreshed") {
 		t.Fatalf("failed restore events = %+v", after.Events)
 	}
 	for nodeID, nr := range before.Nodes {
@@ -339,5 +341,118 @@ func TestRefreshSOPRewindRestoreErrorIsReported(t *testing.T) {
 	}
 	if !hasRunEvent(after, "run.refresh_restore_failed") {
 		t.Fatalf("restore failure not recorded: %+v", after.Events)
+	}
+}
+
+// The workspace is reclaimed again while the restore runs: no restore failed,
+// so the refusal has its own code, and nothing is reset.
+func TestRefreshSOPRewindReclaimedAgainDuringRestore(t *testing.T) {
+	t.Parallel()
+	wf := incidentWorkflow("rewind-reclaimed-again")
+	e, s := newRewindFixture(t, wf, incidentRun("run-rewind-reclaimed-again", wf), incidentLatest(wf))
+	id := "run-rewind-reclaimed-again"
+	reclaimedRewindRun(t, e, s, incidentRun(id, wf), true, false)
+	e.refreshRestoreHook = func(ctx context.Context, run domain.Run) error {
+		if err := e.restoreCheckpointBeforeExecution(ctx, run); err != nil {
+			return err
+		}
+		current, _ := s.RunState(id)
+		current.WorkspaceCleanedAt = run.WorkspaceCleanedAt.Add(time.Minute)
+		return s.PutRun(current)
+	}
+
+	err := e.RefreshRunSOPWith(id, RefreshSOPOptions{RewindTo: "vote-route"})
+	if ae, ok := apperr.As(err); !ok || ae.Kind != apperr.Conflict || ae.Fields["code"] != "workspace_reclaimed_during_refresh" {
+		t.Fatalf("reclaim race error = %#v", err)
+	}
+	after, _ := s.Run(id)
+	if after.WorkflowSnapshot.Version != 1 || after.WorkspaceCleanedAt.IsZero() || after.Nodes["vote-route"].RouteDecision == nil || hasRunEvent(after, "run.refresh_restore_failed") {
+		t.Fatalf("reclaim race changed the run: %+v", after)
+	}
+}
+
+type closeCountingSandbox struct {
+	stubWorkspaceSandbox
+	closed chan struct{}
+	once   *sync.Once
+}
+
+func (s closeCountingSandbox) Close(context.Context) error {
+	s.once.Do(func() { close(s.closed) })
+	return nil
+}
+
+// When the cleanup marker is cleared by someone else during the unlocked
+// restore, the stale sandbox handle is still dropped, as it was when the
+// restore ran under one stateMu hold.
+func TestRefreshSOPRewindDropsStaleSandboxWhenMarkerClearedDuringRestore(t *testing.T) {
+	t.Parallel()
+	wf := incidentWorkflow("rewind-reclaimed-stale")
+	e, s := newRewindFixture(t, wf, incidentRun("run-rewind-reclaimed-stale", wf), incidentLatest(wf))
+	id := "run-rewind-reclaimed-stale"
+	reclaimedRewindRun(t, e, s, incidentRun(id, wf), true, false)
+	stale := closeCountingSandbox{stubWorkspaceSandbox: stubWorkspaceSandbox{workspace: e.RunWorkspace(id)}, closed: make(chan struct{}), once: &sync.Once{}}
+	e.runEnvMu.Lock()
+	e.runEnvs[id] = &runEnvironment{sandbox: stale}
+	e.runEnvMu.Unlock()
+	e.refreshRestoreHook = func(ctx context.Context, run domain.Run) error {
+		if err := e.restoreCheckpointBeforeExecution(ctx, run); err != nil {
+			return err
+		}
+		if err := s.ResetRunWorkspaceCleanup(id); err != nil {
+			return err
+		}
+		// Execution is switched on only now so the preflight stays simple;
+		// the locked phase then drops the sandbox like on a live instance.
+		e.mu.Lock()
+		e.executeRuns = true
+		e.mu.Unlock()
+		return nil
+	}
+
+	if err := e.RefreshRunSOPWith(id, RefreshSOPOptions{RewindTo: "vote-route"}); err != nil {
+		t.Fatalf("rewind: %v", err)
+	}
+	select {
+	case <-stale.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stale sandbox survived the rewind restore")
+	}
+	if after, _ := s.Run(id); after.WorkflowSnapshot.Version != 2 {
+		t.Fatalf("rewind did not update the LOOP: version %d", after.WorkflowSnapshot.Version)
+	}
+}
+
+// A restore that borrows the caller's workspace lease must not outlive it, so
+// it keeps following the caller's cancellation; a restore taking its own lease
+// ignores it.
+func TestDetachedWorkspaceRestoreContextFollowsBorrowedLease(t *testing.T) {
+	t.Parallel()
+	wf := incidentWorkflow("rewind-reclaimed-lease")
+	e, s := newRewindFixture(t, wf, incidentRun("run-rewind-reclaimed-lease", wf), incidentLatest(wf))
+	id := "run-rewind-reclaimed-lease"
+	token := reclaimedRewindRun(t, e, s, incidentRun(id, wf), true, true)
+	t.Cleanup(func() { _ = s.FinishWorkspaceUse(id, token, time.Now().UTC(), nil, "") })
+
+	caller, cancel := context.WithCancel(context.Background())
+	owned, cancelOwned := e.DetachedWorkspaceRestoreContext(caller, id, time.Minute)
+	defer cancelOwned()
+	borrowed, cancelBorrowed := e.DetachedWorkspaceRestoreContext(WithConversationWorkspaceToken(caller, token, id), id, time.Minute)
+	defer cancelBorrowed()
+	other, cancelOther := e.DetachedWorkspaceRestoreContext(WithConversationWorkspaceToken(caller, token, "another-run"), id, time.Minute)
+	defer cancelOther()
+	cancel()
+
+	if !errors.Is(borrowed.Err(), context.Canceled) {
+		t.Fatalf("restore on a borrowed lease ignored the caller's cancellation: %v", borrowed.Err())
+	}
+	if ConversationWorkspaceToken(borrowed, id) != token {
+		t.Fatal("borrowed lease lost from the restore context")
+	}
+	if owned.Err() != nil || other.Err() != nil {
+		t.Fatalf("restore taking its own lease followed the caller: %v / %v", owned.Err(), other.Err())
+	}
+	if _, ok := owned.Deadline(); !ok {
+		t.Fatal("detached restore has no bound of its own")
 	}
 }

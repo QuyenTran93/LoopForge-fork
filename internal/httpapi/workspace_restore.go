@@ -80,8 +80,9 @@ func (h *runsHandlers) prepareWorkspaceRestore(c *gin.Context, id string) bool {
 	if !strings.Contains(c.GetHeader("Prefer"), "respond-async") {
 		// A client that stops waiting (the MCP client gives up after 60s) must
 		// not abort a multi-repository restore half way; the restore keeps the
-		// request's values but has its own bound instead of its cancellation.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), syncWorkspaceRestoreTimeout)
+		// request's values but has its own bound instead of its cancellation,
+		// unless it borrows a workspace lease the caller holds.
+		ctx, cancel := h.engine.DetachedWorkspaceRestoreContext(c.Request.Context(), id, syncWorkspaceRestoreTimeout)
 		defer cancel()
 		if err := h.engine.RestoreConversationWorkspaceIfNeeded(ctx, id); err != nil {
 			respond(c, err)

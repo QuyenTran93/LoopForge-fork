@@ -6,6 +6,7 @@ import (
 	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -1157,10 +1158,13 @@ func errRefreshUpToDate() error {
 // restoreForRefreshRewind is the unlocked restore phase of a rewind+refresh.
 // It validates the rewind under stateMu, then restores a reclaimed run's
 // checkpoint with stateMu released and on a context that ignores the caller's
-// cancellation (keeping its values, such as a workspace lease or the actor).
+// cancellation (keeping its values, such as the actor), unless the caller
+// lends its own workspace lease (see DetachedWorkspaceRestoreContext).
 // It returns the cleanup marker the restore answered, or zero when the run
-// was not reclaimed. A failed restore is recorded on the run and returned as
-// a workspace_restore_failed conflict; nodes and the LOOP stay unchanged.
+// was not reclaimed. A busy workspace is a retryable workspace_busy conflict
+// and is not recorded; any other failed restore is recorded on the run and
+// returned as a workspace_restore_failed conflict. Either way nodes and the
+// LOOP stay unchanged.
 func (e *Engine) restoreForRefreshRewind(ctx context.Context, runID, rewindTo string) (time.Time, error) {
 	e.stateMu.Lock()
 	r, ok := e.repo.RunState(runID)
@@ -1178,13 +1182,22 @@ func (e *Engine) restoreForRefreshRewind(ctx context.Context, runID, rewindTo st
 	if cleaned.IsZero() {
 		return time.Time{}, nil
 	}
-	restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshRewindRestoreTimeout)
+	// A borrowed caller lease keeps the restore on the caller's context (see
+	// DetachedWorkspaceRestoreContext); otherwise the restore takes its own
+	// lease and only its own bound stops it.
+	restoreCtx, cancel := e.DetachedWorkspaceRestoreContext(ctx, runID, refreshRewindRestoreTimeout)
 	defer cancel()
 	restore := e.restoreCheckpointBeforeExecution
 	if e.refreshRestoreHook != nil {
 		restore = e.refreshRestoreHook
 	}
 	if err := restore(restoreCtx, r); err != nil {
+		if errors.Is(err, repo.ErrWorkspaceInUse) {
+			// Another operation holds the workspace for now: a transient
+			// condition the client retries, not a failed restore, so nothing
+			// is recorded on the run.
+			return time.Time{}, apperr.Newf(apperr.Conflict, "The run workspace is in use, so it could not be restored before rewinding to %s; the LOOP was not updated, retry shortly: %v", rewindTo, err).With("code", domain.WorkspaceErrorBusy).With("retryAfterMs", 2000)
+		}
 		e.recordRefreshRestoreFailure(ctx, runID, rewindTo, err)
 		return time.Time{}, apperr.Newf(apperr.Conflict, "Could not restore the reclaimed run workspace before rewinding to %s, so the LOOP was not updated: %v", rewindTo, err).With("code", "workspace_restore_failed")
 	}
@@ -1267,14 +1280,16 @@ func (e *Engine) refreshRunSOPLocked(ctx context.Context, runID string, opts Ref
 		// The checkpoint was restored before any node is reset, even when the
 		// run would queue, so a failed restore leaves the run exactly as it
 		// was instead of failing later at admission after the rewind was saved.
-		// Here only the cleanup marker is cleared, for the reclamation the
-		// unlocked phase answered; a run reclaimed again since then (or not
-		// seen as reclaimed by that phase) is refused rather than restored
-		// while stateMu is held.
-		if !r.WorkspaceCleanedAt.IsZero() {
-			if restored.IsZero() || !r.WorkspaceCleanedAt.Equal(restored) {
-				return apperr.New(apperr.Conflict, "The run workspace was reclaimed while the LOOP update was being prepared; retry the update").With("code", "workspace_restore_failed")
-			}
+		// A run reclaimed again since then (or not seen as reclaimed by that
+		// phase) is refused rather than restored while stateMu is held; no
+		// restore failed, so it has its own code.
+		if !r.WorkspaceCleanedAt.IsZero() && (restored.IsZero() || !r.WorkspaceCleanedAt.Equal(restored)) {
+			return apperr.New(apperr.Conflict, "The run workspace was reclaimed again while the LOOP update was being prepared; retry the update").With("code", "workspace_reclaimed_during_refresh")
+		}
+		// After a restore, clear the cleanup marker and drop the stale sandbox
+		// handle even when the marker was already cleared meanwhile, exactly
+		// as the restore used to do under one stateMu hold.
+		if !restored.IsZero() {
 			if r, err = e.finishReviveCleanedWorkspace(r); err != nil {
 				return err
 			}

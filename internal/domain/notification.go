@@ -265,7 +265,9 @@ type NotificationDelivery struct {
 	CardNextAt     *time.Time          `json:"-" gorm:"index:idx_notification_card_due,priority:2"`
 	CardLeaseToken string              `json:"-" gorm:"size:64;not null;default:''"`
 	CardLeaseUntil *time.Time          `json:"-"`
-	CardError      string              `json:"-" gorm:"size:255;not null;default:''"`
+	// CardError is the adapter's SafeDetail (no secrets, <=255 chars); the
+	// bot page shows it next to a sync_failed card.
+	CardError string `json:"cardError,omitempty" gorm:"size:255;not null;default:''"`
 }
 
 // Action card states of a sent waiting/failed delivery.

@@ -270,7 +270,14 @@ func feishuCardJSON(c *PushCard) []byte {
 		if label == "" {
 			label = "View details"
 		}
-		buttons = append(buttons, map[string]any{"tag": "button", "text": plain(label), "type": "default", "url": c.DetailsURL})
+		if c.Status != "" {
+			// A handled card keeps no action element at all: the link
+			// becomes a Markdown line (the URL is the platform's own
+			// http(s) address, the label is fixed text).
+			elements = append(elements, map[string]any{"tag": "div", "text": map[string]any{"tag": "lark_md", "content": "[" + label + "](" + feishuMarkdownURL(c.DetailsURL) + ")"}})
+		} else {
+			buttons = append(buttons, map[string]any{"tag": "button", "text": plain(label), "type": "default", "url": c.DetailsURL})
+		}
 	}
 	if len(buttons) > 0 {
 		elements = append(elements, map[string]any{"tag": "action", "actions": buttons})
@@ -284,13 +291,45 @@ func feishuCardJSON(c *PushCard) []byte {
 	case c.DraftID != "" || c.ClarifyID != "":
 		template = "blue"
 	}
+	config := map[string]any{"wide_screen_mode": true}
+	if c.DeliveryID != "" && c.DraftID == "" && c.ClarifyID == "" {
+		// Notification action cards are shared cards, so the card sync can
+		// later edit them for every viewer (PATCH needs update_multi).
+		config["update_multi"] = true
+	}
 	card := map[string]any{
-		"config":   map[string]any{"wide_screen_mode": true},
+		"config":   config,
 		"header":   map[string]any{"template": template, "title": plain(c.headerTitle())},
 		"elements": elements,
 	}
 	out, _ := json.Marshal(card)
 	return out
+}
+
+// feishuMarkdownURL escapes the characters that would end a Markdown link.
+func feishuMarkdownURL(raw string) string {
+	return strings.NewReplacer("(", "%28", ")", "%29", " ", "%20").Replace(raw)
+}
+
+// dingtalkHideParams are the card variables of a handled card: every button
+// hidden and the status line set. The click callback and the card sync use
+// the same keys, so a later sync only rewrites the status line.
+func dingtalkHideParams(status string) map[string]string {
+	params := map[string]string{"status": status}
+	for _, key := range PushCardKeys {
+		params["show_"+key] = "false"
+	}
+	return params
+}
+
+// dingtalkResolvedParams are the variables written by the card sync: the
+// full content of the handled card plus dingtalkHideParams.
+func dingtalkResolvedParams(c *PushCard) map[string]string {
+	params := dingtalkCardParams(c)
+	for k, v := range dingtalkHideParams(c.Status) {
+		params[k] = v
+	}
+	return params
 }
 
 // dingtalkCardParams fills the variables of the administrator's card
@@ -326,11 +365,17 @@ func dingtalkMarkdownText(text string) string {
 // dingtalkCardTrack is the card instance ID: the delivery plus its send key,
 // so a resend (new generation) creates a new card.
 func dingtalkCardTrack(msg OutboundMessage) string {
-	key := msg.SendKey
+	return dingtalkDeliveryTrack(msg.Card.DeliveryID, msg.SendKey)
+}
+
+// dingtalkDeliveryTrack rebuilds the card instance ID of a delivery from its
+// ID and persisted send key (the card sync edits that instance).
+func dingtalkDeliveryTrack(deliveryID, sendKey string) string {
+	key := sendKey
 	if len(key) > 12 {
 		key = key[:12]
 	}
-	return msg.Card.DeliveryID + "." + key
+	return deliveryID + "." + key
 }
 
 // dingtalkCardDelivery extracts the delivery ID from a card instance ID.

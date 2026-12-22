@@ -44,7 +44,7 @@ function botWriteApproval(bot){return bot?.writeApproval||(botChannel(bot)==='we
 function botIcon(name){return `<span class="bot-icon" data-bot-icon="${name}" aria-hidden="true"></span>`}
 // Harness StatusBadge: in-progress states breathe, settled states carry a glyph so colour is never the only cue.
 const BOT_BADGE_GLYPHS={success:'check',error:'alert',warn:'user',info:'clock',neutral:'minus'};
-const BOT_BADGE_OVERRIDES={unchecked:'clock',cancelled:'close',expired:'clock'};
+const BOT_BADGE_OVERRIDES={unchecked:'clock',cancelled:'close',expired:'clock',unsupported:'minus'};
 function botBadgeIcon(tone,state){return BOT_BADGE_OVERRIDES[state]||BOT_BADGE_GLYPHS[tone]||'minus'}
 // The vendored Harness set has no plain minus, so it is drawn inline with the same stroke.
 function botGlyphHTML(name){return name==='minus'?'<span class="bot-icon hui-badge-glyph" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 12h12"/></svg></span>':`<span class="bot-icon hui-badge-glyph" data-bot-icon="${name}" aria-hidden="true"></span>`}
@@ -211,10 +211,15 @@ function botRecordsHTML(){
  const deliveries=botUI.recordsTab!=='interactions';
  return `<div class="bot-subbar">${botRecordTabsHTML(botUI.recordsTab)}${deliveries?'<span class="bot-subbar-hint">保留最近 100 条</span>':''}</div><div class="bot-record-pane">${deliveries?botDeliveryHTML():botInteractionPanelHTML()}</div>`;
 }
+// Gate card sync state of an action-card delivery (D1 cardState). Plain
+// messages have no cardState and get no badge.
+const BOT_CARD_STATES={open:['卡片待处理','Card awaiting action','info'],sync_pending:['卡片待更新','Card update queued','info'],syncing:['卡片更新中','Updating card','info'],synced:['卡片已更新','Card updated','success'],sync_failed:['卡片更新失败','Card update failed','error'],unsupported:['渠道不支持更新卡片','Channel cannot update cards','neutral']};
+function botCardStateLabel(state){const entry=BOT_CARD_STATES[state];if(!entry)return '';return typeof lfT==='function'?lfT(entry[0],entry[1]):entry[0]}
+function botCardStateBadge(item){const entry=BOT_CARD_STATES[item?.cardState];if(!entry)return '';return `<span class="bot-card-state" data-card-state="${escapeHTML(item.cardState)}">${botBadge(botCardStateLabel(item.cardState),entry[2],item.cardState==='sync_pending'||item.cardState==='syncing',item.cardState==='open'?'unchecked':item.cardState)}</span>`}
 function botDeliveryExtraHTML(item){
  const followUp=item.eventType==='waiting_reminder'&&item.status==='pending'&&!item.attempts&&item.nextAttemptAt;
  const due=followUp?escapeHTML(new Date(item.nextAttemptAt).toLocaleString()):'';
- return `${due?`<small class="bot-source-label" data-i18n-data>${lfT(`预计 ${due} 发送`,`Scheduled for ${due}`)}</small>`:''}${item.reportModel?`<small class="bot-source-label">${escapeHTML(item.reportModel)}</small>`:''}${item.reportError?`<small class="bot-record-error">${escapeHTML(item.reportError)}</small>`:''}${item.lastError?`<small class="bot-record-error">${escapeHTML(item.lastError)}</small>`:''}`;
+ return `${botCardStateBadge(item)}${item.cardState==='sync_failed'&&item.cardError?`<small class="bot-record-error" data-card-error>${escapeHTML(item.cardError)}</small>`:''}${due?`<small class="bot-source-label" data-i18n-data>${lfT(`预计 ${due} 发送`,`Scheduled for ${due}`)}</small>`:''}${item.reportModel?`<small class="bot-source-label">${escapeHTML(item.reportModel)}</small>`:''}${item.reportError?`<small class="bot-record-error">${escapeHTML(item.reportError)}</small>`:''}${item.lastError?`<small class="bot-record-error">${escapeHTML(item.lastError)}</small>`:''}`;
 }
 // send_unknown: the administrator checks the chat, then confirms receipt or
 // sends again (a new generation and key).
@@ -618,12 +623,12 @@ function botPatchDeliveryRow(host,item){
   badge.className=next.className;badge.dataset.tone=next.dataset.tone;badge.replaceChildren(...next.childNodes);renderBotIcons(badge);
  }
  const extra=row.querySelector('[data-delivery-extra]'),action=row.querySelector('[data-delivery-action]'),actionHTML=botDeliveryActionHTML(item);
- if(extra)extra.innerHTML=botDeliveryExtraHTML(item);
+ if(extra){extra.innerHTML=botDeliveryExtraHTML(item);renderBotIcons(extra)}
  if(action&&action.dataset.html!==actionHTML){action.dataset.html=actionHTML;action.innerHTML=actionHTML;renderBotIcons(action);bindBotRetry(action)}
 }
 function botWatchDeliveries(){
  clearTimeout(botUI.watchTimer);botUI.watchTimer=0;
- if(!botUI.deliveries.some(d=>['pending','sending'].includes(d.status))||botUI.watchCount>=24)return;
+ if(!botUI.deliveries.some(d=>['pending','sending'].includes(d.status)||['sync_pending','syncing'].includes(d.cardState))||botUI.watchCount>=24)return;
  botUI.watchTimer=setTimeout(async()=>{
   botUI.watchTimer=0;botUI.watchCount++;
   const projectId=botUI.projectId,revision=botUI.revision;

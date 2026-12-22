@@ -221,3 +221,10 @@ type CardUpdater interface {
 	UpdateCard(ctx context.Context, bot domain.NotificationBot, cred Credential,
 		delivery domain.NotificationDelivery, card *PushCard, res domain.GateCardResolution) CardUpdateResult
 }
+
+// CardUpdateChecker is an optional refinement of CardUpdater for channels
+// whose edit support depends on the bot configuration (for example DingTalk
+// sends plain text, which cannot be edited, when no card template is set).
+type CardUpdateChecker interface {
+	CanUpdateCard(bot domain.NotificationBot) bool
+}

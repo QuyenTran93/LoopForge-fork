@@ -303,6 +303,21 @@ Bot **启用对话**时，节点**待人工确认**和**执行失败**的通知�
 
 六个按钮的点击事件设为**回传请求**，回传参数 `{"action": "approve"}`（其余按钮分别为 `retry`、`reject`、`pass`、`resume`、`decline`）。平台以 `callbackType=STREAM` 创建卡片，点击经现有 Stream 连接回传（主题 `/v1.0/card/instances/callback`），投放场域为机器人单聊（`IM_ROBOT`，`robotCode` 用 Client ID）；发到群里的卡片投放到群（`dtv1.card//IM_GROUP.<openConversationId>`，`imGroupOpenDeliverModel.robotCode` 用 Client ID）。卡片实例 ID 为“投递编号.发送 key 前 12 位”，再次发送会生成新卡片。模板变量名和权限名称以卡片平台、开发者后台为准，联调时补记实际值。
 
+#### 8.5.1 同步关卡卡片（Đồng bộ thẻ gate）
+
+关卡（待人工确认、执行失败）被处理后——无论在网页、API、MCP、另一张卡片上，还是被自动化、取消、回退关闭——平台的卡片同步任务会把已发出的通知卡片改成“已处理”状态：按钮消失，显示一行结果和操作人，例如“Handled: approved; the flow continues by Alice (Web)”。点击卡片时的即时回应不变（第 8.5 节）；同步随后写入的是最终内容，重复同步写入相同内容，不会让按钮重新出现。
+
+Bot 页面的发送记录里，带按钮的通知显示卡片状态：`open`（等待处理）、`sync_pending`/`syncing`（正在更新）、`synced`（已更新）、`sync_failed`（更新失败，原因见错误列）、`unsupported`（该渠道不能修改已发卡片）。
+
+| 渠道 | 修改已发卡片 | 方式 | 限制 |
+| --- | --- | --- | --- |
+| 飞书 | 支持 | `PATCH /open-apis/im/v1/messages/{message_id}`，卡片为共享卡片（`config.update_multi=true`） | 本版本之前发出的卡片没有 `update_multi`，飞书拒绝修改，记为 `sync_failed`；超过飞书的卡片更新期限同样记为 `sync_failed`。两者都不重试。限流、5xx、网络错误自动重试 |
+| 钉钉 | 支持（需配置互动卡片模板） | `PUT /v1.0/card/instances`，`outTrackId` 为发送时的卡片实例 ID，`cardUpdateOptions.updateCardDataByKey=true`，写入 `show_*=false` 和 `status` | 模板必须定义 `status` 和 `show_*` 变量（第 8.5 节）；未配置模板时通知是文字，发送时即记为 `unsupported`。访问令牌失效（401）时刷新一次后重试；应用缺少权限（403，如 `Forbidden.AccessDenied.AccessTokenPermissionDenied`）记为 `sync_failed`，不重试 |
+| 企业微信 | 不支持 | — | 智能机器人只能用 `aibot_respond_update_msg` 更新卡片，且必须带点击回调的 `req_id`，平台无法在事后主动修改，卡片记为 `unsupported`；点击时的即时更新不受影响 |
+| Discord | 支持 | 编辑原消息，移除按钮 | — |
+
+`sync_failed` 只影响卡片的显示，不影响运行：关卡已在平台处理，旧卡片上的再次点击会提示已处理。
+
 ### 8.6 从聊天发起的运行，进展回到发起的会话
 
 在飞书、钉钉、企业微信里确认“确认并启动 LOOP”、派发或启动已有需求，或在聊天澄清后点“保存并启动 LOOP”时，平台记下这个运行来自哪个 Bot、哪个会话、谁发起。之后这个运行的关键事件自动发回这个会话，**不需要在 LOOP 或节点上配置通知 Bot**：

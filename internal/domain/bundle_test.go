@@ -27,7 +27,7 @@ func testBundleSources() BundleSources {
 			{BundleAssetWorkflow, "wf"}: {{Type: BundleAssetAgent, ID: "dev"}},
 			{BundleAssetAgent, "dev"}:   {{Type: BundleAssetSkill, ID: "sk"}, {Type: BundleAssetMCP, ID: "gh"}, {Type: BundleAssetRule, ID: "gone"}},
 		},
-		MCPAliases: map[string]string{"mcp-custom-gh-project-p1": "gh"},
+		MCPAliases: map[string]map[string]string{"dev": {"mcp-custom-gh-project-p1": "gh"}},
 		Files: map[BundleItemRef]map[string][]byte{
 			{BundleAssetSkill, "sk"}: {"bin/tool": {0x00, 0xff, 0x10, 0x7f}},
 		},

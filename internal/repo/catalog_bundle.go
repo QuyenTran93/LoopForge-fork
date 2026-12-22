@@ -75,7 +75,7 @@ func (b *bundleResolver) mcpServers() []domain.MCPServerDefinition {
 func (r *CatalogRepo) BundleClosure(items []domain.BundleItemRef, opts BundleClosureOptions) (domain.BundleSources, error) {
 	src := domain.BundleSources{
 		DependsOn:      map[domain.BundleItemRef][]domain.BundleDependency{},
-		MCPAliases:     map[string]string{},
+		MCPAliases:     map[string]map[string]string{},
 		TemplateSkills: map[string]bool{},
 		Files:          map[domain.BundleItemRef]map[string][]byte{},
 	}
@@ -222,6 +222,8 @@ func (r *CatalogRepo) BundleClosure(items []domain.BundleItemRef, opts BundleClo
 			}
 			keyIDs := map[string]string{}
 			assetIDs := map[string]string{}
+			aliases := map[string]string{}
+			src.MCPAliases[agent.ID] = aliases
 			for _, raw := range agent.MCPServers {
 				raw = strings.TrimSpace(raw)
 				if raw == "" {
@@ -260,10 +262,9 @@ func (r *CatalogRepo) BundleClosure(items []domain.BundleItemRef, opts BundleClo
 						assetIDs[server.ID] = id
 					}
 				}
-				if prev, set := src.MCPAliases[raw]; set && prev != id && conflict == nil {
-					conflict = bundleConflict(domain.BundleItemRef{Type: domain.BundleAssetMCP, ID: id})
+				if _, set := aliases[raw]; !set {
+					aliases[raw] = id
 				}
-				src.MCPAliases[raw] = id
 				ref := domain.BundleItemRef{Type: domain.BundleAssetMCP, ID: id}
 				if !ok {
 					deps = append(deps, domain.BundleDependency{Type: ref.Type, ID: ref.ID, External: true})

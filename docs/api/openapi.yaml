@@ -3340,7 +3340,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          description: No read access to an item or dependency (code bundle_forbidden, items lists them)
+          description: No read access to an item or dependency (code bundle_forbidden), or the closure has MCP program files the caller cannot edit (code bundle_mcp_files_forbidden); items lists them
           content:
             application/json:
               schema:
@@ -6039,7 +6039,7 @@ components:
       type: object
       required: [code, error]
       properties:
-        code: {type: string, enum: [bundle_invalid_request, bundle_item_not_found, bundle_forbidden, bundle_secret_detected, bundle_too_large, bundle_conflict, bundle_format_unsupported, bundle_checksum_mismatch, bundle_asset_checksum_mismatch]}
+        code: {type: string, enum: [bundle_invalid_request, bundle_item_not_found, bundle_forbidden, bundle_mcp_files_forbidden, bundle_secret_detected, bundle_too_large, bundle_conflict, bundle_format_unsupported, bundle_checksum_mismatch, bundle_asset_checksum_mismatch]}
         error: {type: string}
         items:
           type: array

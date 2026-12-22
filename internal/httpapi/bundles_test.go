@@ -337,3 +337,43 @@ func TestBundleExportIsNotAnAssistantReadTool(t *testing.T) {
 		}
 	}
 }
+
+// MCP program files are only served to callers who can edit the server, so
+// a read-only member cannot pull them through a bundle; a writer can.
+func TestBundleExportMCPProgramFilesNeedEditAccess(t *testing.T) {
+	env := newBundleTestEnv(t)
+	program := []byte("#!/usr/bin/env node\nconsole.log('tracker')\n")
+	if err := env.s.PutMCPFiles("mcp-custom-tracker-project-proj-confidential", []repo.SkillFileInput{{Path: "server.js", Content: program, Mode: 0o755}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{
+		`{"items":[{"type":"workflow","id":"wf-main"}]}`,
+		`{"items":[{"type":"mcp","id":"mcp-custom-tracker-project-proj-confidential"}]}`,
+	} {
+		w := env.export("viewer", body)
+		be := decodeBundleError(t, w)
+		if w.Code != http.StatusForbidden || be.Code != domain.BundleErrMCPFilesForbidden || len(be.Items) != 1 || be.Items[0] != (domain.BundleItemRef{Type: "mcp", ID: "tracker"}) {
+			t.Fatalf("viewer %s: %d %s", body, w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), base64.StdEncoding.EncodeToString(program)) {
+			t.Fatal("error body leaks the program file")
+		}
+	}
+	// Without dependencies the MCP server is only referenced.
+	if w := env.export("viewer", `{"items":[{"type":"workflow","id":"wf-main"}],"includeDependencies":false}`); w.Code != http.StatusOK {
+		t.Fatalf("viewer without deps: %d %s", w.Code, w.Body.String())
+	}
+	for _, login := range []string{"owner", "admin"} {
+		w := env.export(login, `{"items":[{"type":"workflow","id":"wf-main"}]}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", login, w.Code, w.Body.String())
+		}
+		var b domain.Bundle
+		if err := json.Unmarshal(w.Body.Bytes(), &b); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := base64.StdEncoding.DecodeString(b.Files["mcp/tracker/server.js"]); !bytes.Equal(got, program) {
+			t.Fatalf("%s: mcp file = %q", login, got)
+		}
+	}
+}

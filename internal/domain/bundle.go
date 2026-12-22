@@ -36,9 +36,12 @@ const (
 
 // Bundle error codes returned by the API.
 const (
-	BundleErrInvalidRequest        = "bundle_invalid_request"
-	BundleErrItemNotFound          = "bundle_item_not_found"
-	BundleErrForbidden             = "bundle_forbidden"
+	BundleErrInvalidRequest = "bundle_invalid_request"
+	BundleErrItemNotFound   = "bundle_item_not_found"
+	BundleErrForbidden      = "bundle_forbidden"
+	// BundleErrMCPFilesForbidden: the closure has MCP program files the
+	// caller may read the server of but not edit.
+	BundleErrMCPFilesForbidden     = "bundle_mcp_files_forbidden"
 	BundleErrSecretDetected        = "bundle_secret_detected"
 	BundleErrTooLarge              = "bundle_too_large"
 	BundleErrConflict              = "bundle_conflict"
@@ -293,8 +296,10 @@ type BundleSources struct {
 	MCPServers []MCPServerDefinition
 	// DependsOn lists each asset's outgoing references.
 	DependsOn map[BundleItemRef][]BundleDependency
-	// MCPAliases maps an agent's raw mcpServers entry to the bundle MCP ID.
-	MCPAliases map[string]string
+	// MCPAliases maps, per agent ID, the agent's raw mcpServers entries to
+	// bundle MCP IDs. It is per agent because roles of different projects
+	// can bind one key to different servers.
+	MCPAliases map[string]map[string]string
 	// TemplateSkills marks skills resolved from a generic template: they
 	// carry their files inline, so no stored skill_files rows are exported
 	// for them, even when a stored skill shares the ID.
@@ -351,7 +356,7 @@ func BuildBundle(src BundleSources, opts BuildBundleOptions) (Bundle, error) {
 		reqs = append(reqs, r...)
 	}
 	for _, v := range src.Agents {
-		agent, r := SanitizeAgentForBundle(v, src.MCPAliases)
+		agent, r := SanitizeAgentForBundle(v, src.MCPAliases[v.ID])
 		b.Assets.Agents = append(b.Assets.Agents, agent)
 		reqs = append(reqs, r...)
 	}

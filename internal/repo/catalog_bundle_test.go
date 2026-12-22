@@ -95,7 +95,7 @@ func TestBundleClosureFollowsNestedLOOPsAgentsAndAssets(t *testing.T) {
 	if string(src.Files[domain.BundleItemRef{Type: "skill", ID: "sk1"}]["bin/run.sh"]) != "#!/bin/sh\necho hi\n" {
 		t.Fatalf("skill files = %v", src.Files)
 	}
-	if src.MCPAliases["gh"] != "gh" {
+	if src.MCPAliases["dev"]["gh"] != "gh" {
 		t.Fatalf("aliases = %v", src.MCPAliases)
 	}
 }
@@ -220,7 +220,7 @@ func TestBundleClosureMCPFollowsEngineBinding(t *testing.T) {
 	if id := domain.BundleMCPID(src.MCPServers[0]); id != "gh" {
 		t.Fatalf("url match exported as %q, want the role key gh", id)
 	}
-	if alias := src.MCPAliases["mcp-custom-gh-project-p2"]; alias != "gh" {
+	if alias := src.MCPAliases["url"]["mcp-custom-gh-project-p2"]; alias != "gh" {
 		t.Fatalf("alias = %q, want gh", alias)
 	}
 	if deps := src.DependsOn[domain.BundleItemRef{Type: "agent", ID: "url"}]; !slices.Contains(deps, domain.BundleDependency{Type: "mcp", ID: "gh"}) {
@@ -232,6 +232,45 @@ func TestBundleClosureMCPFollowsEngineBinding(t *testing.T) {
 	}
 	if len(b.Assets.MCPServers) != 1 || b.Assets.MCPServers[0].ID != "gh" || b.Assets.MCPServers[0].Key != "gh" || !slices.Equal(b.Assets.Agents[0].MCPServers, []string{"gh"}) {
 		t.Fatalf("bundle mcp = %+v agents = %+v", b.Assets.MCPServers, b.Assets.Agents)
+	}
+}
+
+// MCP aliases are per role: the same raw entry can bind under different
+// bundle IDs in two roles (here the URL match takes the role's own key when
+// the role also lists it), which is not a conflict.
+func TestBundleClosureMCPAliasesArePerRole(t *testing.T) {
+	s := bundleTestStore(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.PutMCPServer(domain.MCPServerDefinition{ID: "mcp-custom-wiki-project-p1", Key: "wiki", Name: "Wiki p1", Scope: "project", ProjectID: "p1", Transport: "http", URL: "https://p2.example/mcp/"}))
+	must(s.DeleteMCPServer("mcp-custom-gh-project-p1"))
+	must(s.PutAgent(domain.AgentDefinition{ID: "both", Name: "Both", ProjectID: "p1", MCPServers: []string{"mcp-custom-gh-project-p2", "wiki"}}))
+	must(s.PutAgent(domain.AgentDefinition{ID: "url", Name: "URL", ProjectID: "p1", MCPServers: []string{"mcp-custom-gh-project-p2"}}))
+	for _, deps := range []bool{true, false} {
+		src, err := s.BundleClosure([]domain.BundleItemRef{{Type: "agent", ID: "both"}, {Type: "agent", ID: "url"}}, BundleClosureOptions{IncludeDependencies: deps})
+		if err != nil {
+			t.Fatalf("includeDependencies=%v: %v", deps, err)
+		}
+		if got := src.MCPAliases["both"]["mcp-custom-gh-project-p2"]; got != "wiki" {
+			t.Fatalf("both alias = %q, want wiki (%v)", got, src.MCPAliases)
+		}
+		if got := src.MCPAliases["url"]["mcp-custom-gh-project-p2"]; got != "gh" {
+			t.Fatalf("url alias = %q, want gh (%v)", got, src.MCPAliases)
+		}
+		b, err := domain.BuildBundle(src, domain.BuildBundleOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range b.Assets.Agents {
+			want := map[string][]string{"both": {"wiki"}, "url": {"gh"}}[a.ID]
+			if !slices.Equal(a.MCPServers, want) {
+				t.Fatalf("agent %s mcp = %v, want %v", a.ID, a.MCPServers, want)
+			}
+		}
 	}
 }
 

@@ -61,6 +61,16 @@ func (h *bundleHandlers) export(c *gin.Context) {
 		})
 		return
 	}
+	// MCP program files are only served to callers who can edit the server
+	// (see editableMCP); a read-only caller must not get them via a bundle.
+	if denied := h.mcpProgramFilesDenied(c, src); len(denied) > 0 {
+		bundleError(c, http.StatusForbidden, &domain.BundleError{
+			Code:    domain.BundleErrMCPFilesForbidden,
+			Message: "MCP program files need edit access to the MCP server: " + bundleItemList(denied) + "; export without dependencies or ask a project writer",
+			Items:   denied,
+		})
+		return
+	}
 	// Refuse oversized exports before reading any file content. The size
 	// comes from the stored file rows, not the client-writable fileRefs.
 	fileBytes, err := h.repo.BundleFileBytes(src)
@@ -178,6 +188,19 @@ func (h *bundleHandlers) unreadableBundleAssets(c *gin.Context, src domain.Bundl
 	return out
 }
 
+// mcpProgramFilesDenied lists the MCP servers of the closure that carry
+// uploaded program files the caller may not edit.
+func (h *bundleHandlers) mcpProgramFilesDenied(c *gin.Context, src domain.BundleSources) []domain.BundleItemRef {
+	var out []domain.BundleItemRef
+	for _, server := range src.MCPServers {
+		if len(h.repo.MCPFileRefs(server.ID)) == 0 || h.mcpServerEditable(c, server) {
+			continue
+		}
+		out = append(out, domain.BundleItemRef{Type: domain.BundleAssetMCP, ID: domain.BundleMCPID(server)})
+	}
+	return out
+}
+
 func (h *bundleHandlers) respondBundleError(c *gin.Context, err error) {
 	var be *domain.BundleError
 	if !errors.As(err, &be) {
@@ -188,7 +211,7 @@ func (h *bundleHandlers) respondBundleError(c *gin.Context, err error) {
 	switch be.Code {
 	case domain.BundleErrItemNotFound:
 		status = http.StatusNotFound
-	case domain.BundleErrForbidden:
+	case domain.BundleErrForbidden, domain.BundleErrMCPFilesForbidden:
 		status = http.StatusForbidden
 	case domain.BundleErrSecretDetected:
 		status = http.StatusUnprocessableEntity

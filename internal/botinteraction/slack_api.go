@@ -192,11 +192,69 @@ func (a *slackAPI) postMessage(ctx context.Context, botToken, channel, threadTS,
 	return out.TS, err
 }
 
+// postMessageBlocks posts a Block Kit message (text is the notification and
+// accessibility fallback), threaded under threadTS when set, and returns the
+// ts of the new message.
+func (a *slackAPI) postMessageBlocks(ctx context.Context, botToken, channel, threadTS, text string, blocks []map[string]any) (string, error) {
+	body := map[string]any{"channel": channel, "text": text, "unfurl_links": false, "unfurl_media": false}
+	if len(blocks) > 0 {
+		body["blocks"] = blocks
+	}
+	if threadTS != "" {
+		body["thread_ts"] = threadTS
+	}
+	var out struct {
+		TS string `json:"ts"`
+	}
+	err := a.call(ctx, "chat.postMessage", botToken, body, &out)
+	return out.TS, err
+}
+
+// updateMessage edits a message the bot posted (chat.update). An empty
+// blocks slice removes every block, including the buttons.
+func (a *slackAPI) updateMessage(ctx context.Context, botToken, channel, ts, text string, blocks []map[string]any) error {
+	if blocks == nil {
+		blocks = []map[string]any{}
+	}
+	return a.call(ctx, "chat.update", botToken, map[string]any{"channel": channel, "ts": ts, "text": text, "blocks": blocks}, nil)
+}
+
+// openConversation opens (or reuses) the direct-message channel between the
+// bot and a user and returns its D… channel id (conversations.open, scope
+// im:write).
+func (a *slackAPI) openConversation(ctx context.Context, botToken, userID string) (string, error) {
+	var out struct {
+		Channel struct {
+			ID string `json:"id"`
+		} `json:"channel"`
+	}
+	if err := a.call(ctx, "conversations.open", botToken, map[string]any{"users": userID}, &out); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(out.Channel.ID) == "" {
+		return "", &slackAPIError{Method: "conversations.open", Code: "invalid_response"}
+	}
+	return strings.TrimSpace(out.Channel.ID), nil
+}
+
+// viewsOpen opens a modal for the trigger_id of an interaction. Trigger ids
+// expire three seconds after the click.
+func (a *slackAPI) viewsOpen(ctx context.Context, botToken, triggerID string, view map[string]any) error {
+	return a.call(ctx, "views.open", botToken, map[string]any{"trigger_id": triggerID, "view": view}, nil)
+}
+
 // postResponseURL answers a slash command through its response_url
 // (ephemeral: only the invoking user sees it). The URL authorizes itself;
 // no token is sent.
 func (a *slackAPI) postResponseURL(ctx context.Context, target, text string) error {
-	raw, _ := json.Marshal(map[string]any{"response_type": "ephemeral", "replace_original": false, "text": text})
+	return a.postResponsePayload(ctx, target, map[string]any{"response_type": "ephemeral", "replace_original": false, "text": text})
+}
+
+// postResponsePayload posts any response_url payload: an ephemeral notice,
+// or replace_original with new blocks for the message an interaction came
+// from.
+func (a *slackAPI) postResponsePayload(ctx context.Context, target string, payload map[string]any) error {
+	raw, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(raw))
 	if err != nil {
 		return &slackTransportError{Method: "response_url", Dial: true}

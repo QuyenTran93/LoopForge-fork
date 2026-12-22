@@ -192,6 +192,11 @@ func (s *Service) acceptCardAction(bot domain.NotificationBot, item domain.BotIn
 	}
 	delivery, err := s.Store.NotificationDelivery(ev.DeliveryID)
 	own := err == nil && delivery.BotID == bot.ID && delivery.ProjectID == bot.ProjectID
+	if bot.ChannelKind() == domain.BotChannelSlack && (!own || len(ActionsForDelivery(s.Store, delivery)) == 0) {
+		// Slack answers a stale card at once, privately, and leaves the
+		// card as it is; the sync worker shows the final state.
+		return InboundAck{Ignored: "card_stale", Toast: "This card is no longer valid; check the run status on the platform."}, nil
+	}
 	if own && delivery.TargetType == "group" && (ev.CardChatID == "" || ev.CardChatID == delivery.TargetID) {
 		return s.acceptGroupCardAction(bot, item, ev, delivery)
 	}

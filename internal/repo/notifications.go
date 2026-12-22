@@ -89,9 +89,10 @@ func (r *NotificationsRepo) decodeBots(rows []notificationBotRow) ([]domain.Noti
 		b.CredentialFormat = formats[row.ID]
 		if b.Target != nil && b.ChannelKind() != domain.BotChannelWeCom {
 			target := *b.Target
-			if b.ChannelKind() == domain.BotChannelDiscord {
-				// Discord Target is a guild/DM channel id; VerifiedAt lives on
-				// the BotChat snapshot (there is no Feishu-style sender binding).
+			if b.ChannelKind() == domain.BotChannelDiscord || (b.ChannelKind() == domain.BotChannelSlack && target.Type == "group") {
+				// Discord Target is a guild/DM channel id, a Slack Target may
+				// be a channel id: VerifiedAt lives on the BotChat snapshot
+				// (there is no Feishu-style sender binding).
 			} else {
 				// Feishu/DingTalk: verification lives on the target's binding.
 				target.VerifiedAt = nil
@@ -1128,6 +1129,23 @@ func (r *NotificationsRepo) NotificationDeliveryByPlatformMessage(botID, platfor
 		return item, false
 	}
 	return item, true
+}
+
+// RunThreadRoot returns the PlatformMessageID of the first message a Bot
+// delivered to targetID for a run, other than exceptID. Slack threads the
+// later messages of the run (reminders, progress) under it.
+func (r *NotificationsRepo) RunThreadRoot(botID, runID, targetID, exceptID string) (string, bool) {
+	if botID == "" || runID == "" || targetID == "" {
+		return "", false
+	}
+	var item domain.NotificationDelivery
+	err := r.DB.Select("id", "platform_message_id").
+		Where("bot_id = ? AND run_id = ? AND target_id = ? AND id <> ? AND status = ? AND platform_message_id <> ''", botID, runID, targetID, exceptID, "sent").
+		Order("created_at, id").Limit(1).Find(&item).Error
+	if err != nil || item.ID == "" || item.PlatformMessageID == "" {
+		return "", false
+	}
+	return item.PlatformMessageID, true
 }
 
 var ErrInteractiveBotAlreadyExists = fmt.Errorf("同一企业微信 Bot 只能有一个启用的对话配置")

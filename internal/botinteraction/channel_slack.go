@@ -18,7 +18,9 @@ import (
 )
 
 // slackChannel connects a Slack app over Socket Mode and answers mentions,
-// direct messages and the /ask and /link slash commands.
+// direct messages, the /ask, /task and /link slash commands and clicks on
+// action cards (block_actions, view_submission). It is also the Slack
+// PushSender (slack_push.go) and CardUpdater (slack_card.go).
 //
 // Connection ownership matches the Discord Gateway adapter:
 //   - one reader per WebSocket; writes are serialized per socket;
@@ -426,7 +428,7 @@ func (c *slackConn) handleEnvelope(sock *slackSocket, env SlackEnvelope) bool {
 		text := "Received; the answer will follow here shortly."
 		switch {
 		case !ok:
-			text = "Unsupported command. Use `/ask <question>` or `/link`."
+			text = "Unsupported command. Use `/ask <question>`, `/task <description>` or `/link`."
 		default:
 			if refusal := c.refusal(ev); refusal != "" {
 				ok, text = false, refusal
@@ -435,6 +437,19 @@ func (c *slackConn) handleEnvelope(sock *slackSocket, env SlackEnvelope) bool {
 		// Slash commands accept a response payload with the ack; it is
 		// ephemeral, so only the invoking user sees it.
 		ack["payload"] = map[string]any{"response_type": "ephemeral", "text": text}
+	case SlackEnvelopeInteractive:
+		// Ack first (Slack waits at most 3 s; for view_submission an empty
+		// ack closes the modal), then handle the click on a worker.
+		var p SlackInteraction
+		if json.Unmarshal(env.Payload, &p) != nil {
+			break
+		}
+		if err := sock.writeJSON(ack); err != nil {
+			log.Printf("slack envelope ack failed type=%s", env.Type)
+			return false
+		}
+		c.spawn(func() { c.handleInteraction(env.EnvelopeID, p) })
+		return true
 	}
 	if err := sock.writeJSON(ack); err != nil {
 		log.Printf("slack envelope ack failed type=%s", env.Type)
@@ -527,13 +542,17 @@ func (s *slackChannel) reply(ctx context.Context, creds SlackCredential, msg Out
 		}
 		return SendResult{Outcome: Delivered}
 	}
-	chat := strings.TrimSpace(msg.ChatID)
+	// A conversation of a card posted in a thread is "<channel>:<thread_ts>".
+	chat, thread := slackSplitRef(msg.ChatID)
 	if chat == "" {
 		return SendResult{Outcome: Rejected, Code: "route_missing", SafeDetail: "missing Slack channel; cannot reply in the original chat"}
 	}
+	if ts := strings.TrimSpace(msg.Route.MessageID); ts != "" {
+		thread = ts
+	}
 	out := SendResult{Outcome: Delivered}
 	for i, chunk := range chunks {
-		ts, err := s.api.postMessage(ctx, creds.BotToken, chat, msg.Route.MessageID, slackEscape(chunk))
+		ts, err := s.api.postMessage(ctx, creds.BotToken, chat, thread, slackEscape(chunk))
 		if res := slackSendResult(err); res.Outcome != Delivered {
 			return slackPartialResult(i, res)
 		}
@@ -555,4 +574,139 @@ func slackPartialResult(i int, res SendResult) SendResult {
 	res.Retryable = false
 	res.SafeDetail = "part of the reply was delivered before Slack failed: " + res.SafeDetail
 	return res
+}
+
+// slackCardStale is the notice for a click on a card whose gate no longer
+// waits (or an unknown card).
+const slackCardStale = "This card is no longer valid; check the run status on the platform."
+
+// handleInteraction answers block_actions and view_submission for LoopForge
+// action cards. The envelope was already acknowledged. Retry and answer
+// buttons open the note modal right away (trigger_id lives 3 s); the other
+// buttons and a submitted modal become a card_action InboundEvent through
+// the common sink, which checks the binding, the project permission and the
+// node state. The handler never edits the card on its own (plan Q7): it
+// shows the clicker the sink's result through response_url, and the final
+// card is written by the card sync worker.
+func (c *slackConn) handleInteraction(envelopeID string, p SlackInteraction) {
+	var origin slackCardOrigin
+	var action, deliveryID, note string
+	ok := false
+	switch p.Type {
+	case "block_actions":
+		if len(p.Actions) == 0 {
+			return
+		}
+		origin = p.cardOrigin()
+		action, deliveryID, ok = ParseSlackCardActionID(p.Actions[0].ActionID)
+		if !ok {
+			// Buttons of other apps' messages never reach this app;
+			// anything else is a card we no longer understand.
+			c.ephemeral(origin.ResponseURL, slackCardStale)
+			return
+		}
+	case "view_submission":
+		if p.View == nil {
+			return
+		}
+		action, deliveryID, ok = ParseSlackCardActionID(p.View.CallbackID)
+		if !ok {
+			return
+		}
+		if json.Unmarshal([]byte(p.View.PrivateMetadata), &origin) != nil {
+			return
+		}
+		note = slackModalNote(p)
+	default:
+		return
+	}
+	if !pushCardKey(action) {
+		c.ephemeral(origin.ResponseURL, slackCardStale)
+		return
+	}
+	ev, mapped := slackCardInbound(c.currentBot(), envelopeID, p, origin, action, deliveryID, note)
+	if !mapped {
+		c.ephemeral(origin.ResponseURL, slackCardStale)
+		return
+	}
+	if refusal := c.refusal(ev); refusal != "" {
+		// Rate limit or channel allowlist: only the clicker sees why.
+		c.ephemeral(origin.ResponseURL, refusal)
+		return
+	}
+	if p.Type == "block_actions" && slackModalAction(action) {
+		c.openNoteModal(p.TriggerID, origin, action, deliveryID)
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, c.channel.sinkTimeout)
+	defer cancel()
+	ack, err := c.sink(ctx, ev)
+	c.applyCardAck(origin, ack, err)
+}
+
+// openNoteModal opens the retry/answer modal; the card origin travels in
+// private_metadata so the submission can be routed like the click.
+func (c *slackConn) openNoteModal(triggerID string, origin slackCardOrigin, action, deliveryID string) {
+	view := slackNoteModal(action, deliveryID)
+	meta, _ := json.Marshal(origin)
+	if len(meta) > 3000 {
+		// response_url is the only long field; without it the result is
+		// posted in the card's thread instead.
+		origin.ResponseURL = ""
+		meta, _ = json.Marshal(origin)
+	}
+	view["private_metadata"] = string(meta)
+	ctx, cancel := context.WithTimeout(c.ctx, sendTimeout)
+	defer cancel()
+	if err := c.channel.api.viewsOpen(ctx, c.creds.BotToken, triggerID, view); err != nil {
+		log.Printf("slack note modal open failed")
+		c.ephemeral(origin.ResponseURL, "Unable to open the note form; please try again.")
+	}
+}
+
+// applyCardAck shows the clicker the result of the sink: a refusal or a
+// stale card as an ephemeral notice (the card stays unchanged), an accepted
+// click as the handled card in place of the buttons.
+func (c *slackConn) applyCardAck(origin slackCardOrigin, ack InboundAck, err error) {
+	switch {
+	case err != nil:
+		c.ephemeral(origin.ResponseURL, "Unable to process right now; please try again.")
+	case ack.Card != nil && ack.Ignored == "":
+		c.replaceCard(origin, ack.Card)
+	case ack.Toast != "":
+		c.ephemeral(origin.ResponseURL, ack.Toast)
+	case ack.Ignored != "":
+		c.ephemeral(origin.ResponseURL, slackCardStale)
+	}
+}
+
+// replaceCard swaps the clicked card for its handled state through the
+// interaction's response_url (no Web API rate tier involved).
+func (c *slackConn) replaceCard(origin slackCardOrigin, card *PushCard) {
+	hook := strings.TrimSpace(origin.ResponseURL)
+	if hook == "" || !slackResponseURLAllowed(hook, c.channel.allowInsecureWS) {
+		return
+	}
+	text := "\u200b"
+	if chunks := ChunkSlackMessage(slackCardText(card)); len(chunks) > 0 {
+		text = slackEscape(chunks[0])
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, sendTimeout)
+	defer cancel()
+	if err := c.channel.api.postResponsePayload(ctx, hook, map[string]any{"replace_original": true, "text": text, "blocks": slackCardBlocks(card)}); err != nil {
+		log.Printf("slack card update failed")
+	}
+}
+
+// ephemeral answers the clicker only, through the interaction's response_url.
+func (c *slackConn) ephemeral(responseURL, text string) {
+	hook := strings.TrimSpace(responseURL)
+	if hook == "" || !slackResponseURLAllowed(hook, c.channel.allowInsecureWS) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, sendTimeout)
+	defer cancel()
+	if err := c.channel.api.postResponseURL(ctx, hook, slackEscape(text)); err != nil {
+		log.Printf("slack ephemeral notice failed")
+	}
 }

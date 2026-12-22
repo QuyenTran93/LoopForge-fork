@@ -246,8 +246,8 @@ func slackEventInbound(bot domain.NotificationBot, botUserID, envelopeID string,
 	}, true
 }
 
-// slackCommandInbound maps /ask and /link to an InboundEvent; ok is false
-// for unknown commands and an empty /ask.
+// slackCommandInbound maps /ask, /task and /link to an InboundEvent; ok is
+// false for unknown commands and an empty /ask.
 func slackCommandInbound(bot domain.NotificationBot, envelopeID string, cmd SlackSlashCommand) (InboundEvent, bool) {
 	if cmd.UserID == "" || cmd.ChannelID == "" || cmd.ResponseURL == "" {
 		return InboundEvent{}, false
@@ -260,6 +260,10 @@ func slackCommandInbound(bot domain.NotificationBot, envelopeID string, cmd Slac
 			return InboundEvent{}, false
 		}
 		text = arg
+	case "/task":
+		// The description is ordinary text; the handler creates the
+		// requirement. An empty /task answers with the usage.
+		text = strings.TrimSpace("/task " + arg)
 	case "/link":
 		text = "/link"
 		if code := strings.Fields(arg); len(code) == 1 {
@@ -305,4 +309,150 @@ func slackAppID(eventAppID string, bot domain.NotificationBot) string {
 		return id
 	}
 	return bot.BotID
+}
+
+// SlackInteraction is the interactive payload subset used for action cards:
+// block_actions (a button click) and view_submission (the note modal).
+type SlackInteraction struct {
+	Type     string `json:"type"`
+	APIAppID string `json:"api_app_id"`
+	Team     struct {
+		ID string `json:"id"`
+	} `json:"team"`
+	User struct {
+		ID       string `json:"id"`
+		Username string `json:"username"`
+		Name     string `json:"name"`
+		TeamID   string `json:"team_id"`
+	} `json:"user"`
+	TriggerID   string `json:"trigger_id"`
+	ResponseURL string `json:"response_url"`
+	Container   struct {
+		Type        string `json:"type"`
+		MessageTS   string `json:"message_ts"`
+		ChannelID   string `json:"channel_id"`
+		ThreadTS    string `json:"thread_ts"`
+		IsEphemeral bool   `json:"is_ephemeral"`
+	} `json:"container"`
+	Channel struct {
+		ID string `json:"id"`
+	} `json:"channel"`
+	Message struct {
+		TS       string `json:"ts"`
+		ThreadTS string `json:"thread_ts"`
+	} `json:"message"`
+	Actions []struct {
+		ActionID string `json:"action_id"`
+		Value    string `json:"value"`
+		ActionTS string `json:"action_ts"`
+	} `json:"actions"`
+	View *struct {
+		ID              string `json:"id"`
+		CallbackID      string `json:"callback_id"`
+		PrivateMetadata string `json:"private_metadata"`
+		State           struct {
+			Values map[string]map[string]struct {
+				Value string `json:"value"`
+			} `json:"values"`
+		} `json:"state"`
+	} `json:"view"`
+}
+
+// slackCardOrigin is where a clicked card lives. The note modal carries it in
+// private_metadata because view_submission reports neither the channel nor
+// a response_url.
+type slackCardOrigin struct {
+	Channel     string `json:"c"`
+	MessageTS   string `json:"m,omitempty"`
+	ThreadTS    string `json:"t,omitempty"`
+	ResponseURL string `json:"r,omitempty"`
+}
+
+// cardOrigin reads the channel, message, thread and response_url of a
+// block_actions payload.
+func (p SlackInteraction) cardOrigin() slackCardOrigin {
+	o := slackCardOrigin{Channel: p.Channel.ID, MessageTS: p.Message.TS, ThreadTS: p.Message.ThreadTS, ResponseURL: p.ResponseURL}
+	if o.Channel == "" {
+		o.Channel = p.Container.ChannelID
+	}
+	if o.MessageTS == "" {
+		o.MessageTS = p.Container.MessageTS
+	}
+	if o.ThreadTS == "" {
+		o.ThreadTS = p.Container.ThreadTS
+	}
+	if o.ThreadTS == o.MessageTS {
+		// A thread parent reports its own ts as thread_ts.
+		o.ThreadTS = ""
+	}
+	return o
+}
+
+// slackModalNote is the note typed into the modal.
+func slackModalNote(p SlackInteraction) string {
+	if p.View == nil {
+		return ""
+	}
+	return strings.TrimSpace(p.View.State.Values[SlackModalNoteBlock][SlackModalNoteAction].Value)
+}
+
+// slackCardInbound maps a card click or a submitted note modal to a
+// card_action InboundEvent. ok is false when identity or routing is missing.
+func slackCardInbound(bot domain.NotificationBot, envelopeID string, p SlackInteraction, origin slackCardOrigin, action, deliveryID, note string) (InboundEvent, bool) {
+	if p.User.ID == "" || origin.Channel == "" || action == "" || deliveryID == "" {
+		return InboundEvent{}, false
+	}
+	id := p.TriggerID
+	if id == "" {
+		id = envelopeID
+	}
+	if id == "" {
+		return InboundEvent{}, false
+	}
+	team := p.Team.ID
+	if team == "" {
+		team = p.User.TeamID
+	}
+	name := p.User.Name
+	if name == "" {
+		name = p.User.Username
+	}
+	runes := []rune(strings.TrimSpace(name))
+	if len(runes) > domain.BotSenderNameMaxRunes {
+		runes = runes[:domain.BotSenderNameMaxRunes]
+	}
+	// A card posted inside a thread (the /task progress thread) was sent to
+	// "<channel>:<thread_ts>"; report the same form so the click matches
+	// its delivery target.
+	cardChat := slackJoinRef(origin.Channel, origin.ThreadTS)
+	ev := InboundEvent{
+		Channel:    ChannelSlack,
+		AppID:      slackAppID(p.APIAppID, bot),
+		TenantKey:  team,
+		EventID:    envelopeID,
+		MessageID:  "card:" + id,
+		SenderID:   p.User.ID,
+		SenderName: string(runes),
+		ChatID:     origin.Channel,
+		ChatType:   slackChatType(origin.Channel, ""),
+		MsgType:    "card_action",
+		Text:       note,
+		Mentioned:  true,
+		Action:     action,
+		DeliveryID: deliveryID,
+		CardChatID: cardChat,
+		Route:      ReplyRoute{RequestID: id},
+	}
+	if hook := strings.TrimSpace(origin.ResponseURL); hook != "" {
+		// The result of the action goes to the clicker only (ephemeral);
+		// the card itself is edited by the sync worker for everyone.
+		ev.Route.Webhook, ev.Route.ExpiresAt, ev.Route.Ephemeral = hook, time.Now().UTC().Add(slackResponseURLTTL), true
+	} else {
+		thread := origin.ThreadTS
+		if thread == "" {
+			thread = origin.MessageTS
+		}
+		ev.Route.MessageID = thread
+	}
+	return ev, true
 }

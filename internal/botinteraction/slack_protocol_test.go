@@ -209,9 +209,19 @@ func TestSlackCommandInbound(t *testing.T) {
 	if ev, _ = slackCommandInbound(slackBot(), "env-3", cmd); ev.ChatType != "single" {
 		t.Fatal(ev.ChatType)
 	}
+	// /task keeps its description as ordinary text; an empty /task asks
+	// for the usage.
+	cmd.Command, cmd.Text = "/task", " fix the &lt;login&gt; page "
+	if ev, ok := slackCommandInbound(slackBot(), "env-4", cmd); !ok || ev.Text != "/task fix the <login> page" || !ev.Route.Ephemeral {
+		t.Fatalf("task = %+v ok=%v", ev, ok)
+	}
+	cmd.Text = ""
+	if ev, ok := slackCommandInbound(slackBot(), "env-5", cmd); !ok || ev.Text != "/task" {
+		t.Fatalf("empty task = %+v ok=%v", ev, ok)
+	}
 	for _, bad := range []SlackSlashCommand{
 		{Command: "/ask", Text: " ", UserID: "U1", ChannelID: "C1", ResponseURL: "https://hooks.slack.com/x", TriggerID: "t"},
-		{Command: "/task", Text: "x", UserID: "U1", ChannelID: "C1", ResponseURL: "https://hooks.slack.com/x", TriggerID: "t"},
+		{Command: "/deploy", Text: "x", UserID: "U1", ChannelID: "C1", ResponseURL: "https://hooks.slack.com/x", TriggerID: "t"},
 		{Command: "/link", Text: "a b", UserID: "U1", ChannelID: "C1", ResponseURL: "https://hooks.slack.com/x", TriggerID: "t"},
 		{Command: "/ask", Text: "x", ChannelID: "C1", ResponseURL: "https://hooks.slack.com/x", TriggerID: "t"},
 		{Command: "/ask", Text: "x", UserID: "U1", ChannelID: "C1", TriggerID: "t"},

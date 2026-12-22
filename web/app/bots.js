@@ -102,7 +102,7 @@ function botEditTabHTML(bot){
  if(!bot)return botListHTML(botUI.items);
  const manage=!bot.id||canManageBot(bot),step=botUI.step;
  const wecom=botChannel(bot)==='wecom';
- const pane=step===2?(wecom?botTargetPaneHTML(bot,manage):botTenantPaneHTML(bot,manage)):step===3?(wecom?botTestPaneHTML(bot,manage):botChannel(bot)==='discord'?botDiscordTargetPaneHTML(bot,manage):botChannel(bot)==='slack'?botSlackTargetPaneHTML(bot,manage):botPushTargetPaneHTML(bot,manage)):botCredentialPaneHTML(bot,manage);
+ const pane=step===2?(wecom?botTargetPaneHTML(bot,manage):botTenantPaneHTML(bot,manage)):step===3?(wecom?botTestPaneHTML(bot,manage):botChannel(bot)==='discord'?botDiscordTargetPaneHTML(bot,manage):botPushTargetPaneHTML(bot,manage)):botCredentialPaneHTML(bot,manage);
  return `<div class="bot-editor">${botStepsHTML(bot,step)}<div class="bot-step-fold"><div class="bot-step-pane" data-bot-pane="${step}">${pane}</div></div>${!manage?'<p class="muted bot-hint">仅创建者或项目管理员可修改凭据和接收目标。</p>':''}</div>`;
 }
 function botChannelFieldHTML(bot){
@@ -172,11 +172,6 @@ function botSlackTenantPaneHTML(bot,manage){
  else if(state==='conflict')body=`<p class="bot-record-error">${lfT('收到的事件来自工作区')} <code>${escapeHTML(candidate?.conflict||'')}</code>${lfT('，与填写的 Team ID')} ${expected}${lfT('不一致，已停止处理。')}</p><p class="muted bot-hint">${lfT('核实后在第①步改正 Team ID 并保存，或点“重新发现”重新检查下一条事件。')}</p><div class="bot-save-row"><button type="button" class="button ghost" id="botTenantRediscover" ${manage&&!botUI.busy?'':'disabled'}>${botBusyLabel('tenant','refresh',lfT('重新发现'),lfT('处理中…'))}</button></div>`;
  else body=`<p>${lfT('等待第一条事件。请让测试成员在 Slack 中 @Bot、私信 Bot 或运行 /ask；工作区与')} ${expected}${lfT('一致时自动确认，这条消息也会正常处理。')}</p>`;
  return `<div class="bot-summary"><span class="muted">${lfT('状态')}</span><span>${botTenantBadge(state,'slack')}</span><span class="muted">${lfT('填写的 Team ID')}</span><span>${expected}</span></div>${body}<div class="bot-save-row"><button type="button" class="hui-icon-btn" id="botTenantRefresh" title="${lfT('刷新')}" aria-label="${lfT('刷新工作区信息')}">${botIcon('refresh')}</button><button type="button" class="button ghost" data-bot-back ${botUI.busy?'disabled':''}>${lfT('返回列表')}</button></div>`;
-}
-// Slack proactive notifications (LOOP cards, reminders) are not available yet;
-// the step stays optional and says what already works.
-function botSlackTargetPaneHTML(bot){
- return `<div class="bot-summary"><span class="muted">Bot</span><b data-i18n-skip>${escapeHTML(bot.name||'')}</b><span class="muted">${lfT('状态')}</span><span>${botTenantBadge(bot.tenantState||'awaiting_confirmation','slack')}</span></div><p>${lfT('Slack 的主动通知（LOOP 卡片与提醒）将在后续版本提供，当前无需选择接收人。')}</p><p class="muted bot-hint">${lfT('现在即可使用：在允许的频道 @Bot 提问（在原消息的线程中回复）、私信 Bot，或运行 /ask。首次使用请运行 /link 关联平台账号。')}</p><div class="bot-save-row"><button type="button" class="button ghost" data-bot-back ${botUI.busy?'disabled':''}>${lfT('完成，返回列表')}</button></div>`;
 }
 // Enterprise confirmation: the candidate comes from the first trusted event
 // of the authenticated connection; the platform query is shown alongside.

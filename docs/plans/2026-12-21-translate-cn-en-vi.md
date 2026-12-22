@@ -1,12 +1,14 @@
 ---
 id: 2026-12-21-translate-cn-en-vi
 title: Dịch toàn bộ nội dung tiếng Trung sang tiếng Anh / tiếng Việt (không bỏ sót)
-status: active
+status: superseded
 parent_issue: issue-1797850372099687693 (#54)
 plan_run: analysis-plan của requirement #54 (feature/requirement-54-20261221-1106; run id không lộ cho node)
 supersedes:
 ---
 # Dịch toàn bộ nội dung tiếng Trung sang tiếng Anh / tiếng Việt (không bỏ sót)
+
+> **Superseded (2026-12-22)** bởi [2026-12-22-translate-ui-response-en-vi](2026-12-22-translate-ui-response-en-vi.md). Owner làm rõ: chỉ dịch trên UI và response, giữ nguyên bản tiếng Trung; D7–D13 bị huỷ.
 
 ## Bối cảnh & phân tích
 

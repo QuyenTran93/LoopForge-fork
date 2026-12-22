@@ -295,6 +295,10 @@ type BundleSources struct {
 	DependsOn map[BundleItemRef][]BundleDependency
 	// MCPAliases maps an agent's raw mcpServers entry to the bundle MCP ID.
 	MCPAliases map[string]string
+	// TemplateSkills marks skills resolved from a generic template: they
+	// carry their files inline, so no stored skill_files rows are exported
+	// for them, even when a stored skill shares the ID.
+	TemplateSkills map[string]bool
 	// Files holds binary file contents by asset (path -> bytes).
 	Files map[BundleItemRef]map[string][]byte
 }

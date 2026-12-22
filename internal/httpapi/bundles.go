@@ -48,7 +48,7 @@ func (h *bundleHandlers) export(c *gin.Context) {
 		return
 	}
 	mcpVisible := h.bundleMCPVisible(c)
-	src, err := h.repo.BundleClosure(items, repo.BundleClosureOptions{IncludeDependencies: includeDeps, ProjectID: projectID, MCPVisible: mcpVisible})
+	src, err := h.repo.BundleClosure(items, repo.BundleClosureOptions{IncludeDependencies: includeDeps, ProjectID: projectID, UserID: h.bundleCallerID(c), MCPVisible: mcpVisible})
 	if err != nil {
 		h.respondBundleError(c, err)
 		return
@@ -119,6 +119,14 @@ func normalizeBundleItems(in []domain.BundleItemRef) ([]domain.BundleItemRef, st
 		}
 	}
 	return out, ""
+}
+
+// bundleCallerID is the signed-in caller's user ID, or 0.
+func (h *bundleHandlers) bundleCallerID(c *gin.Context) int64 {
+	if user, ok := h.requestUser(c.Request, true); ok {
+		return user.ID
+	}
+	return 0
 }
 
 // bundleMCPVisible applies the MCP list visibility: personal servers only to

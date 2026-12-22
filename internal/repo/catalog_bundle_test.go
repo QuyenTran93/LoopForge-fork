@@ -137,21 +137,83 @@ func TestBundleClosureWithoutDependencies(t *testing.T) {
 
 func TestBundleClosureMCPKeyHonoursVisibility(t *testing.T) {
 	s := bundleTestStore(t)
+	// The role runs in p1, so its "gh" binds to p1's server. A caller who
+	// cannot see that server gets an external reference, never another
+	// project's server under the same key.
 	onlyP2 := func(m domain.MCPServerDefinition) bool { return m.ProjectID == "p2" }
 	src, err := s.BundleClosure([]domain.BundleItemRef{{Type: "agent", ID: "dev"}}, BundleClosureOptions{IncludeDependencies: true, MCPVisible: onlyP2})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(src.MCPServers) != 1 || src.MCPServers[0].ProjectID != "p2" {
-		t.Fatalf("mcp = %+v", src.MCPServers)
+	ghExternal := domain.BundleDependency{Type: "mcp", ID: "gh", External: true}
+	if len(src.MCPServers) != 0 || !slices.Contains(src.DependsOn[domain.BundleItemRef{Type: "agent", ID: "dev"}], ghExternal) {
+		t.Fatalf("p2 server must not stand in for p1's: mcp = %+v deps = %+v", src.MCPServers, src.DependsOn)
 	}
 	none := func(domain.MCPServerDefinition) bool { return false }
 	src, err = s.BundleClosure([]domain.BundleItemRef{{Type: "agent", ID: "dev"}}, BundleClosureOptions{IncludeDependencies: true, MCPVisible: none})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(src.MCPServers) != 0 || !slices.Contains(src.DependsOn[domain.BundleItemRef{Type: "agent", ID: "dev"}], domain.BundleDependency{Type: "mcp", ID: "gh", External: true}) {
+	if len(src.MCPServers) != 0 || !slices.Contains(src.DependsOn[domain.BundleItemRef{Type: "agent", ID: "dev"}], ghExternal) {
 		t.Fatalf("unresolved mcp should be external: %+v", src.DependsOn)
+	}
+}
+
+// Role MCP references bind in the engine's order (resolveRoleMCPServers):
+// the run project's server by key, then by the referenced asset's URL, then
+// the caller's personal server, then the referenced asset itself when it is
+// visible in the project.
+func TestBundleClosureMCPFollowsEngineBinding(t *testing.T) {
+	s := bundleTestStore(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.PutMCPServer(domain.MCPServerDefinition{ID: "mcp-custom-gh-personal-7", Key: "gh", Name: "GH mine", Scope: "personal", OwnerUserID: 7, Transport: "http", URL: "https://me.example/mcp"}))
+	must(s.PutMCPServer(domain.MCPServerDefinition{ID: "mcp-custom-docs-personal-7", Key: "docs", Name: "Docs mine", Scope: "personal", OwnerUserID: 7, Transport: "http", URL: "https://docs.example/mcp"}))
+	must(s.PutMCPServer(domain.MCPServerDefinition{ID: "mcp-custom-wiki-project-p1", Key: "wiki", Name: "Wiki p1", Scope: "project", ProjectID: "p1", Transport: "http", URL: "https://p2.example/mcp/"}))
+	must(s.PutMCPServer(domain.MCPServerDefinition{ID: "mcp-custom-only-project-p2", Key: "only", Name: "Only p2", Scope: "project", ProjectID: "p2", Transport: "http", URL: "https://only.example/mcp"}))
+	// Explicit asset IDs: the p2 gh asset (p1 has a gh by key), the p2 wiki
+	// URL twin (p1 has it by URL), a personal key with no project copy, and a
+	// p2-only asset that is not visible in p1.
+	must(s.PutAgent(domain.AgentDefinition{ID: "binder", Name: "Binder", ProjectID: "p1",
+		MCPServers: []string{"mcp-custom-gh-project-p2", "docs", "mcp-custom-only-project-p2"}}))
+	must(s.PutAgent(domain.AgentDefinition{ID: "url", Name: "URL", ProjectID: "p1", MCPServers: []string{"mcp-custom-gh-project-p2"}}))
+	src, err := s.BundleClosure([]domain.BundleItemRef{{Type: "agent", ID: "binder"}}, BundleClosureOptions{IncludeDependencies: true, UserID: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, v := range src.MCPServers {
+		got = append(got, v.ID)
+	}
+	slices.Sort(got)
+	if want := []string{"mcp-custom-docs-personal-7", "mcp-custom-gh-project-p1"}; !slices.Equal(got, want) {
+		t.Fatalf("mcp = %v, want %v", got, want)
+	}
+	if !slices.Contains(src.DependsOn[domain.BundleItemRef{Type: "agent", ID: "binder"}], domain.BundleDependency{Type: "mcp", ID: "only", External: true}) {
+		t.Fatalf("p2-only asset should be external in p1: %+v", src.DependsOn)
+	}
+	// Another user's personal server never binds.
+	src, err = s.BundleClosure([]domain.BundleItemRef{{Type: "agent", ID: "binder"}}, BundleClosureOptions{IncludeDependencies: true, UserID: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range src.MCPServers {
+		if v.Scope == "personal" {
+			t.Fatalf("personal server of another user bound: %+v", v)
+		}
+	}
+	// Without a key match, the project's server with the asset's URL wins.
+	must(s.DeleteMCPServer("mcp-custom-gh-project-p1"))
+	src, err = s.BundleClosure([]domain.BundleItemRef{{Type: "agent", ID: "url"}}, BundleClosureOptions{IncludeDependencies: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(src.MCPServers) != 1 || src.MCPServers[0].ID != "mcp-custom-wiki-project-p1" {
+		t.Fatalf("url match = %+v", src.MCPServers)
 	}
 }
 
@@ -317,5 +379,45 @@ func TestBundleFileBytesUsesStoredRows(t *testing.T) {
 	}
 	if err := s.LoadBundleFiles(&src, domain.BundleMaxBytes); err != nil || len(src.Files[domain.BundleItemRef{Type: "skill", ID: "sk1"}]) != 1 {
 		t.Fatalf("files = %v, %v", src.Files, err)
+	}
+}
+
+// A role skill that resolves to a template skill must not export the stored
+// files of another project's skill that shares the template skill's ID.
+func TestBundleTemplateSkillExportsNoStoredFiles(t *testing.T) {
+	s := bundleTestStore(t)
+	if err := SeedTestGenericTemplates(s); err != nil {
+		t.Fatal(err)
+	}
+	id := GenericSkillClarifyRequirements
+	if err := s.PutSkill(domain.SkillDefinition{ID: id, Name: "Shadow", ProjectID: "p2", Content: "private"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutSkillFiles(id, []SkillFileInput{{Path: "secret.txt", Content: []byte("p2 only"), Mode: 0o644}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutAgent(domain.AgentDefinition{ID: "tpl-user", Name: "T", ProjectID: "p1", Skills: []string{id}}); err != nil {
+		t.Fatal(err)
+	}
+	src, err := s.BundleClosure([]domain.BundleItemRef{{Type: "agent", ID: "tpl-user"}}, BundleClosureOptions{IncludeDependencies: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(src.Skills) != 1 || src.Skills[0].ProjectID != "" || !src.TemplateSkills[id] {
+		t.Fatalf("skills = %+v template = %v", src.Skills, src.TemplateSkills)
+	}
+	if n, err := s.BundleFileBytes(src); err != nil || n != 0 {
+		t.Fatalf("template skill file bytes = %d, %v", n, err)
+	}
+	if err := s.LoadBundleFiles(&src, domain.BundleMaxBytes); err != nil || len(src.Files) != 0 {
+		t.Fatalf("template skill files = %v, %v", src.Files, err)
+	}
+	// Selected directly, the stored skill keeps its files.
+	src, err = s.BundleClosure([]domain.BundleItemRef{{Type: "skill", ID: id}}, BundleClosureOptions{})
+	if err != nil || src.TemplateSkills[id] {
+		t.Fatalf("stored root = %v, %v", src.TemplateSkills, err)
+	}
+	if err := s.LoadBundleFiles(&src, domain.BundleMaxBytes); err != nil || len(src.Files[domain.BundleItemRef{Type: "skill", ID: id}]) != 1 {
+		t.Fatalf("stored skill files = %v, %v", src.Files, err)
 	}
 }

@@ -168,6 +168,9 @@ func agentflowNoisyTool(name string) bool {
 	// second AI clarification job from inside an agent.
 	case "issues_chat_clarify_stream", "runs_logs_download", "issues_chat_clarify", "issues_chat_clarify_cancel", "clarification_chat", "clarification_cancel":
 		return true
+	// A bundle export can return up to 64 MiB: users export from the UI.
+	case "bundles_export":
+		return true
 	default:
 		return false
 	}

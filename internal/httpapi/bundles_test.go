@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -317,5 +318,22 @@ func TestBundleExportGenericTemplateAndMCPRoot(t *testing.T) {
 	}
 	if w = env.export("outsider", `{"items":[{"type":"mcp","id":"mcp-custom-tracker-project-proj-confidential"}]}`); w.Code != http.StatusForbidden {
 		t.Fatalf("mcp outsider: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// bundles_export stays a public operation (MCP clients, OpenAPI) but is kept
+// out of the assistant's always-allowed read tools: one call can return up
+// to 64 MiB into the model context.
+func TestBundleExportIsNotAnAssistantReadTool(t *testing.T) {
+	if slices.Contains(agentflowAssistantReadToolNames(), "bundles_export") {
+		t.Fatal("bundles_export is offered as an assistant read tool")
+	}
+	for _, exec := range []assistantExecMode{{}, {AutoWrite: true}} {
+		if assistantPlatformToolAllowed(exec, "bundles_export") {
+			t.Fatalf("assistant may call bundles_export with %+v", exec)
+		}
+		if slices.Contains(agentflowAssistantWriteToolNames(exec), "bundles_export") {
+			t.Fatalf("bundles_export in write tools with %+v", exec)
+		}
 	}
 }

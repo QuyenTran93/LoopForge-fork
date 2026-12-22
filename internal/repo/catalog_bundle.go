@@ -13,6 +13,9 @@ type BundleClosureOptions struct {
 	// ProjectID is the preferred project when a root has none (generic
 	// templates, platform-wide assets) and MCP keys must be resolved.
 	ProjectID string
+	// UserID is the caller: role MCP keys bind to their personal servers
+	// after the project's, as at run time.
+	UserID int64
 	// MCPVisible limits MCP key resolution to servers the caller may see.
 	// Nil allows every server.
 	MCPVisible func(domain.MCPServerDefinition) bool
@@ -71,9 +74,10 @@ func (b *bundleResolver) mcpServers() []domain.MCPServerDefinition {
 // size first, then call LoadBundleFiles.
 func (r *CatalogRepo) BundleClosure(items []domain.BundleItemRef, opts BundleClosureOptions) (domain.BundleSources, error) {
 	src := domain.BundleSources{
-		DependsOn:  map[domain.BundleItemRef][]domain.BundleDependency{},
-		MCPAliases: map[string]string{},
-		Files:      map[domain.BundleItemRef]map[string][]byte{},
+		DependsOn:      map[domain.BundleItemRef][]domain.BundleDependency{},
+		MCPAliases:     map[string]string{},
+		TemplateSkills: map[string]bool{},
+		Files:          map[domain.BundleItemRef]map[string][]byte{},
 	}
 	res := &bundleResolver{r: r, loaded: map[string]bool{}}
 	var missing []domain.BundleItemRef
@@ -213,7 +217,7 @@ func (r *CatalogRepo) BundleClosure(items []domain.BundleItemRef, opts BundleClo
 				if raw == "" {
 					continue
 				}
-				server, ok := resolveBundleMCP(r, res.mcpServers(), raw, project, opts.MCPVisible)
+				server, ok := resolveBundleMCP(r, res.mcpServers(), raw, project, opts.UserID, opts.MCPVisible)
 				var id string
 				if ok {
 					id = domain.BundleMCPID(server)
@@ -240,7 +244,11 @@ func (r *CatalogRepo) BundleClosure(items []domain.BundleItemRef, opts BundleClo
 		case domain.BundleAssetRule:
 			src.Rules = append(src.Rules, item.def.(domain.RuleDefinition))
 		case domain.BundleAssetSkill:
-			src.Skills = append(src.Skills, item.def.(domain.SkillDefinition))
+			skill := item.def.(domain.SkillDefinition)
+			src.Skills = append(src.Skills, skill)
+			if !r.bundleStoredSkill(skill) {
+				src.TemplateSkills[skill.ID] = true
+			}
 		}
 		src.DependsOn[item.ref] = dedupeBundleDeps(deps)
 	}
@@ -269,7 +277,9 @@ func (r *CatalogRepo) BundleFileBytes(src domain.BundleSources) (int64, error) {
 	}
 	skillIDs := make([]string, 0, len(src.Skills))
 	for _, s := range src.Skills {
-		skillIDs = append(skillIDs, s.ID)
+		if !src.TemplateSkills[s.ID] {
+			skillIDs = append(skillIDs, s.ID)
+		}
 	}
 	mcpIDs := make([]string, 0, len(src.MCPServers))
 	for _, s := range src.MCPServers {
@@ -308,6 +318,9 @@ func (r *CatalogRepo) LoadBundleFiles(src *domain.BundleSources, limit int64) er
 		return nil
 	}
 	for _, skill := range src.Skills {
+		if src.TemplateSkills[skill.ID] {
+			continue // a template skill carries its files inline
+		}
 		if err := add(domain.BundleItemRef{Type: domain.BundleAssetSkill, ID: skill.ID}, r.SkillFileContents(skill.ID)); err != nil {
 			return err
 		}
@@ -318,6 +331,18 @@ func (r *CatalogRepo) LoadBundleFiles(src *domain.BundleSources, limit int64) er
 		}
 	}
 	return nil
+}
+
+// bundleStoredSkill reports whether a resolved skill is the stored skill
+// with its ID rather than a generic template skill. A role can resolve to a
+// template skill that shares the ID of a stored skill of another project.
+func (r *CatalogRepo) bundleStoredSkill(skill domain.SkillDefinition) bool {
+	stored, ok := r.Skill(skill.ID)
+	if !ok {
+		return false
+	}
+	want := bundleDefIdentity(skill)
+	return want != "" && bundleDefIdentity(stored) == want
 }
 
 func bundleConflict(ref domain.BundleItemRef) *domain.BundleError {
@@ -439,37 +464,102 @@ func (b *bundleResolver) skill(id, project string, root bool) (domain.SkillDefin
 }
 
 // resolveBundleMCP maps a role's mcpServers entry (stored ID or logical key)
-// to a visible server, preferring the explicit ID, then the project of the
-// referencing asset, then a personal copy, then any other visible server.
-func resolveBundleMCP(r *CatalogRepo, all []domain.MCPServerDefinition, raw, project string, visible func(domain.MCPServerDefinition) bool) (domain.MCPServerDefinition, bool) {
+// to the server the engine binds when the role runs in project for userID
+// (engine.resolveRoleMCPServers), limited to servers the caller may see:
+//  1. the project's MCP with the key, else with the referenced asset's URL,
+//  2. the user's own personal (non-market) MCP the same way,
+//  3. the referenced asset itself when it is visible in that project,
+//  4. a project install of a market entry matched by ID/URL.
+//
+// Ties pick the lowest ID. Anything else stays an external reference.
+func resolveBundleMCP(r *CatalogRepo, all []domain.MCPServerDefinition, raw, project string, userID int64, visible func(domain.MCPServerDefinition) bool) (domain.MCPServerDefinition, bool) {
 	ok := func(s domain.MCPServerDefinition) bool { return visible == nil || visible(s) }
+	project = strings.TrimSpace(project)
 	key := domain.NormalizeMCPKey(raw)
-	if explicit, found := r.MCPServer(raw); found {
-		if ok(explicit) {
-			return explicit, true
-		}
+	explicit, hasExplicit := r.MCPServer(raw)
+	if hasExplicit {
 		key = domain.MCPServerKey(explicit)
 	}
-	if key == "" {
-		return domain.MCPServerDefinition{}, false
+	wantURL := bundleMCPURL(explicit.URL)
+	const scopeProject, scopePersonal, byKey, byURL = 0, 1, 0, 1
+	var found [2][2]domain.MCPServerDefinition
+	var has [2][2]bool
+	if key != "" || wantURL != "" {
+		for _, s := range all {
+			if !ok(s) {
+				continue
+			}
+			scope := -1
+			switch strings.TrimSpace(s.Scope) {
+			case "project":
+				if project != "" && strings.TrimSpace(s.ProjectID) == project {
+					scope = scopeProject
+				}
+			case "personal":
+				if userID > 0 && s.OwnerUserID == userID && strings.TrimSpace(s.MarketID) == "" {
+					scope = scopePersonal
+				}
+			}
+			if scope < 0 {
+				continue
+			}
+			if key != "" && domain.MCPServerKey(s) == key && (!has[scope][byKey] || s.ID < found[scope][byKey].ID) {
+				found[scope][byKey], has[scope][byKey] = s, true
+			}
+			if wantURL != "" && s.Transport == "http" && bundleMCPURL(s.URL) == wantURL && (!has[scope][byURL] || s.ID < found[scope][byURL].ID) {
+				found[scope][byURL], has[scope][byURL] = s, true
+			}
+		}
 	}
-	best, rank := domain.MCPServerDefinition{}, 0
-	for _, s := range all {
-		if domain.MCPServerKey(s) != key || !ok(s) {
-			continue
-		}
-		score := 1
-		switch {
-		case s.Scope == "project" && project != "" && s.ProjectID == project:
-			score = 3
-		case s.Scope == "personal":
-			score = 2
-		}
-		if score > rank {
-			best, rank = s, score
+	for _, scope := range []int{scopeProject, scopePersonal} {
+		for _, match := range []int{byKey, byURL} {
+			if has[scope][match] {
+				return found[scope][match], true
+			}
 		}
 	}
-	return best, rank > 0
+	if hasExplicit && ok(explicit) && bundleRoleMCPVisible(explicit, project, userID) {
+		return explicit, true
+	}
+	if ref := strings.TrimSpace(raw); ref != "" && project != "" {
+		for _, s := range all {
+			if s.Scope == "project" && s.ProjectID == project && ok(s) && bundleMarketMCPMatches(s, ref) {
+				return s, true
+			}
+		}
+	}
+	return domain.MCPServerDefinition{}, false
+}
+
+// bundleRoleMCPVisible mirrors engine.roleMCPServerVisible.
+func bundleRoleMCPVisible(server domain.MCPServerDefinition, project string, userID int64) bool {
+	switch server.Scope {
+	case "":
+		return false
+	case "project":
+		return server.ProjectID == project
+	case "personal":
+		return server.OwnerUserID == userID && server.MarketID == ""
+	default:
+		return true
+	}
+}
+
+// bundleMarketMCPMatches mirrors engine.projectMarketMCPMatches.
+func bundleMarketMCPMatches(server domain.MCPServerDefinition, ref string) bool {
+	marketID := strings.TrimSpace(server.MarketID)
+	if ref == "" || marketID == "" {
+		return false
+	}
+	if strings.EqualFold(marketID, ref) {
+		return true
+	}
+	u := strings.ToLower(strings.TrimRight(strings.TrimSpace(server.URL), "/"))
+	return strings.HasSuffix(u, "/"+strings.ToLower(ref))
+}
+
+func bundleMCPURL(raw string) string {
+	return strings.TrimRight(strings.ToLower(strings.TrimSpace(raw)), "/")
 }
 
 func dedupeBundleDeps(deps []domain.BundleDependency) []domain.BundleDependency {

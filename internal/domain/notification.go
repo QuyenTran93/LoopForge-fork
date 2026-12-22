@@ -23,10 +23,10 @@ type NotificationBot struct {
 	OwnerID   int64  `json:"ownerId"`
 	Model     string `json:"model,omitempty"`
 	Name      string `json:"name"`
-	// Channel is wecom, feishu, dingtalk or discord. Empty means a legacy WeCom record.
+	// Channel is wecom, feishu, dingtalk, discord or slack. Empty means a legacy WeCom record.
 	Channel string `json:"channel,omitempty"`
 	// BotID is the external application identity: the WeCom Bot ID, Feishu
-	// App ID, DingTalk Client ID or Discord Application ID.
+	// App ID, DingTalk Client ID, Discord Application ID or Slack App ID.
 	BotID              string     `json:"botId"`
 	InteractionEnabled bool       `json:"interactionEnabled"`
 	Enabled            bool       `json:"enabled"`
@@ -51,7 +51,8 @@ type NotificationBot struct {
 	// plaintext ("plaintext") or sealed ("encrypted"). Filled on read.
 	CredentialFormat string `json:"credentialFormat,omitempty"`
 
-	// Enterprise scope (Feishu tenant_key, DingTalk CorpId, Discord Guild ID).
+	// Enterprise scope (Feishu tenant_key, DingTalk CorpId, Discord Guild ID,
+	// Slack Team ID).
 	// TenantState is awaiting_confirmation, locked or conflict; empty for WeCom.
 	TenantKey         string           `json:"tenantKey,omitempty"`
 	TenantName        string           `json:"tenantName,omitempty"`
@@ -69,8 +70,9 @@ type NotificationBot struct {
 	// Discord-only fields (JSON in payload; no migration).
 	// PublicKey is the Discord application public key hex for Interactions HTTP verify.
 	PublicKey string `json:"publicKey,omitempty"`
-	// AllowedChannelIDs limits slash commands to these Discord channels;
-	// empty means every channel in the allowed guild.
+	// AllowedChannelIDs limits slash commands to these Discord or Slack
+	// channels; empty means every channel in the allowed guild/workspace.
+	// Slack direct messages are not channels and stay allowed.
 	AllowedChannelIDs []string `json:"allowedChannelIds,omitempty"`
 	// DefaultWorkflowID is the default SOP for Discord /task when no
 	// per-channel mapping matches.
@@ -82,8 +84,8 @@ type NotificationBot struct {
 	// Empty means the platform default of waiting/succeeded/failed when
 	// auto-binding the default SOP.
 	NotifyEvents []string `json:"notifyEvents,omitempty"`
-	// Shared makes a Discord bot selectable from other projects' LOOP
-	// notification bindings. Stored in the JSON payload (no migration).
+	// Shared makes a Discord or Slack bot selectable from other projects'
+	// LOOP notification bindings. Stored in the JSON payload (no migration).
 	Shared bool `json:"shared,omitempty"`
 	// SecretHint is an API-only masked token hint (••••abcd); never store the real token.
 	SecretHint string `json:"secretHint,omitempty"`
@@ -104,6 +106,10 @@ const (
 	BotChannelFeishu   = "feishu"
 	BotChannelDingTalk = "dingtalk"
 	BotChannelDiscord  = "discord"
+	// BotChannelSlack is a Slack app over Socket Mode. Binaries older than
+	// this channel read it as WeCom (ChannelKind default): disable or delete
+	// Slack bots before downgrading.
+	BotChannelSlack = "slack"
 
 	BotWriteReadOnly = "readonly"
 	BotWriteAuto     = "auto"
@@ -125,10 +131,22 @@ func (b NotificationBot) ChannelKind() string {
 		return BotChannelDingTalk
 	case BotChannelDiscord:
 		return BotChannelDiscord
+	case BotChannelSlack:
+		return BotChannelSlack
 	default:
 		return BotChannelWeCom
 	}
 }
+
+// Shareable reports whether the channel supports sharing a bot across
+// projects (Discord, Slack).
+func (b NotificationBot) Shareable() bool {
+	kind := b.ChannelKind()
+	return kind == BotChannelDiscord || kind == BotChannelSlack
+}
+
+// SharedAcrossProjects reports whether the bot is usable from other projects.
+func (b NotificationBot) SharedAcrossProjects() bool { return b.Shared && b.Shareable() }
 
 // IdentityScope namespaces platform identities (bindings, message
 // de-duplication). WeCom keeps its historical external Bot ID; new channels

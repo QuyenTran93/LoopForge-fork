@@ -74,6 +74,8 @@ func cardChannelLabel(channel string) string {
 		return "MCP"
 	case domain.BotChannelDiscord:
 		return "Discord"
+	case domain.BotChannelSlack:
+		return "Slack"
 	case domain.BotChannelFeishu:
 		return "Feishu"
 	case domain.BotChannelDingTalk:

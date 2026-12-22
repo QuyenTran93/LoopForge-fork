@@ -115,9 +115,9 @@ func (r *NotificationsRepo) NotificationBots(projectID string) ([]domain.Notific
 	if err != nil {
 		return nil, err
 	}
-	// Shared Discord bots from other projects are selectable as Targets.
+	// Shared Discord/Slack bots from other projects are selectable as Targets.
 	var sharedRows []notificationBotRow
-	if err := r.DB.Where("project_id <> ? AND channel = ?", projectID, domain.BotChannelDiscord).Order("id").Find(&sharedRows).Error; err != nil {
+	if err := r.DB.Where("project_id <> ? AND channel IN ?", projectID, []string{domain.BotChannelDiscord, domain.BotChannelSlack}).Order("id").Find(&sharedRows).Error; err != nil {
 		return nil, err
 	}
 	shared, err := r.decodeBots(sharedRows)
@@ -129,7 +129,7 @@ func (r *NotificationsRepo) NotificationBots(projectID string) ([]domain.Notific
 		seen[b.ID] = struct{}{}
 	}
 	for _, b := range shared {
-		if !b.Shared {
+		if !b.SharedAcrossProjects() {
 			continue
 		}
 		if _, ok := seen[b.ID]; ok {
@@ -146,7 +146,7 @@ func notificationBotUsableInProject(bot domain.NotificationBot, projectID string
 	if bot.ProjectID == projectID {
 		return true
 	}
-	return bot.ChannelKind() == domain.BotChannelDiscord && bot.Shared
+	return bot.SharedAcrossProjects()
 }
 func (r *NotificationsRepo) NotificationBot(id string) (domain.NotificationBot, error) {
 	var row notificationBotRow

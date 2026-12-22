@@ -58,6 +58,8 @@ func botChannelName(bot domain.NotificationBot) string {
 		return "DingTalk"
 	case domain.BotChannelDiscord:
 		return "Discord"
+	case domain.BotChannelSlack:
+		return "Slack"
 	default:
 		return "企业微信"
 	}

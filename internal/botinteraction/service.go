@@ -62,6 +62,7 @@ func New(store *repo.Store) *Service {
 	s.channels[ChannelFeishu] = newFeishuChannel()
 	s.channels[ChannelDingTalk] = newDingTalkChannel()
 	s.channels[ChannelDiscord] = newDiscordChannel()
+	s.channels[ChannelSlack] = newSlackChannel()
 	return s
 }
 

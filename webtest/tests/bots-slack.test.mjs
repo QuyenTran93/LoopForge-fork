@@ -118,7 +118,9 @@ test('saved slack bot keeps tokens when both fields stay empty and shows the mas
   assert.equal(form.elements.appToken.required, false);
   assert.equal(form.elements.tenantKey.readOnly, true, 'locked Team ID is read-only');
   assert.match(host().textContent, /App ••••6789 · Bot ••••0000/);
-  assert.match(form.elements.appToken.placeholder, /Leave blank to keep it/);
+  assert.match(form.elements.appToken.placeholder, /leave blank to keep it/i);
+  // The keep/replace rule stays visible as helper text, not only in the placeholder.
+  assert.match(form.elements.botToken.closest('label').textContent, /both tokens|two tokens/i);
   assert.match(host().textContent, /Workspace Team ID/);
 
   // Only one token: refused, both are needed to replace the secret.
@@ -128,7 +130,12 @@ test('saved slack bot keeps tokens when both fields stay empty and shows the mas
   assert.equal(app.router.calls.filter(c => c.method === 'PUT').length, 0);
 
   form = host().querySelector('#botForm');
+  assert.equal(form.elements.botToken.getAttribute('aria-invalid'), 'true');
+  // Clearing the App token makes the pair valid again (both blank keeps them): both errors clear.
   form.elements.appToken.value = '';
+  form.elements.appToken.dispatchEvent(new app.window.Event('input', { bubbles: true }));
+  assert.equal(form.elements.appToken.hasAttribute('aria-invalid'), false);
+  assert.equal(form.elements.botToken.hasAttribute('aria-invalid'), false);
   form.elements.name.value = 'Renamed';
   submit(app, form);
   await settle(8);
@@ -140,6 +147,8 @@ test('saved slack bot keeps tokens when both fields stay empty and shows the mas
   // Locked workspace, then the optional recipient step explains what works today.
   await settle(4);
   assert.match(host().textContent, /Workspace confirmed/);
+  assert.equal(host().querySelectorAll('[data-bot-pane="2"] [data-bot-back]').length, 1, 'one back-to-list action');
+  assert.equal(host().querySelector('[data-bot-pane="2"] .hui-badge').getAttribute('title'), 'Workspace confirmed');
   host().querySelector('[data-bot-step="3"]').click();
   await settle(4);
   assert.match(host().textContent, /later release/);
@@ -164,7 +173,7 @@ for (const lang of ['en', 'vi']) {
       ...[...host().querySelectorAll('.bot-step-label')].map(el => el.textContent),
     ];
     for (const text of scoped) assert.doesNotMatch(text, han, `untranslated in ${lang}: ${text}`);
-    assert.match(form.elements.tenantKey.closest('label').textContent, lang === 'en' ? /Workspace Team ID/ : /Team ID của không gian làm việc/);
+    assert.match(form.elements.tenantKey.closest('label').textContent, lang === 'en' ? /Workspace Team ID/ : /Team ID của không gian Slack/);
     const conflict = { ...created({ tenantState: 'conflict', tenantCandidate: { tenantKey: 'T0TEAM', conflict: 'T0OTHER' } }) };
     app.router.get('/api/notification-bots/bot-slack/tenant', { tenantState: 'conflict', candidate: conflict.tenantCandidate, configVersion: 1 });
     app.evaluate(`botUI.items=[${JSON.stringify(conflict)}];botOpenEditor(botUI.items[0]);botGoStep(2)`);
@@ -172,7 +181,7 @@ for (const lang of ['en', 'vi']) {
     const pane = host().querySelector('[data-bot-pane="2"]');
     assert.match(pane.textContent, /T0OTHER/);
     assert.doesNotMatch(pane.textContent, han, `conflict pane in ${lang}: ${pane.textContent}`);
-    assert.match(pane.textContent, lang === 'en' ? /Workspace conflict/ : /Xung đột không gian làm việc/);
+    assert.match(pane.textContent, lang === 'en' ? /Workspace conflict/ : /Xung đột không gian Slack/);
     assert.equal(host().querySelector('#botTenantRediscover') !== null, true);
   });
 }

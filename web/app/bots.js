@@ -53,7 +53,7 @@ const BOT_BADGE_OVERRIDES={unchecked:'clock',cancelled:'close',expired:'clock',u
 function botBadgeIcon(tone,state){return BOT_BADGE_OVERRIDES[state]||BOT_BADGE_GLYPHS[tone]||'minus'}
 // The vendored Harness set has no plain minus, so it is drawn inline with the same stroke.
 function botGlyphHTML(name){return name==='minus'?'<span class="bot-icon hui-badge-glyph" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 12h12"/></svg></span>':`<span class="bot-icon hui-badge-glyph" data-bot-icon="${name}" aria-hidden="true"></span>`}
-function botBadge(label,tone,live,state){tone=tone||'neutral';return `<span class="hui-badge" data-size="sm" data-tone="${tone}">${live?'<span class="hui-lamp" aria-hidden="true"><i></i></span>':botGlyphHTML(botBadgeIcon(tone,state))}<span class="hui-badge-label">${escapeHTML(label)}</span></span>`}
+function botBadge(label,tone,live,state){tone=tone||'neutral';return `<span class="hui-badge" data-size="sm" data-tone="${tone}" title="${escapeHTML(label)}">${live?'<span class="hui-lamp" aria-hidden="true"><i></i></span>':botGlyphHTML(botBadgeIcon(tone,state))}<span class="hui-badge-label">${escapeHTML(label)}</span></span>`}
 function botStatusTone(status){return ({sent:'success',failed:'error',target_unavailable:'error',awaiting_authorization:'warn',send_unknown:'warn',pending:'info',sending:'info'})[status]||'neutral'}
 function botStatusBadge(status){return botBadge(botStatusLabel(status),botStatusTone(status),BOT_LIVE_STATES.includes(status),status)}
 function botHealthBadge(health){return botBadge(botHealthLabel(health),({ready:'success',error:'error',awaiting_authorization:'warn'})[health]||'neutral',false,health||'unchecked')}
@@ -152,8 +152,8 @@ function botDiscordExtraFieldsHTML(bot){
 }
 // Slack: one secret made of two tokens, joined into {appToken, botToken} on save.
 function botSlackTokenFieldsHTML(bot,plaintext){
- const keep=bot.secretConfigured?lfT('已配置 · 留空保留；替换时两个令牌都要填写'):'';
- const hint=bot.secretConfigured&&bot.secretHint?`<small class="muted" data-i18n-skip>${escapeHTML(bot.secretHint)}</small>`:'';
+ const keep=bot.secretConfigured?lfT('已配置，留空保持不变'):'';
+ const hint=bot.secretConfigured?`<small class="muted">${lfT('已配置 · 留空保留；替换时两个令牌都要填写')}</small>${bot.secretHint?`<small class="muted" data-i18n-skip>${escapeHTML(bot.secretHint)}</small>`:''}`:'';
  return `<label>App-level token<input class="input" name="appToken" type="password" value="${escapeHTML(bot._appToken||'')}" maxlength="255" ${bot.id?'':'required'} autocomplete="new-password" spellcheck="false" placeholder="${escapeHTML(keep||lfT('xapp- 开头，需 connections:write'))}"><small class="muted">${lfT('Basic Information → App-Level Tokens 中生成，用于 Socket Mode 连接。')}</small></label><label>Bot token<input class="input" name="botToken" type="password" value="${escapeHTML(bot._botToken||'')}" maxlength="255" ${bot.id?'':'required'} autocomplete="new-password" spellcheck="false" placeholder="${escapeHTML(keep||lfT('xoxb- 开头'))}"><small class="muted">${lfT('OAuth & Permissions 中安装到工作区后生成的 Bot User OAuth Token。')}</small>${hint}${plaintext?'<small class="bot-record-error">Secret 仍为旧格式存储，等待管理员执行加密迁移。</small>':''}</label>`;
 }
 // Slack: Team ID required on create; optional channel allowlist, default SOP and sharing.
@@ -168,7 +168,7 @@ function botSlackExtraFieldsHTML(bot){
 function botSlackTenantPaneHTML(bot,manage){
  const state=bot.tenantState||'awaiting_confirmation',candidate=bot.tenantCandidate,expected=`<code>${escapeHTML(bot.tenantExpected||'')}</code>`;
  let body;
- if(state==='locked')body=`<p>${lfT('已确认工作区')} <code>${escapeHTML(bot.tenantKey||'')}</code>${bot.tenantName?` <b data-i18n-skip>${escapeHTML(bot.tenantName)}</b>`:''}${lfT('，只接收该工作区的事件。')}</p><p class="muted bot-hint">${lfT('更换应用或工作区请新建配置。通知接收人可选，频道 @Bot、私信和 /ask 不依赖此项。')}</p><div class="bot-save-row"><button type="button" class="button primary" data-bot-step="3" ${botUI.busy?'disabled':''}>${lfT('下一步（可选）：通知接收人')}</button><button type="button" class="button ghost" data-bot-back ${botUI.busy?'disabled':''}>${lfT('完成，返回列表')}</button></div>`;
+ if(state==='locked')body=`<p>${lfT('已确认工作区')} <code>${escapeHTML(bot.tenantKey||'')}</code>${bot.tenantName?` <b data-i18n-skip>${escapeHTML(bot.tenantName)}</b>`:''}${lfT('，只接收该工作区的事件。')}</p><p class="muted bot-hint">${lfT('更换应用或工作区请新建配置。通知接收人可选，频道 @Bot、私信和 /ask 不依赖此项。')}</p><div class="bot-save-row"><button type="button" class="button primary" data-bot-step="3" ${botUI.busy?'disabled':''}>${lfT('下一步（可选）：通知接收人')}</button></div>`;
  else if(state==='conflict')body=`<p class="bot-record-error">${lfT('收到的事件来自工作区')} <code>${escapeHTML(candidate?.conflict||'')}</code>${lfT('，与填写的 Team ID')} ${expected}${lfT('不一致，已停止处理。')}</p><p class="muted bot-hint">${lfT('核实后在第①步改正 Team ID 并保存，或点“重新发现”重新检查下一条事件。')}</p><div class="bot-save-row"><button type="button" class="button ghost" id="botTenantRediscover" ${manage&&!botUI.busy?'':'disabled'}>${botBusyLabel('tenant','refresh',lfT('重新发现'),lfT('处理中…'))}</button></div>`;
  else body=`<p>${lfT('等待第一条事件。请让测试成员在 Slack 中 @Bot、私信 Bot 或运行 /ask；工作区与')} ${expected}${lfT('一致时自动确认，这条消息也会正常处理。')}</p>`;
  return `<div class="bot-summary"><span class="muted">${lfT('状态')}</span><span>${botTenantBadge(state,'slack')}</span><span class="muted">${lfT('填写的 Team ID')}</span><span>${expected}</span></div>${body}<div class="bot-save-row"><button type="button" class="hui-icon-btn" id="botTenantRefresh" title="${lfT('刷新')}" aria-label="${lfT('刷新工作区信息')}">${botIcon('refresh')}</button><button type="button" class="button ghost" data-bot-back ${botUI.busy?'disabled':''}>${lfT('返回列表')}</button></div>`;
@@ -506,7 +506,7 @@ function bindBotEditor(host){
       projectId?`/api/assistant/models?projectId=${encodeURIComponent(projectId)}`:'/api/assistant/models'
     ),
   });
-  form.oninput=event=>{event.target.removeAttribute?.('aria-invalid');captureBotDraft(host)};form.onchange=()=>captureBotDraft(host);
+  form.oninput=event=>{const name=event.target.name;(name==='appToken'||name==='botToken'?[form.elements.appToken,form.elements.botToken]:[event.target]).forEach(el=>el?.removeAttribute?.('aria-invalid'));captureBotDraft(host)};form.onchange=()=>captureBotDraft(host);
   form.onsubmit=async event=>{
    event.preventDefault();
    await ready;

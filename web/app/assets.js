@@ -144,7 +144,7 @@ function assetDetailHeadHTML(a,{creating=false,dirty=false}={}){
   return `<div class="asset-dtitle"><button type="button" class="button hui-icon-button asset-back" data-asset-back aria-label="${escapeHTML(backLabel)}" title="${escapeHTML(backLabel)}">${huiIcon('arrow-left')}</button><div class="asset-dtitle-text"><h1><span class="asset-dname"${creating?'':' data-i18n-skip'}>${escapeHTML(title)}</span>${badge}</h1><p${creating?'':assetUserDataAttr(a.description)}>${escapeHTML(desc)}</p></div></div><div class="asset-acts">${actions}</div>`;
 }
 function assetExportButtonHTML(){
-  return assetBundleType()?`<button type="button" class="button" data-asset-export>${huiIcon('download')}导出</button>`:'';
+  return assetBundleType()?`<button type="button" class="button" data-asset-export>${huiIcon('download')}<span>导出</span></button>`:'';
 }
 function renderAssetDetailHead(a){
   const creating=state.selectedAsset==='__new__',copy=assetPageCopy();

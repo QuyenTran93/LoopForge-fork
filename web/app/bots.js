@@ -219,7 +219,7 @@ function botCardStateBadge(item){const entry=BOT_CARD_STATES[item?.cardState];if
 function botDeliveryExtraHTML(item){
  const followUp=item.eventType==='waiting_reminder'&&item.status==='pending'&&!item.attempts&&item.nextAttemptAt;
  const due=followUp?escapeHTML(new Date(item.nextAttemptAt).toLocaleString()):'';
- return `${botCardStateBadge(item)}${due?`<small class="bot-source-label" data-i18n-data>${lfT(`预计 ${due} 发送`,`Scheduled for ${due}`)}</small>`:''}${item.reportModel?`<small class="bot-source-label">${escapeHTML(item.reportModel)}</small>`:''}${item.reportError?`<small class="bot-record-error">${escapeHTML(item.reportError)}</small>`:''}${item.lastError?`<small class="bot-record-error">${escapeHTML(item.lastError)}</small>`:''}`;
+ return `${botCardStateBadge(item)}${item.cardState==='sync_failed'&&item.cardError?`<small class="bot-record-error" data-card-error>${escapeHTML(item.cardError)}</small>`:''}${due?`<small class="bot-source-label" data-i18n-data>${lfT(`预计 ${due} 发送`,`Scheduled for ${due}`)}</small>`:''}${item.reportModel?`<small class="bot-source-label">${escapeHTML(item.reportModel)}</small>`:''}${item.reportError?`<small class="bot-record-error">${escapeHTML(item.reportError)}</small>`:''}${item.lastError?`<small class="bot-record-error">${escapeHTML(item.lastError)}</small>`:''}`;
 }
 // send_unknown: the administrator checks the chat, then confirms receipt or
 // sends again (a new generation and key).
@@ -628,7 +628,7 @@ function botPatchDeliveryRow(host,item){
 }
 function botWatchDeliveries(){
  clearTimeout(botUI.watchTimer);botUI.watchTimer=0;
- if(!botUI.deliveries.some(d=>['pending','sending'].includes(d.status))||botUI.watchCount>=24)return;
+ if(!botUI.deliveries.some(d=>['pending','sending'].includes(d.status)||['sync_pending','syncing'].includes(d.cardState))||botUI.watchCount>=24)return;
  botUI.watchTimer=setTimeout(async()=>{
   botUI.watchTimer=0;botUI.watchCount++;
   const projectId=botUI.projectId,revision=botUI.revision;

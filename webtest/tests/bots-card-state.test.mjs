@@ -53,20 +53,63 @@ for (const lang of ['en', 'vi']) {
   });
 }
 
-test('card state badge follows a polled delivery update and keeps the sync error', async (t) => {
+test('card state badge follows a delivery update and shows the card sync error', async (t) => {
   const app = await loadApp({ lang: 'en' });
   t.after(app.close);
   app.router.get('/api/notification-deliveries', []);
   renderRecords(app, [delivery('d-1', { cardState: 'sync_pending' })]);
   await settle();
   const host = app.document.querySelector('#botsContent');
-  app.evaluate(`botPatchDeliveryRow(document.querySelector('#botsContent'),${JSON.stringify(delivery('d-1', { cardState: 'sync_failed', lastError: 'Feishu refused the card edit (code 230031)' }))})`);
+  app.evaluate(`botPatchDeliveryRow(document.querySelector('#botsContent'),${JSON.stringify(delivery('d-1', { cardState: 'sync_failed', cardError: 'Feishu refused the card edit (code 230031)' }))})`);
   const row = host.querySelector('[data-delivery-row="d-1"]');
   const badge = row.querySelector('[data-card-state] .hui-badge');
   assert.equal(row.querySelector('[data-card-state]').dataset.cardState, 'sync_failed');
   assert.equal(badge.dataset.tone, 'error');
   assert.equal(badge.querySelector('.hui-badge-label').textContent, 'Card update failed');
-  assert.match(row.textContent, /Feishu refused the card edit \(code 230031\)/);
+  // The sync failure reason comes from cardError (a sent delivery has no lastError).
+  assert.equal(row.querySelector('[data-card-error]').textContent, 'Feishu refused the card edit (code 230031)');
   // The delivery status badge is still the first badge of the cell.
   assert.equal(row.querySelector('[data-delivery-status] .hui-badge .hui-badge-label').textContent, 'Sent');
+});
+
+test('card error is only shown for a failed card sync', async (t) => {
+  const app = await loadApp({ lang: 'en' });
+  t.after(app.close);
+  app.router.get('/api/notification-deliveries', []);
+  renderRecords(app, [
+    delivery('d-retry', { cardState: 'sync_pending', cardError: 'temporary: HTTP 503' }),
+    delivery('d-failed', { cardState: 'sync_failed', cardError: '<b>code 230031</b>' }),
+  ]);
+  await settle();
+  const host = app.document.querySelector('#botsContent');
+  assert.equal(host.querySelector('[data-delivery-row="d-retry"] [data-card-error]'), null);
+  const error = host.querySelector('[data-delivery-row="d-failed"] [data-card-error]');
+  assert.equal(error.textContent, '<b>code 230031</b>');
+  assert.equal(error.querySelector('b'), null, 'card error is escaped');
+});
+
+test('records keep polling while a sent card is still syncing', async (t) => {
+  const app = await loadApp({ lang: 'en' });
+  t.after(async () => { app.evaluate('clearTimeout(botUI.watchTimer)'); await app.close(); });
+  let next = [delivery('d-1', { cardState: 'syncing' })];
+  app.router.get(/^\/api\/notification-deliveries/, () => next);
+  renderRecords(app, next);
+  // Run the 2.5s poll right away and make the bots view the active one.
+  app.evaluate(`{const st=window.setTimeout.bind(window);window.setTimeout=(fn,ms,...a)=>st(fn,ms===2500?0:ms,...a);}
+    document.querySelector('#botsView')?.classList.add('active');botUI.watchCount=0;botWatchDeliveries();`);
+  assert.ok(app.evaluate('botUI.watchTimer'), 'a sent delivery with a syncing card schedules a poll');
+  next = [delivery('d-1', { cardState: 'synced' })];
+  for (let i = 0; i < 20 && app.evaluate('botUI.deliveries[0].cardState') !== 'synced'; i += 1) await settle();
+  const host = app.document.querySelector('#botsContent');
+  assert.equal(host.querySelector('[data-delivery-row="d-1"] [data-card-state]').dataset.cardState, 'synced');
+  await settle();
+  assert.equal(app.evaluate('botUI.watchTimer'), 0, 'polling stops once every card settled');
+});
+
+test('records do not poll for settled sent cards', async (t) => {
+  const app = await loadApp({ lang: 'en' });
+  t.after(app.close);
+  renderRecords(app, [delivery('d-1', { cardState: 'open' }), delivery('d-2', { cardState: 'synced' })]);
+  app.evaluate('botUI.watchCount=0;botWatchDeliveries();');
+  assert.equal(app.evaluate('botUI.watchTimer'), 0);
 });

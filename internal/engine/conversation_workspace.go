@@ -666,3 +666,25 @@ func (e *Engine) beginWorkspaceUseAfterCleanup(ctx context.Context, id string) (
 	}
 	return "", err
 }
+
+// DetachedWorkspaceRestoreContext returns the context a synchronous workspace
+// restore for run id should use. A restore that takes its own workspace lease
+// no longer follows the caller's cancellation (a client that stops waiting
+// must not abort a multi-repository restore half way) and is bounded by
+// timeout instead. When ctx carries a lease the caller already holds for the
+// run's workspace, the restore borrows that lease and keeps following ctx:
+// the caller can finish or release the lease once it is gone, so the restore
+// must never outlive it.
+func (e *Engine) DetachedWorkspaceRestoreContext(ctx context.Context, id string, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if run, ok := e.repo.RunState(id); ok && borrowsWorkspaceLease(ctx, run) {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), timeout)
+}
+
+// borrowsWorkspaceLease reports whether ctx carries a workspace lease scoped
+// to run (or to the run whose checkout it shares), which
+// restoreCheckpointBeforeExecution reuses instead of taking its own.
+func borrowsWorkspaceLease(ctx context.Context, run domain.Run) bool {
+	return ConversationWorkspaceToken(ctx, run.ID) != "" || ConversationWorkspaceToken(ctx, workspaceRunID(run)) != ""
+}

@@ -4412,7 +4412,7 @@ paths:
       tags: [Runs]
       operationId: refreshPausedRunSOP
       description: >-
-        Update a stopped run to the latest LOOP. The body is optional. With rewindTo, that node and its downstream nodes are reset (one rework, reason passed as feedback), the LOOP is updated and the run continues, atomically; rewindTo requires the approver of any waiting node. A plain update blocked by a routing decision answers 409 with code, routedNodes, rewindCandidates and defaultRewindTo. The endpoint never restores the run workspace and ignores Prefer respond-async (no 202): a rewind on a run whose workspace was reclaimed answers 409 with code workspace_reclaimed and leaves the run unchanged; rerun from a node to restore the workspace first.
+        Update a stopped run to the latest LOOP. The body is optional. With rewindTo, that node and its downstream nodes are reset (one rework, reason passed as feedback), the LOOP is updated and the run continues, atomically; rewindTo requires the approver of any waiting node. A plain update blocked by a routing decision answers 409 with code, routedNodes, rewindCandidates and defaultRewindTo. The endpoint ignores Prefer respond-async (no 202). A rewind on a run whose workspace was reclaimed first restores the saved workspace checkpoint, without blocking other runs and independently of this request's cancellation (a client that stops waiting does not abort it; a later call sees the updated run, or 409 up_to_date). Without a saved checkpoint it answers 409 with code workspace_reclaimed; while another operation holds the workspace it answers 409 with code workspace_busy and retryAfterMs (retry later, nothing is recorded); when the restore fails it answers 409 with code workspace_restore_failed, records run.refresh_restore_failed on the run and leaves its nodes and LOOP unchanged; when the workspace is reclaimed again during the restore it answers 409 with code workspace_reclaimed_during_refresh (retry). A restore that borrows a workspace lease the caller holds still follows the caller's cancellation, so it never outlives that lease.
       requestBody:
         required: false
         content:
@@ -4435,7 +4435,12 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           description: >-
-            The run cannot be updated in its current state. When a routing decision blocks the update (code routing_decision or pending_route) the body also carries routedNodes, remappedNodes, rewindCandidates and defaultRewindTo, named as in the GET preview, so the client can offer a rewind. These match the GET preview: when the workspace was reclaimed no candidate is listed and rewindUnavailable explains why. A rewind on a reclaimed workspace answers 409 with code workspace_reclaimed.
+            The run cannot be updated in its current state. When a routing decision blocks the update (code routing_decision or pending_route) the body also carries routedNodes, remappedNodes, rewindCandidates and defaultRewindTo, named as in the GET preview, so the client can offer a rewind. These match the GET preview: when the workspace was reclaimed no candidate is listed and rewindUnavailable explains why. A rewind on a reclaimed workspace without a saved checkpoint answers 409 with code workspace_reclaimed; a busy workspace answers 409 with code workspace_busy, retryAfterMs and a Retry-After header; a failed checkpoint restore answers 409 with code workspace_restore_failed; a workspace reclaimed again during the restore answers 409 with code workspace_reclaimed_during_refresh.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying; sent with code workspace_busy (the same delay as retryAfterMs, rounded up).
+              schema:
+                type: integer
           content:
             application/json:
               schema:
@@ -5975,7 +5980,7 @@ components:
           description: Human-readable reason; a routing block still mentions "routing decision".
         code:
           type: string
-          description: "routing_decision, pending_route, workspace_reclaimed or other refresh block codes"
+          description: "routing_decision, pending_route, workspace_reclaimed, workspace_busy, workspace_restore_failed, workspace_reclaimed_during_refresh or other refresh block codes"
         routedNodes:
           type: array
           items:
@@ -5994,6 +5999,9 @@ components:
         rewindUnavailable:
           type: string
           description: Set when no rewind is offered for a routing block, for example because the run workspace was reclaimed (rewindCandidates is then empty, as in the GET preview).
+        retryAfterMs:
+          type: integer
+          description: Milliseconds to wait before retrying; set with code workspace_busy, mirrored by the Retry-After header.
     Ok:
       type: object
       required: [ok]

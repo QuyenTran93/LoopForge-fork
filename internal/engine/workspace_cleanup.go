@@ -754,8 +754,12 @@ func (e *Engine) settleOrphanBy(actor *domain.RunActor, runID, reason string) {
 				}
 			}
 		}
+		by := actor
+		if status == "cancelled" {
+			by = controlActor(actor, r)
+		}
 		r.Status = status
-		e.decisionEvent(r, actor, "", "run."+status, reason)
+		e.decisionEvent(r, by, "", "run."+status, reason)
 	})
 	if status == "cancelled" {
 		e.cleanupRunWorkspace(runID)

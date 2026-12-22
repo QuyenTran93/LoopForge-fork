@@ -40,6 +40,12 @@ func runFromRow(row runRow) domain.Run {
 	if row.QueueEntered != nil {
 		run.QueueEnteredAt = *row.QueueEntered
 	}
+	if len(row.ControlActor) > 0 {
+		var actor domain.RunActor
+		if json.Unmarshal(row.ControlActor, &actor) == nil && actor.Kind != "" {
+			run.ControlActor = &actor
+		}
+	}
 	_ = json.Unmarshal(row.Repository, &run.Repository)
 	if len(row.Repositories) > 0 {
 		_ = json.Unmarshal(row.Repositories, &run.Repositories)
@@ -225,7 +231,7 @@ func (r *RunsRepo) runSummariesFor(filter domain.AnalyticsFilter, issueID string
 			'collaborationMode', JSON_UNQUOTE(JSON_EXTRACT(snapshot, '$.collaborationMode')), 'status', JSON_UNQUOTE(JSON_EXTRACT(snapshot, '$.status')),
 			'version', JSON_EXTRACT(snapshot, '$.version'), 'publishedRevision', JSON_EXTRACT(snapshot, '$.publishedRevision')) AS snapshot`
 	}
-	if err := q.Select("id", "kind", "workflow_id", "status", "admission_state", "queue_entered_at", "quota_exempt", "priority_rank", "yield_requested_by", "yield_count", "cancel_requested", "pause_requested", "human_context", "revision", "SUBSTR(input, 1, 500) AS input", "repository", "repositories", snapshotExpr, "execution_context", "usage_json", "deferral", "tool_calls", "telemetry_sequence", "log_sequence", "owner_instance_id", "lease_until", "execution_generation", "workspace_host", "workspace_root", "workspace_cleaned_at", "created_at", "updated_at").
+	if err := q.Select("id", "kind", "workflow_id", "status", "admission_state", "queue_entered_at", "quota_exempt", "priority_rank", "yield_requested_by", "yield_count", "cancel_requested", "pause_requested", "control_actor", "human_context", "revision", "SUBSTR(input, 1, 500) AS input", "repository", "repositories", snapshotExpr, "execution_context", "usage_json", "deferral", "tool_calls", "telemetry_sequence", "log_sequence", "owner_instance_id", "lease_until", "execution_generation", "workspace_host", "workspace_root", "workspace_cleaned_at", "created_at", "updated_at").
 		Order("created_at DESC, id DESC").
 		Find(&rows).Error; err != nil {
 		return nil, nil, err
@@ -2302,12 +2308,24 @@ func finishTelemetryPage(events []domain.TelemetryEvent, seq int64, hasMore bool
 // RequestRunCancel durably flags a live run (running or waiting) for
 // cancellation so any worker observing the heartbeat will settle it.
 func (r *RunsRepo) RequestRunCancel(id string) (domain.Run, error) {
-	return r.requestRunControl(id, true, false)
+	return r.requestRunControl(id, true, false, nil)
+}
+
+// RequestRunCancelBy is RequestRunCancel recording actor (nil: the engine)
+// as the requester, for whichever instance settles the cancellation.
+func (r *RunsRepo) RequestRunCancelBy(id string, actor *domain.RunActor) (domain.Run, error) {
+	return r.requestRunControl(id, true, false, actor)
 }
 
 // RequestRunPause flags a running or waiting run for an explicit pause.
 func (r *RunsRepo) RequestRunPause(id string) (domain.Run, error) {
-	return r.requestRunControl(id, false, true)
+	return r.requestRunControl(id, false, true, nil)
+}
+
+// RequestRunPauseBy is RequestRunPause recording actor (nil: the engine) as
+// the requester, for whichever instance settles the pause.
+func (r *RunsRepo) RequestRunPauseBy(id string, actor *domain.RunActor) (domain.Run, error) {
+	return r.requestRunControl(id, false, true, actor)
 }
 
 // RunControlRequested reads only the durable pause/cancel bits. The worker
@@ -2358,12 +2376,19 @@ func (r *RunsRepo) SettleRunPauseAtGate(run domain.Run) (bool, error) {
 	return res.RowsAffected == 1, res.Error
 }
 
-func (r *RunsRepo) requestRunControl(id string, cancelRequested, pauseRequested bool) (domain.Run, error) {
+func (r *RunsRepo) requestRunControl(id string, cancelRequested, pauseRequested bool, actor *domain.RunActor) (domain.Run, error) {
 	now := time.Now().UTC()
 	allowed := "status IN ('running', 'waiting')"
+	// Every request overwrites the requester, so a stale one never names the
+	// decider of a later request.
+	var controlActor any
+	if actor != nil && actor.Kind != "" {
+		controlActor = mustJSON(actor)
+	}
 	res := r.DB.Model(&runRow{}).Where("id = ? AND "+allowed, id).Updates(map[string]any{
 		"cancel_requested": cancelRequested,
 		"pause_requested":  pauseRequested,
+		"control_actor":    controlActor,
 		"revision":         gorm.Expr("revision + 1"),
 		"updated_at":       now,
 	})

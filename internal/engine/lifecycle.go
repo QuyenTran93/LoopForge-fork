@@ -161,7 +161,11 @@ func (e *Engine) forceTerminateBy(actor *domain.RunActor, runID, status, msg str
 		}
 		if status == "cancelled" || !domain.TerminalRunStatus(r.Status) {
 			r.Status = status
-			e.decisionEvent(r, actor, "", "run."+status, msg)
+			by := actor
+			if status == "cancelled" {
+				by = controlActor(actor, r)
+			}
+			e.decisionEvent(r, by, "", "run."+status, msg)
 		}
 	})
 	if status == "succeeded" || status == "cancelled" {

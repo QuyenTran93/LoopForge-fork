@@ -38,6 +38,7 @@ type Run struct {
 	YieldCount       int               `json:"yieldCount,omitempty"`
 	CancelRequested  bool              `json:"cancelRequested"`
 	PauseRequested   bool              `json:"pauseRequested"`
+	ControlActor     *RunActor         `json:"-"` // requester of the pending cancel/pause (nil: the engine); read from runs.control_actor
 	Input            string            `json:"input"`
 	Repository       RepositoryContext `json:"repository,omitempty"`
 	// Repositories lists every repository frozen into this run. Repository

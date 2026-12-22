@@ -76,7 +76,7 @@ func (e *Engine) cancel(actor *domain.RunActor, runID string) error {
 		}
 		return fmt.Errorf("run is not active")
 	}
-	r, err = e.repo.RequestRunCancel(runID)
+	r, err = e.repo.RequestRunCancelBy(runID, actor)
 	if err != nil {
 		return err
 	}
@@ -129,7 +129,7 @@ func (e *Engine) pause(actor *domain.RunActor, runID string) error {
 	if current, ok := e.repo.RunState(runID); ok && current.Status == "waiting" && parkedAtOrdinaryGate(current) {
 		return fmt.Errorf("%s", locale.Language(current.ExecutionContext.Language).Text("运行正在等待人工确认，无需暂停", "The run is already waiting for human approval and does not need to be paused."))
 	}
-	r, err := e.repo.RequestRunPause(runID)
+	r, err := e.repo.RequestRunPauseBy(runID, actor)
 	if err != nil {
 		return err
 	}

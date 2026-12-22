@@ -57,6 +57,17 @@ func (e *Engine) decisionEvent(r *domain.Run, actor *domain.RunActor, nodeID, t,
 	}
 }
 
+// controlActor is actor, or else the recorded requester of the cancel/pause
+// r is settling, so a request finished later by the scheduler or another
+// instance keeps its decider.
+func controlActor(actor *domain.RunActor, r *domain.Run) *domain.RunActor {
+	if actor != nil || r == nil || (!r.CancelRequested && !r.PauseRequested) || r.ControlActor == nil {
+		return actor
+	}
+	a := *r.ControlActor
+	return &a
+}
+
 // ApproveContext is Approve attributed to the actor of ctx.
 func (e *Engine) ApproveContext(ctx context.Context, runID, nodeID, humanContext string, expected ...NodeExpectation) error {
 	return e.approve(actorOf(ctx), runID, nodeID, humanContext, expected...)

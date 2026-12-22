@@ -133,3 +133,55 @@ func TestEngineDecisionAfterContextOperationHasNoActor(t *testing.T) {
 		t.Fatalf("engine cancel actor = %+v", ev.Actor)
 	}
 }
+
+// A cancel/pause the scheduler (or another instance) settles later keeps the
+// requester recorded by the request, not the engine (review F6).
+func TestSchedulerSettledControlKeepsRequester(t *testing.T) {
+	store, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	e := New(store, nil)
+	actor := domain.RunActor{Kind: domain.RunActorUser, UserID: 7, Name: "Alice", Channel: "web"}
+	running := func(id string) domain.Run {
+		return domain.Run{ID: id, Status: "running", Nodes: map[string]*domain.NodeRun{"work": {NodeID: "work", Status: "running", Attempt: 1}}}
+	}
+
+	if err := store.PutRun(running("run-sched-cancel")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RequestRunCancelBy("run-sched-cancel", &actor); err != nil {
+		t.Fatal(err)
+	}
+	e.settleOrphan("run-sched-cancel", "Run was force-terminated")
+	if ev := lastEvent(t, store, "run-sched-cancel", "run.cancelled"); ev.Actor == nil || *ev.Actor != actor {
+		t.Fatalf("cancel actor = %+v, want %+v", ev.Actor, actor)
+	}
+
+	if err := store.PutRun(running("run-sched-pause")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RequestRunPauseBy("run-sched-pause", &actor); err != nil {
+		t.Fatal(err)
+	}
+	e.pauseAt("run-sched-pause", 0, "Run paused by the user")
+	if ev := lastEvent(t, store, "run-sched-pause", "run.paused"); ev.Actor == nil || *ev.Actor != actor {
+		t.Fatalf("pause actor = %+v, want %+v", ev.Actor, actor)
+	}
+
+	// A later request without an actor overwrites the stored requester.
+	if err := store.PutRun(running("run-sched-engine")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RequestRunCancelBy("run-sched-engine", &actor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RequestRunCancel("run-sched-engine"); err != nil {
+		t.Fatal(err)
+	}
+	e.settleOrphan("run-sched-engine", "Run was force-terminated")
+	if ev := lastEvent(t, store, "run-sched-engine", "run.cancelled"); ev.Actor != nil {
+		t.Fatalf("actor = %+v, want none (engine)", ev.Actor)
+	}
+}

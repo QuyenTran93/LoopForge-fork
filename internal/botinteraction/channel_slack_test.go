@@ -31,6 +31,10 @@ type slackFake struct {
 	sockets  chan *slackFakeSocket
 	posts    chan map[string]any
 	hooks    chan map[string]any
+	// postLimit > 0: chat.postMessage calls after that many are rate limited.
+	postLimit int
+	postCount int
+	hookCount int
 }
 
 type slackFakeSocket struct {
@@ -95,6 +99,15 @@ func newSlackFake(t *testing.T) *slackFake {
 		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		f.postCount++
+		limited := f.postLimit > 0 && f.postCount > f.postLimit
+		f.mu.Unlock()
+		if limited {
+			w.WriteHeader(http.StatusTooManyRequests)
+			reply(w, map[string]any{"ok": false, "error": "ratelimited"})
+			return
+		}
 		f.posts <- body
 		reply(w, map[string]any{"ok": true, "ts": "999." + strconv.Itoa(len(f.posts))})
 	})
@@ -106,6 +119,17 @@ func newSlackFake(t *testing.T) *slackFake {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		body["path"] = r.URL.Path
 		f.hooks <- body
+		if strings.HasSuffix(r.URL.Path, "/flaky") {
+			f.mu.Lock()
+			f.hookCount++
+			n := f.hookCount
+			f.mu.Unlock()
+			if n > 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				io.WriteString(w, "ratelimited")
+				return
+			}
+		}
 		if strings.HasSuffix(r.URL.Path, "/expired") {
 			w.WriteHeader(404)
 			io.WriteString(w, "expired_url")
@@ -542,6 +566,27 @@ func TestSlackServiceLocksWorkspaceAndRepliesInThread(t *testing.T) {
 	if locked.TenantState != domain.BotTenantLocked || locked.TenantKey != "T0TEAM" || locked.TenantConfirmedBy != 7 {
 		t.Fatalf("lock = %+v", locked)
 	}
+	// A platform post into the conversation (clarify questions/conclusion,
+	// SendRoute push_chat) goes out as a new top-level message in the channel.
+	clarify := domain.BotInteraction{ID: "slack-clarify-post", BotID: bot.ID, ProjectID: bot.ProjectID, SenderID: "U1", Action: ActionClarifyPost, DeliveryID: "sess-1", Quote: ClarifyPostQuestions, Content: "LOOP-7 · round 1\nQ1 acceptance?", ContentLength: 26, MsgType: "text", SendRoute: repo.BotSendRoutePushChat}
+	if ok, err := store.EnqueueBotInteraction(clarify, "group", "C1"); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	cp := recv(t, f.posts, "clarify post")
+	if cp["channel"] != "C1" || cp["thread_ts"] != nil || cp["text"] != "LOOP-7 · round 1\nQ1 acceptance?" {
+		t.Fatalf("clarify post = %v", cp)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		got, _ := store.BotInteraction(clarify.ID)
+		if got.Status == domain.BotReplied {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("clarify status = %s", got.Status)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	// Redelivery of the same message is de-duplicated.
 	sock.send(t, mentionEnvelope("s1-retry", "T0TEAM", "C1", "500.1", "how is run 7?"))
 	recv(t, sock.acks, "ack retry")
@@ -584,5 +629,39 @@ func TestSlackServiceLocksWorkspaceAndRepliesInThread(t *testing.T) {
 	defer mu.Unlock()
 	if len(generated) != 1 {
 		t.Fatalf("conflict generated = %v", generated)
+	}
+}
+
+// A later chunk failing after earlier chunks were delivered must not be
+// retried (Retryable), or the retry would post the delivered chunks again.
+func TestSlackReplyLaterChunkFailureIsNotRetried(t *testing.T) {
+	captureLog(t)
+	f := newSlackFake(t)
+	ch := f.channel()
+	creds, _ := ParseSlackCredential(testSlackSecret())
+	ctx := context.Background()
+	long := strings.Repeat("word ", 2500) // three chunks
+	f.mu.Lock()
+	f.postLimit = 1
+	f.mu.Unlock()
+	res := ch.reply(ctx, creds, OutboundMessage{ChatID: "C1", Text: long, Route: ReplyRoute{MessageID: "100.1"}})
+	recv(t, f.posts, "first chunk")
+	if res.Outcome != Unknown || res.Retryable {
+		t.Fatalf("later chunk rate limited = %+v", res)
+	}
+	// The first chunk failing with the same error stays retryable.
+	f.mu.Lock()
+	f.postLimit, f.postCount = 1, 1
+	f.mu.Unlock()
+	if res := ch.reply(ctx, creds, OutboundMessage{ChatID: "C1", Text: "hi"}); res.Outcome != NotDelivered || !res.Retryable {
+		t.Fatalf("first chunk rate limited = %+v", res)
+	}
+	// response_url: the second chunk is rate limited after the first went out.
+	route := ReplyRoute{Webhook: f.srv.URL + "/hook/flaky", ExpiresAt: time.Now().Add(time.Hour)}
+	res = ch.reply(ctx, creds, OutboundMessage{ChatID: "C1", Text: long, Route: route})
+	recv(t, f.hooks, "hook chunk 1")
+	recv(t, f.hooks, "hook chunk 2")
+	if res.Outcome != Unknown || res.Retryable {
+		t.Fatalf("hook later chunk = %+v", res)
 	}
 }

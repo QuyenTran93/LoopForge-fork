@@ -520,9 +520,9 @@ func (s *slackChannel) reply(ctx context.Context, creds SlackCredential, msg Out
 		if len(chunks) > slackResponseURLUses {
 			chunks = append(chunks[:slackResponseURLUses-1], "… (answer truncated; open the platform for the full text)")
 		}
-		for _, chunk := range chunks {
+		for i, chunk := range chunks {
 			if res := slackSendResult(s.api.postResponseURL(ctx, hook, slackEscape(chunk))); res.Outcome != Delivered {
-				return res
+				return slackPartialResult(i, res)
 			}
 		}
 		return SendResult{Outcome: Delivered}
@@ -535,15 +535,24 @@ func (s *slackChannel) reply(ctx context.Context, creds SlackCredential, msg Out
 	for i, chunk := range chunks {
 		ts, err := s.api.postMessage(ctx, creds.BotToken, chat, msg.Route.MessageID, slackEscape(chunk))
 		if res := slackSendResult(err); res.Outcome != Delivered {
-			if i > 0 && res.Outcome == Rejected {
-				// The first part was delivered; do not resend it.
-				res.Outcome = Unknown
-			}
-			return res
+			return slackPartialResult(i, res)
 		}
 		if i == 0 {
 			out.PlatformMessageID = truncate(ts, 191)
 		}
 	}
 	return out
+}
+
+// slackPartialResult: once an earlier chunk was delivered, any later failure
+// (rejected, rate limited, transport) must not be retried, or the retry would
+// post the delivered chunks again. Report the outcome as unknown instead.
+func slackPartialResult(i int, res SendResult) SendResult {
+	if i == 0 {
+		return res
+	}
+	res.Outcome = Unknown
+	res.Retryable = false
+	res.SafeDetail = "part of the reply was delivered before Slack failed: " + res.SafeDetail
+	return res
 }

@@ -14,9 +14,12 @@ import (
 // rewindTo it keeps the historical refresh; with rewindTo it resets that node
 // and its descendants before the update, which is a rework decision and so
 // takes the same approval guards as reject and retry. A rewind on a reclaimed
-// run restores the saved workspace checkpoint synchronously inside the engine
-// (a run without one gets 409 workspace_reclaimed), so Prefer respond-async
-// never yields a 202 here.
+// run restores the saved workspace checkpoint inside the engine before the
+// rewind is applied (a run without one gets 409 workspace_reclaimed, a failed
+// restore 409 workspace_restore_failed), so Prefer respond-async never yields
+// a 202 here. The engine restores without its state lock and independently of
+// this request's cancellation, so a client that stops waiting does not abort
+// it; a retry after the restore finished sees the updated run.
 func (h *runsHandlers) refreshRunSOP(c *gin.Context, id string) {
 	if c.Request.Method == http.MethodGet {
 		preview, err := h.engine.RefreshSOPPreview(id)

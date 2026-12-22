@@ -212,19 +212,52 @@ func (r *CatalogRepo) BundleClosure(items []domain.BundleItemRef, opts BundleClo
 					deps = append(deps, domain.BundleDependency{Type: ref.Type, ID: ref.ID, External: true})
 				}
 			}
+			// Like the engine, a role key binds once per agent, and a server
+			// found for several keys of the role serves the first one.
+			roleKeys := map[string]bool{}
+			for _, raw := range agent.MCPServers {
+				if key := bundleRoleMCPKey(r, raw); key != "" {
+					roleKeys[key] = true
+				}
+			}
+			keyIDs := map[string]string{}
+			assetIDs := map[string]string{}
 			for _, raw := range agent.MCPServers {
 				raw = strings.TrimSpace(raw)
 				if raw == "" {
 					continue
 				}
-				server, ok := resolveBundleMCP(r, res.mcpServers(), raw, project, opts.UserID, opts.MCPVisible)
+				roleKey := bundleRoleMCPKey(r, raw)
+				server, name, ok := resolveBundleMCP(r, res.mcpServers(), raw, project, opts.UserID, opts.MCPVisible)
 				var id string
-				if ok {
+				switch {
+				case roleKey != "" && keyIDs[roleKey] != "":
+					// The engine skips a key it already attached.
+					id, ok = keyIDs[roleKey], true
+					server = domain.MCPServerDefinition{}
+				case ok && assetIDs[server.ID] != "":
+					id = assetIDs[server.ID]
+					server = domain.MCPServerDefinition{}
+				case ok:
+					if own := domain.MCPServerKey(server); name != "" && own != "" && own != name && roleKeys[own] {
+						name = own
+					}
+					server = bundleMCPUnderRoleKey(server, name)
 					id = domain.BundleMCPID(server)
-				} else {
-					id = domain.NormalizeMCPKey(raw)
+				default:
+					id = roleKey
 					if explicit, found := r.MCPServer(raw); found {
 						id = domain.BundleMCPID(explicit)
+					}
+				}
+				if ok {
+					for _, k := range []string{roleKey, name} {
+						if k != "" && keyIDs[k] == "" {
+							keyIDs[k] = id
+						}
+					}
+					if server.ID != "" {
+						assetIDs[server.ID] = id
 					}
 				}
 				if prev, set := src.MCPAliases[raw]; set && prev != id && conflict == nil {
@@ -237,7 +270,7 @@ func (r *CatalogRepo) BundleClosure(items []domain.BundleItemRef, opts BundleClo
 					continue
 				}
 				deps = append(deps, domain.BundleDependency{Type: ref.Type, ID: ref.ID})
-				if (opts.IncludeDependencies || seen[ref]) && claim(ref, server.ID) {
+				if server.ID != "" && (opts.IncludeDependencies || seen[ref]) && claim(ref, server.ID) {
 					src.MCPServers = append(src.MCPServers, server)
 				}
 			}
@@ -465,15 +498,25 @@ func (b *bundleResolver) skill(id, project string, root bool) (domain.SkillDefin
 
 // resolveBundleMCP maps a role's mcpServers entry (stored ID or logical key)
 // to the server the engine binds when the role runs in project for userID
-// (engine.resolveRoleMCPServers), limited to servers the caller may see:
+// (engine.resolveRoleMCPServers):
 //  1. the project's MCP with the key, else with the referenced asset's URL,
 //  2. the user's own personal (non-market) MCP the same way,
 //  3. the referenced asset itself when it is visible in that project,
 //  4. a project install of a market entry matched by ID/URL.
 //
-// Ties pick the lowest ID. Anything else stays an external reference.
-func resolveBundleMCP(r *CatalogRepo, all []domain.MCPServerDefinition, raw, project string, userID int64, visible func(domain.MCPServerDefinition) bool) (domain.MCPServerDefinition, bool) {
-	ok := func(s domain.MCPServerDefinition) bool { return visible == nil || visible(s) }
+// Ties pick the lowest ID. name is the key the engine attaches the server
+// under: the role's key, or "" for a legacy market install. When the server
+// the engine binds is not visible to the caller, the reference stays
+// external (ok is false): another server never stands in for it.
+func resolveBundleMCP(r *CatalogRepo, all []domain.MCPServerDefinition, raw, project string, userID int64, visible func(domain.MCPServerDefinition) bool) (server domain.MCPServerDefinition, name string, ok bool) {
+	server, name, ok = bundleEngineMCP(r, all, raw, project, userID)
+	if !ok || (visible != nil && !visible(server)) {
+		return domain.MCPServerDefinition{}, "", false
+	}
+	return server, name, true
+}
+
+func bundleEngineMCP(r *CatalogRepo, all []domain.MCPServerDefinition, raw, project string, userID int64) (domain.MCPServerDefinition, string, bool) {
 	project = strings.TrimSpace(project)
 	key := domain.NormalizeMCPKey(raw)
 	explicit, hasExplicit := r.MCPServer(raw)
@@ -486,9 +529,6 @@ func resolveBundleMCP(r *CatalogRepo, all []domain.MCPServerDefinition, raw, pro
 	var has [2][2]bool
 	if key != "" || wantURL != "" {
 		for _, s := range all {
-			if !ok(s) {
-				continue
-			}
 			scope := -1
 			switch strings.TrimSpace(s.Scope) {
 			case "project":
@@ -514,21 +554,46 @@ func resolveBundleMCP(r *CatalogRepo, all []domain.MCPServerDefinition, raw, pro
 	for _, scope := range []int{scopeProject, scopePersonal} {
 		for _, match := range []int{byKey, byURL} {
 			if has[scope][match] {
-				return found[scope][match], true
+				return found[scope][match], key, true
 			}
 		}
 	}
-	if hasExplicit && ok(explicit) && bundleRoleMCPVisible(explicit, project, userID) {
-		return explicit, true
+	if hasExplicit && bundleRoleMCPVisible(explicit, project, userID) {
+		return explicit, key, true
 	}
 	if ref := strings.TrimSpace(raw); ref != "" && project != "" {
 		for _, s := range all {
-			if s.Scope == "project" && s.ProjectID == project && ok(s) && bundleMarketMCPMatches(s, ref) {
-				return s, true
+			if s.Scope == "project" && s.ProjectID == project && bundleMarketMCPMatches(s, ref) {
+				return s, "", true
 			}
 		}
 	}
-	return domain.MCPServerDefinition{}, false
+	return domain.MCPServerDefinition{}, "", false
+}
+
+// bundleRoleMCPKey is the logical key a role's mcpServers entry stands for:
+// the stored asset's key for an asset ID, else the normalized entry.
+func bundleRoleMCPKey(r *CatalogRepo, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if explicit, ok := r.MCPServer(raw); ok {
+		return domain.MCPServerKey(explicit)
+	}
+	return domain.NormalizeMCPKey(raw)
+}
+
+// bundleMCPUnderRoleKey mirrors engine.attachUnderRoleKey: the server is
+// exported under the key the run attaches it under, so the agent's tools keep
+// their mcp__<key>__* names after import. Market installs, reserved runtime
+// names and empty keys keep the server's own key.
+func bundleMCPUnderRoleKey(server domain.MCPServerDefinition, key string) domain.MCPServerDefinition {
+	if key == "" || domain.MCPServerKey(server) == key || strings.TrimSpace(server.MarketID) != "" || domain.ReservedRuntimeMCPName(key) {
+		return server
+	}
+	server.Key = key
+	return server
 }
 
 // bundleRoleMCPVisible mirrors engine.roleMCPServerVisible.

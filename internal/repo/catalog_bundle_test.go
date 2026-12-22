@@ -215,6 +215,53 @@ func TestBundleClosureMCPFollowsEngineBinding(t *testing.T) {
 	if len(src.MCPServers) != 1 || src.MCPServers[0].ID != "mcp-custom-wiki-project-p1" {
 		t.Fatalf("url match = %+v", src.MCPServers)
 	}
+	// The engine attaches the URL match under the role's key, so its tools
+	// are mcp__gh__*: the bundle carries it as "gh", not as "wiki".
+	if id := domain.BundleMCPID(src.MCPServers[0]); id != "gh" {
+		t.Fatalf("url match exported as %q, want the role key gh", id)
+	}
+	if alias := src.MCPAliases["mcp-custom-gh-project-p2"]; alias != "gh" {
+		t.Fatalf("alias = %q, want gh", alias)
+	}
+	if deps := src.DependsOn[domain.BundleItemRef{Type: "agent", ID: "url"}]; !slices.Contains(deps, domain.BundleDependency{Type: "mcp", ID: "gh"}) {
+		t.Fatalf("deps = %+v", deps)
+	}
+	b, err := domain.BuildBundle(src, domain.BuildBundleOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Assets.MCPServers) != 1 || b.Assets.MCPServers[0].ID != "gh" || b.Assets.MCPServers[0].Key != "gh" || !slices.Equal(b.Assets.Agents[0].MCPServers, []string{"gh"}) {
+		t.Fatalf("bundle mcp = %+v agents = %+v", b.Assets.MCPServers, b.Assets.Agents)
+	}
+}
+
+// When the project's server the engine binds is hidden from the caller, the
+// role's MCP stays an external reference: the caller's personal server with
+// the same key must not stand in for it.
+func TestBundleClosureHiddenProjectMCPStaysExternal(t *testing.T) {
+	s := bundleTestStore(t)
+	if err := s.PutMCPServer(domain.MCPServerDefinition{ID: "mcp-custom-gh-personal-7", Key: "gh", Name: "GH mine", Scope: "personal", OwnerUserID: 7, Transport: "http", URL: "https://me.example/mcp"}); err != nil {
+		t.Fatal(err)
+	}
+	notP1 := func(m domain.MCPServerDefinition) bool { return m.ProjectID != "p1" }
+	src, err := s.BundleClosure([]domain.BundleItemRef{{Type: "agent", ID: "dev"}}, BundleClosureOptions{IncludeDependencies: true, UserID: 7, MCPVisible: notP1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(src.MCPServers) != 0 {
+		t.Fatalf("a hidden project server was replaced: %+v", src.MCPServers)
+	}
+	if !slices.Contains(src.DependsOn[domain.BundleItemRef{Type: "agent", ID: "dev"}], domain.BundleDependency{Type: "mcp", ID: "gh", External: true}) {
+		t.Fatalf("gh should be external: %+v", src.DependsOn)
+	}
+	// Visible, the project's server is exported, not the personal one.
+	src, err = s.BundleClosure([]domain.BundleItemRef{{Type: "agent", ID: "dev"}}, BundleClosureOptions{IncludeDependencies: true, UserID: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(src.MCPServers) != 1 || src.MCPServers[0].ID != "mcp-custom-gh-project-p1" {
+		t.Fatalf("mcp = %+v", src.MCPServers)
+	}
 }
 
 func TestBundleClosureGenericTemplateAndMissingItem(t *testing.T) {

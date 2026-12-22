@@ -312,7 +312,7 @@ Bot 页面的发送记录里，带按钮的通知显示卡片状态：`open`（�
 | 渠道 | 修改已发卡片 | 方式 | 限制 |
 | --- | --- | --- | --- |
 | 飞书 | 支持 | `PATCH /open-apis/im/v1/messages/{message_id}`，卡片为共享卡片（`config.update_multi=true`） | 本版本之前发出的卡片没有 `update_multi`，飞书拒绝修改，记为 `sync_failed`；超过飞书的卡片更新期限同样记为 `sync_failed`。两者都不重试。限流、5xx、网络错误自动重试 |
-| 钉钉 | 支持（需配置互动卡片模板） | `PUT /v1.0/card/instances`，`outTrackId` 为发送时的卡片实例 ID，`cardUpdateOptions.updateCardDataByKey=true`，写入 `show_*=false` 和 `status` | 模板必须定义 `status` 和 `show_*` 变量（第 8.5 节）；未配置模板时通知是文字，记为 `unsupported`。访问令牌失效时刷新一次后重试 |
+| 钉钉 | 支持（需配置互动卡片模板） | `PUT /v1.0/card/instances`，`outTrackId` 为发送时的卡片实例 ID，`cardUpdateOptions.updateCardDataByKey=true`，写入 `show_*=false` 和 `status` | 模板必须定义 `status` 和 `show_*` 变量（第 8.5 节）；未配置模板时通知是文字，发送时即记为 `unsupported`。访问令牌失效（401）时刷新一次后重试；应用缺少权限（403，如 `Forbidden.AccessDenied.AccessTokenPermissionDenied`）记为 `sync_failed`，不重试 |
 | 企业微信 | 不支持 | — | 智能机器人只能用 `aibot_respond_update_msg` 更新卡片，且必须带点击回调的 `req_id`，平台无法在事后主动修改，卡片记为 `unsupported`；点击时的即时更新不受影响 |
 | Discord | 支持 | 编辑原消息，移除按钮 | — |
 

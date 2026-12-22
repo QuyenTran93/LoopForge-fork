@@ -83,9 +83,8 @@ func classifyDingTalkCardUpdate(status int, data []byte) (CardUpdateResult, bool
 		Code    string `json:"code"`
 	}
 	_ = json.Unmarshal(data, &out)
-	code := strings.ToLower(out.Code)
 	switch {
-	case status == http.StatusUnauthorized || (status >= 400 && status < 500 && (strings.Contains(code, "accesstoken") || strings.Contains(code, "invalidauthentication"))):
+	case dingtalkTokenInvalid(status, out.Code):
 		return CardUpdateResult{Outcome: CardUpdateRetryable, SafeDetail: "DingTalk access token expired; will retry"}, true
 	case status == http.StatusTooManyRequests || status >= 500:
 		return CardUpdateResult{Outcome: CardUpdateRetryable, SafeDetail: "DingTalk card edit returned HTTP " + strconv.Itoa(status) + "; will retry"}, false
@@ -99,4 +98,29 @@ func classifyDingTalkCardUpdate(status int, data []byte) (CardUpdateResult, bool
 		return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "DingTalk refused the card edit"}, false
 	}
 	return CardUpdateResult{Outcome: CardUpdated}, false
+}
+
+// dingtalkTokenInvalid reports an expired or invalid access token, the only
+// answer a token refresh can fix. A 403 (for example
+// Forbidden.AccessDenied.AccessTokenPermissionDenied) is a missing app
+// permission: the token is valid, so it is a permanent refusal, not a refresh.
+func dingtalkTokenInvalid(status int, code string) bool {
+	if status == http.StatusUnauthorized {
+		return true
+	}
+	if status < 400 || status >= 500 || status == http.StatusForbidden {
+		return false
+	}
+	code = strings.ToLower(code)
+	if strings.Contains(code, "denied") || strings.Contains(code, "forbidden") || strings.Contains(code, "permission") {
+		return false
+	}
+	return strings.Contains(code, "invalidauthentication") ||
+		(strings.Contains(code, "accesstoken") && (strings.Contains(code, "invalid") || strings.Contains(code, "expired")))
+}
+
+// CanUpdateCard reports whether cards sent by bot can be edited later: a bot
+// without a card template sends plain text, which DingTalk cannot edit.
+func (d *dingtalkChannel) CanUpdateCard(bot domain.NotificationBot) bool {
+	return strings.TrimSpace(bot.CardTemplateID) != ""
 }

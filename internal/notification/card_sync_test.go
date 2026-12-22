@@ -264,10 +264,16 @@ func TestSentCardStateByChannel(t *testing.T) {
 		t.Fatalf("discord without message id = %q", got)
 	}
 	// Feishu and DingTalk edit sent cards (D2); WeCom cannot (Q4).
-	for _, ch := range []string{domain.BotChannelFeishu, domain.BotChannelDingTalk} {
-		if got := svc.sentCardState(domain.NotificationBot{Channel: ch}, card, "m1"); got != domain.CardStateOpen {
-			t.Fatalf("%s = %q", ch, got)
+	feishu := domain.NotificationBot{Channel: domain.BotChannelFeishu}
+	dingtalk := domain.NotificationBot{Channel: domain.BotChannelDingTalk, CardTemplateID: "tpl.schema"}
+	for _, bot := range []domain.NotificationBot{feishu, dingtalk} {
+		if got := svc.sentCardState(bot, card, "m1"); got != domain.CardStateOpen {
+			t.Fatalf("%s = %q", bot.Channel, got)
 		}
+	}
+	// A DingTalk bot without a card template sends plain text: not editable.
+	if got := svc.sentCardState(domain.NotificationBot{Channel: domain.BotChannelDingTalk}, card, "m1"); got != domain.CardStateUnsupported {
+		t.Fatalf("dingtalk text = %q", got)
 	}
 	if got := svc.sentCardState(domain.NotificationBot{Channel: domain.BotChannelWeCom}, card, "m1"); got != domain.CardStateUnsupported {
 		t.Fatalf("wecom = %q", got)

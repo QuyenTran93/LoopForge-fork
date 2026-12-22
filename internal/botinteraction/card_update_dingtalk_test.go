@@ -140,13 +140,30 @@ func TestDingTalkUpdateCardClassification(t *testing.T) {
 		}, CardUpdatePermanent},
 		{"server error", func(w http.ResponseWriter, _ string) { w.WriteHeader(502) }, CardUpdateRetryable},
 		{"rate limited", func(w http.ResponseWriter, _ string) { w.WriteHeader(429) }, CardUpdateRetryable},
+		{"permission denied", func(w http.ResponseWriter, _ string) {
+			w.WriteHeader(403)
+			json.NewEncoder(w).Encode(map[string]any{"code": "Forbidden.AccessDenied.AccessTokenPermissionDenied"})
+		}, CardUpdatePermanent},
 	}
 	for _, tc := range cases {
 		f.answer = tc.answer
+		f.mu.Lock()
+		f.tokens, f.puts = 0, 0
+		f.mu.Unlock()
 		res := ch.UpdateCard(context.Background(), bot, Credential{Secret: "s"}, dingtalkSyncDelivery, nil, feishuResolution())
 		if res.Outcome != tc.want || res.SafeDetail == "" {
 			t.Errorf("%s = %+v", tc.name, res)
 		}
+		// Only an expired token is refreshed; every other answer is one call.
+		if f.puts != 1 {
+			t.Errorf("%s: puts = %d, want 1", tc.name, f.puts)
+		}
+	}
+	if res := ch.UpdateCard(context.Background(), bot, Credential{Secret: "s"}, dingtalkSyncDelivery, nil, feishuResolution()); !strings.Contains(res.SafeDetail, "AccessTokenPermissionDenied") {
+		t.Fatalf("permission detail = %+v", res)
+	}
+	if !ch.CanUpdateCard(bot) || ch.CanUpdateCard(domain.NotificationBot{Channel: domain.BotChannelDingTalk}) {
+		t.Fatal("CanUpdateCard must follow the card template")
 	}
 	if res := ch.UpdateCard(context.Background(), bot, Credential{Secret: "s"}, domain.NotificationDelivery{ID: "d-2"}, nil, feishuResolution()); res.Outcome != CardUpdatePermanent {
 		t.Fatalf("no send key = %+v", res)

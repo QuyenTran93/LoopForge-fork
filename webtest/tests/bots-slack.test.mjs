@@ -144,16 +144,19 @@ test('saved slack bot keeps tokens when both fields stay empty and shows the mas
   assert.equal(put.body.secret, '', 'empty secret keeps the stored tokens');
   assert.equal(put.body.tenantKey, 'T0TEAM');
 
-  // Locked workspace, then the optional recipient step explains what works today.
+  // Locked workspace, then the optional recipient step: Slack notifications go to
+  // members bound with /link (DM) or a verified channel target.
   await settle(4);
   assert.match(host().textContent, /Workspace confirmed/);
   assert.equal(host().querySelectorAll('[data-bot-pane="2"] [data-bot-back]').length, 1, 'one back-to-list action');
   assert.equal(host().querySelector('[data-bot-pane="2"] .hui-badge').getAttribute('title'), 'Workspace confirmed');
   host().querySelector('[data-bot-step="3"]').click();
   await settle(4);
-  assert.match(host().textContent, /later release/);
-  assert.match(host().textContent, /\/link/);
-  assert.equal(host().querySelector('#botSaveTarget'), null, 'no recipient picker for Slack yet');
+  assert.match(host().textContent, /\/link in Slack/);
+  assert.match(host().querySelector('[data-bot-pane="3"] .bot-hint').textContent, /direct messages/);
+  assert.match(host().textContent, /channel target/);
+  assert.ok(host().querySelector('#botRefreshSessions'), 'Slack recipient list can be refreshed');
+  assert.ok(host().querySelector('#botSaveTarget'), 'Slack has a recipient picker');
 });
 
 for (const lang of ['en', 'vi']) {

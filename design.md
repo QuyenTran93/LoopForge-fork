@@ -451,6 +451,8 @@ Bot 管理页（`#botsView`）按需求列表与运行记录列表的 Harness �
 
 发送状态轮询（`botPatchDeliveryRow`）保留原徽标节点，只替换 `data-tone` 和内部图形，颜色因此可以过渡。
 
+带按钮的通知卡片在发送状态下方再显示一个卡片同步徽标（`botCardStateBadge`，`cardState` 为空时不显示）：卡片待处理（info，`clock`）、卡片待更新 / 卡片更新中（info，呼吸灯）、卡片已更新（绿，`check`）、卡片更新失败（红，`alert`，原因在错误行）、渠道不支持更新卡片（中性灰，`minus`）。
+
 ## AI 助手设置
 
 界面上称「AI 助手」，避免和「Bot 管理」里的企业微信机器人混淆。设置页、LOOP 建议卡片和子 Agent 面板都用这个名字。

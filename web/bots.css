@@ -135,6 +135,7 @@
 
 /* Status badges: .hui-badge from app/harness-ui.css */
 #botsContent td[data-delivery-status] .hui-badge{margin-bottom:2px}
+#botsContent .bot-card-state{display:block;margin-top:2px}
 
 /* Empty-list guide: the only solid button on the page is "开始添加" */
 .bot-guide{display:grid;justify-items:center;max-width:640px;margin:0 auto;padding:48px 20px 52px;text-align:center}

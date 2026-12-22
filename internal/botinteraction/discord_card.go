@@ -1,10 +1,11 @@
 package botinteraction
 
 import (
+	"agentflow/internal/domain"
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -76,6 +77,9 @@ func discordApprovalContent(card *PushCard) string {
 	}
 	lines := []string{}
 	head := strings.TrimSpace(card.Tag)
+	if card.Status != "" {
+		head = "Handled"
+	}
 	if card.Title != "" {
 		if head != "" {
 			head += ": " + card.Title
@@ -110,39 +114,40 @@ func discordApprovalContent(card *PushCard) string {
 	return strings.Join(lines, "\n")
 }
 
-// DiscordDisabledComponents is an empty component list that clears buttons.
-func DiscordDisabledComponents() []map[string]any {
-	return []map[string]any{}
-}
-
-// EditDiscordMessage PATCHes a channel message's content and components.
-func EditDiscordMessage(ctx context.Context, apiBase, token, channelID, messageID, content string, components []map[string]any) error {
-	channelID = strings.TrimSpace(channelID)
-	messageID = strings.TrimSpace(messageID)
-	token = strings.TrimSpace(token)
-	if channelID == "" || messageID == "" || token == "" {
-		return fmt.Errorf("missing discord edit target")
+// UpdateCard edits a sent Discord action card (the first chunk, which carries
+// the components) to its resolved state: the status line is part of the
+// content and the buttons are removed. 5xx, 429 and transport errors are
+// retryable; any other 4xx (Unknown Message, missing access) is permanent.
+func (d *discordChannel) UpdateCard(ctx context.Context, bot domain.NotificationBot, cred Credential, delivery domain.NotificationDelivery, card *PushCard, res domain.GateCardResolution) CardUpdateResult {
+	channelID := strings.TrimSpace(delivery.TargetID)
+	messageID := strings.TrimSpace(delivery.PlatformMessageID)
+	token := strings.TrimSpace(cred.Secret)
+	if channelID == "" || messageID == "" {
+		return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "the card has no Discord message to edit"}
 	}
-	ch := newDiscordChannel()
-	if strings.TrimSpace(apiBase) != "" {
-		ch.api = strings.TrimRight(strings.TrimSpace(apiBase), "/")
+	if token == "" {
+		return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "Discord Bot Token is not configured"}
 	}
-	body := map[string]any{"content": content}
-	if components == nil {
-		body["components"] = []map[string]any{}
-	} else {
-		body["components"] = components
+	if card == nil {
+		card = &PushCard{}
+		card.Resolve(res)
 	}
-	target := ch.apiBase() + "/channels/" + url.PathEscape(channelID) + "/messages/" + url.PathEscape(messageID)
-	status, data, err := ch.doJSON(ctx, http.MethodPatch, target, token, body)
+	content := "\u200b"
+	if chunks := ChunkDiscordMessage(discordApprovalContent(card), discordTextLimit()); len(chunks) > 0 {
+		content = chunks[0]
+	}
+	target := d.apiBase() + "/channels/" + url.PathEscape(channelID) + "/messages/" + url.PathEscape(messageID)
+	status, data, err := d.doJSON(ctx, http.MethodPatch, target, token, map[string]any{"content": content, "components": []map[string]any{}})
 	if err != nil {
-		return err
+		return CardUpdateResult{Outcome: CardUpdateRetryable, SafeDetail: "Discord edit request failed; will retry"}
 	}
-	if status < 200 || status >= 300 {
-		return fmt.Errorf("discord edit message http %d", status)
+	switch {
+	case status >= 200 && status < 300:
+		return CardUpdateResult{Outcome: CardUpdated}
+	case status == http.StatusTooManyRequests || status >= 500:
+		return CardUpdateResult{Outcome: CardUpdateRetryable, SafeDetail: "Discord edit returned " + strconv.Itoa(status) + "; will retry"}
 	}
-	_ = data
-	return nil
+	return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "Discord refused the card edit (" + redactDiscordHTTPDetail(status, data, token) + ")"}
 }
 
 // DiscordRetryModal is the type-9 modal payload for a retry-with-note flow.

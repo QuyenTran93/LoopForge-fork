@@ -4899,6 +4899,11 @@ paths:
       responses:
         "200":
           description: Deliveries, newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/NotificationDelivery"}
   /api/notification-deliveries/{deliveryId}/retry:
     post:
       summary: Send a failed, unauthorized, unavailable-target or send_unknown delivery again
@@ -5761,6 +5766,59 @@ components:
             items:
               $ref: "#/components/schemas/ScheduleJob"
   schemas:
+    RunActor:
+      type: object
+      description: Who decided a run event. `user` names the platform account and the surface it acted through; `automation` a scheduled job or assistant task; `engine` (or no actor) the platform itself.
+      required: [kind]
+      properties:
+        kind: {type: string, enum: [user, automation, engine]}
+        userId: {type: integer, format: int64}
+        name: {type: string, description: "User display name, IM sender name, or automation (job/task) name"}
+        channel: {type: string, description: "web, api, mcp, or an IM channel kind (discord, feishu, dingtalk, wecom)"}
+        sourceType: {type: string, enum: [schedule_job, assistant_task]}
+        sourceId: {type: string}
+    RunEvent:
+      type: object
+      required: [id, runId, type, message, timestamp]
+      properties:
+        id: {type: string}
+        runId: {type: string}
+        nodeId: {type: string}
+        type: {type: string}
+        message: {type: string}
+        timestamp: {type: string, format: date-time}
+        actor: {$ref: "#/components/schemas/RunActor", description: "Decider of gate/control events (approve, reject, retry, pass, decline, cancel, pause, resume, rewind). Omitted on engine events and events written before actors were recorded."}
+    GateCardResolution:
+      type: object
+      description: What closed the gate an action card asked about.
+      required: [outcome, actor, at]
+      properties:
+        outcome: {type: string, enum: [approved, reworked, retried, passed, declined, cancelled, rewound, finished, paused, resumed, superseded]}
+        actor: {$ref: "#/components/schemas/RunActor"}
+        eventType: {type: string, description: "Run event that decided it"}
+        language: {type: string, description: "Run language of the card text"}
+        at: {type: string, format: date-time}
+    NotificationDelivery:
+      type: object
+      description: One notification delivery (content is never returned). Only the fields relevant to clients are listed.
+      additionalProperties: true
+      properties:
+        id: {type: string}
+        projectId: {type: string}
+        botId: {type: string}
+        runId: {type: string}
+        nodeId: {type: string}
+        eventType: {type: string}
+        status: {type: string}
+        attempts: {type: integer}
+        lastError: {type: string}
+        createdAt: {type: string, format: date-time}
+        sentAt: {type: string, format: date-time}
+        cardState:
+          type: string
+          enum: [open, sync_pending, syncing, synced, sync_failed, unsupported]
+          description: "Action card sync state of a sent waiting/failed card. `open`: buttons live and the channel can edit the card; `sync_pending`/`syncing`: the gate closed and the card is being updated; `synced`: the card shows the resolution; `sync_failed`: the channel refused the edit or retries ran out; `unsupported`: the channel cannot edit sent cards. Omitted for plain messages."
+        cardResolution: {$ref: "#/components/schemas/GateCardResolution"}
     NotificationBotInput:
       type: object
       required: [name, botId]
@@ -7049,7 +7107,7 @@ components:
         events:
           type: array
           items:
-            $ref: "#/components/schemas/OpenObject"
+            $ref: "#/components/schemas/RunEvent"
         usage:
           $ref: "#/components/schemas/TokenUsage"
         toolCalls:

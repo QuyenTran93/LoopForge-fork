@@ -328,7 +328,7 @@ func (s *Service) processPush(ctx context.Context, item *domain.NotificationDeli
 	retryAt := now.Add(notificationBackoff(item.Attempts))
 	switch res.Outcome {
 	case botinteraction.Delivered:
-		return done(repo.NotificationPushResult{Status: "sent", PlatformMessageID: res.PlatformMessageID})
+		return done(repo.NotificationPushResult{Status: "sent", PlatformMessageID: res.PlatformMessageID, CardState: s.sentCardState(bot, msg.Card, res.PlatformMessageID)})
 	case botinteraction.NotDelivered:
 		// Nothing was sent this time, but an earlier attempt of this
 		// generation (resumed) may have been: keep its start time.

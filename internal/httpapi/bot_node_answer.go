@@ -232,7 +232,10 @@ func (h *assistantHandlers) submitBotNodeAnswer(ctx context.Context, bot domain.
 	}
 	reason := botChannelName(bot) + "回答节点问题，平台账号：" + user.LoginName + "，发送者：" + h.botSenderNote(bot, item)
 	expected := engine.NodeExpectation{NodeID: d.NodeID, Status: "waiting_approval", Attempt: d.Attempt, ReworkCount: d.ReworkCount}
-	if err := h.engine.RetryContext(ctx, d.RunID, d.NodeID, reason, answer, expected); err != nil {
+	// Keep the chat turn's values (actor, workspace lease) but not its
+	// deadline: the retry decision must not be cut off halfway when the
+	// chat turn times out or is cancelled.
+	if err := h.engine.RetryContext(botRunActorContext(context.WithoutCancel(ctx), bot, user), d.RunID, d.NodeID, reason, answer, expected); err != nil {
 		if current, ok := h.repo.RunState(d.RunID); ok {
 			if stale := botNodeQuestionStale(current, d, lang); stale != "" {
 				return stale

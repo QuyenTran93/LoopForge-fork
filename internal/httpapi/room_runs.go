@@ -390,7 +390,7 @@ func (h *roomsHandlers) decide(c *gin.Context) {
 	var err error
 	body := ""
 	if req.Action == "approve" {
-		err = h.engine.Approve(req.RunID, req.NodeID, req.Reason)
+		err = h.engine.ApproveContext(h.runActorContext(c.Request), req.RunID, req.NodeID, req.Reason)
 		body = "approved \"" + nodeName + "\""
 	} else {
 		target := roomRejectTarget(run.WorkflowSnapshot, req.NodeID)
@@ -398,7 +398,7 @@ func (h *roomsHandlers) decide(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "\"" + nodeName + "\" has no earlier step to roll back to and no rollback target configured; you can only approve or cancel in the run detailsls."})
 			return
 		}
-		err = h.engine.Reject(req.RunID, domain.RejectRequest{NodeID: req.NodeID, TargetID: target, Reason: req.Reason})
+		err = h.engine.RejectContext(h.runActorContext(c.Request), req.RunID, domain.RejectRequest{NodeID: req.NodeID, TargetID: target, Reason: req.Reason})
 		body = "sent back \"" + nodeName + "\""
 	}
 	if err != nil {

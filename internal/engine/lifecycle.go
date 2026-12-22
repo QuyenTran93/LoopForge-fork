@@ -133,6 +133,11 @@ func (e *Engine) isRunSchedulerActive(runID string) bool {
 // forceTerminate settles a run whose aggregate status disagrees with in-flight
 // workers, for example after a partial failure or split-brain recovery.
 func (e *Engine) forceTerminate(runID, status, msg string) {
+	e.forceTerminateBy(nil, runID, status, msg)
+}
+
+// forceTerminateBy is forceTerminate attributed to actor (nil: the engine).
+func (e *Engine) forceTerminateBy(actor *domain.RunActor, runID, status, msg string) {
 	e.stopRunScheduler(runID)
 	e.updateRun(runID, func(r *domain.Run) {
 		now := time.Now().UTC()
@@ -156,7 +161,11 @@ func (e *Engine) forceTerminate(runID, status, msg string) {
 		}
 		if status == "cancelled" || !domain.TerminalRunStatus(r.Status) {
 			r.Status = status
-			e.event(r, "", "run."+status, msg)
+			by := actor
+			if status == "cancelled" {
+				by = controlActor(actor, r)
+			}
+			e.decisionEvent(r, by, "", "run."+status, msg)
 		}
 	})
 	if status == "succeeded" || status == "cancelled" {

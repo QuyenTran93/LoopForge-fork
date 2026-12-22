@@ -546,6 +546,11 @@ func (r *NotificationsRepo) FinishNotification(item domain.NotificationDelivery,
 	updates := map[string]any{"status": status, "last_error": detail, "next_attempt_at": next, "lease_until": nil, "lease_token": ""}
 	if status == "sent" {
 		updates["sent_at"] = time.Now().UTC()
+		// WeCom smart-bot cards cannot be edited after the click callback
+		// (plan Q4): record them as unsupported so they never queue for sync.
+		if item.NodeID != "" && (item.EventType == "waiting" || item.EventType == "failed") {
+			updates["card_state"] = domain.CardStateUnsupported
+		}
 	}
 	return r.DB.Model(&domain.NotificationDelivery{}).Where("id = ? AND status = ? AND lease_token = ?", item.ID, "sending", item.LeaseToken).Updates(updates).Error
 }
@@ -1109,19 +1114,6 @@ func (r *NotificationsRepo) ChatWaitingDeliveries(botID, targetType, targetID st
 	var items []domain.NotificationDelivery
 	err := r.DB.Where("bot_id = ? AND event_type = ? AND node_id <> '' AND target_type = ? AND target_id = ? AND created_at >= ? AND status IN ?", botID, "waiting", targetType, targetID, since, []string{"pending", "sending", "sent"}).
 		Order("created_at, id").Limit(50).Find(&items).Error
-	return items, err
-}
-
-// RunNodeActionDeliveries lists sent waiting/failed action cards for a run
-// node that still have a platform message id (used to disable Discord buttons
-// after a web or IM decision).
-func (r *NotificationsRepo) RunNodeActionDeliveries(runID, nodeID string) ([]domain.NotificationDelivery, error) {
-	var items []domain.NotificationDelivery
-	q := r.DB.Where("run_id = ? AND event_type IN ? AND status = ? AND platform_message_id <> ''", runID, []string{"waiting", "failed"}, "sent")
-	if strings.TrimSpace(nodeID) != "" {
-		q = q.Where("node_id = ?", nodeID)
-	}
-	err := q.Order("created_at desc, id desc").Limit(20).Find(&items).Error
 	return items, err
 }
 

@@ -19,7 +19,8 @@ async function openBundleExportDialog(items,opts={}){
   if(!list.length)return null;
   const choice=await afOpenDialog(modal=>{
     $('#confirmTitle').textContent=lfT('导出资产包','Export bundle','Xuất gói tài sản');
-    const names=list.slice(0,3).map(item=>`${bundleTypeLabel(item.type)}「${item.name||item.id}」`).join('、')+(list.length>3?lfT(` 等 ${list.length} 项`,` and ${list.length-3} more`,` và ${list.length-3} mục khác`):'');
+    const head=list.slice(0,3);
+    const names=lfT(head.map(item=>`${bundleTypeLabel(item.type)}「${item.name||item.id}」`).join('、'),head.map(item=>`${bundleTypeLabel(item.type)} "${item.name||item.id}"`).join(', '),head.map(item=>`${bundleTypeLabel(item.type)} “${item.name||item.id}”`).join(', '))+(list.length>3?lfT(` 等 ${list.length} 项`,` and ${list.length-3} more`,` và ${list.length-3} mục khác`):'');
     $('#confirmMessage').textContent=lfT(`导出 ${names} 为 ${BUNDLE_FILE_SUFFIX} 文件。密钥不会导出，导入时需要重新配置。`,`Export ${names} as a ${BUNDLE_FILE_SUFFIX} file. Secrets are not exported; they must be configured again on import.`,`Xuất ${names} thành tệp ${BUNDLE_FILE_SUFFIX}. Bí mật không được xuất; khi nhập cần cấu hình lại.`);
     $('#confirmMessage').setAttribute('data-i18n-data','');
     const ok=$('#confirmOkBtn');

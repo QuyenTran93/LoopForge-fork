@@ -4435,7 +4435,12 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           description: >-
-            The run cannot be updated in its current state. When a routing decision blocks the update (code routing_decision or pending_route) the body also carries routedNodes, remappedNodes, rewindCandidates and defaultRewindTo, named as in the GET preview, so the client can offer a rewind. These match the GET preview: when the workspace was reclaimed no candidate is listed and rewindUnavailable explains why. A rewind on a reclaimed workspace without a saved checkpoint answers 409 with code workspace_reclaimed; a busy workspace answers 409 with code workspace_busy; a failed checkpoint restore answers 409 with code workspace_restore_failed; a workspace reclaimed again during the restore answers 409 with code workspace_reclaimed_during_refresh.
+            The run cannot be updated in its current state. When a routing decision blocks the update (code routing_decision or pending_route) the body also carries routedNodes, remappedNodes, rewindCandidates and defaultRewindTo, named as in the GET preview, so the client can offer a rewind. These match the GET preview: when the workspace was reclaimed no candidate is listed and rewindUnavailable explains why. A rewind on a reclaimed workspace without a saved checkpoint answers 409 with code workspace_reclaimed; a busy workspace answers 409 with code workspace_busy, retryAfterMs and a Retry-After header; a failed checkpoint restore answers 409 with code workspace_restore_failed; a workspace reclaimed again during the restore answers 409 with code workspace_reclaimed_during_refresh.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying; sent with code workspace_busy (the same delay as retryAfterMs, rounded up).
+              schema:
+                type: integer
           content:
             application/json:
               schema:
@@ -5994,6 +5999,9 @@ components:
         rewindUnavailable:
           type: string
           description: Set when no rewind is offered for a routing block, for example because the run workspace was reclaimed (rewindCandidates is then empty, as in the GET preview).
+        retryAfterMs:
+          type: integer
+          description: Milliseconds to wait before retrying; set with code workspace_busy, mirrored by the Retry-After header.
     Ok:
       type: object
       required: [ok]

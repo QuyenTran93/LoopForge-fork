@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"agentflow/internal/apperr"
@@ -43,6 +45,7 @@ func respond(c *gin.Context, err error) {
 		for key, value := range ae.Fields {
 			body[key] = value
 		}
+		setRetryAfterFromMs(c, ae.Fields["retryAfterMs"])
 		c.JSON(appErrStatus(ae.Kind), body)
 		return
 	}
@@ -51,6 +54,27 @@ func respond(c *gin.Context, err error) {
 		return
 	}
 	c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+}
+
+// setRetryAfterFromMs mirrors a retryable error's retryAfterMs field (for
+// example refresh-sop's workspace_busy) as the standard Retry-After header,
+// in whole seconds rounded up, so generic HTTP clients back off too.
+func setRetryAfterFromMs(c *gin.Context, value any) {
+	var ms int64
+	switch v := value.(type) {
+	case int:
+		ms = int64(v)
+	case int64:
+		ms = v
+	case float64:
+		ms = int64(math.Ceil(v))
+	default:
+		return
+	}
+	if ms <= 0 {
+		return
+	}
+	c.Header("Retry-After", strconv.FormatInt((ms+999)/1000, 10))
 }
 
 func appErrStatus(kind apperr.Kind) int {

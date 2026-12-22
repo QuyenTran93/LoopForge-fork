@@ -16,7 +16,8 @@ import (
 // takes the same approval guards as reject and retry. A rewind on a reclaimed
 // run restores the saved workspace checkpoint inside the engine before the
 // rewind is applied (a run without one gets 409 workspace_reclaimed, a busy
-// workspace 409 workspace_busy, a failed restore 409 workspace_restore_failed,
+// workspace 409 workspace_busy with retryAfterMs and a Retry-After header, a
+// failed restore 409 workspace_restore_failed,
 // a reclaim during the restore 409 workspace_reclaimed_during_refresh), so
 // Prefer respond-async never yields a 202 here. The engine restores without
 // its state lock and independently of this request's cancellation (unless it

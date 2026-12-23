@@ -106,3 +106,60 @@ func TestClaudeAssistantDeniesHostSecretPaths(t *testing.T) {
 		}
 	}
 }
+
+// Host-side agents run with a private HOME, so "~" rules alone would not cover
+// the service account's real home. The rules must name it by absolute path.
+func TestHostPathDeniesCoverServiceAccountHome(t *testing.T) {
+	previous := nativeServiceHomeDirs
+	t.Cleanup(func() { nativeServiceHomeDirs = previous })
+	nativeServiceHomeDirs = func() []string {
+		return []string{"/home/agentflow", "/home/agentflow/", "", "relative", "/", "/home/bad,dir"}
+	}
+	rules := strings.Split(nativeDeniedTools(), ",")
+	for _, rule := range []string{
+		"Read(//home/agentflow/.ssh/**)", "Grep(//home/agentflow/.aws/**)", "Glob(//home/agentflow/.codebuddy/**)",
+		"Read(//home/agentflow/.git-credentials)", "Read(//home/agentflow/.netrc)", "Read(~/.ssh/**)",
+	} {
+		if !slices.Contains(rules, rule) {
+			t.Fatalf("deny rules miss %s: %q", rule, rules)
+		}
+	}
+	count := 0
+	for _, rule := range rules {
+		if rule == "Read(//home/agentflow/.ssh/**)" {
+			count++
+		}
+		if strings.Contains(rule, "bad") || strings.HasPrefix(rule, "Read(///") || strings.Contains(rule, "relative") {
+			t.Fatalf("unsafe home rule %q", rule)
+		}
+	}
+	if count != 1 {
+		t.Fatalf("home rules duplicated %d times", count)
+	}
+
+	root := t.TempDir()
+	files, err := writeAgentToolFiles(root, strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(files.Cleanup)
+	raw, err := os.ReadFile(files.Settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "Read(//home/agentflow/.ssh/**)") {
+		t.Fatalf("settings.json misses the real home rule: %s", raw)
+	}
+	mcpPath := root + "/mcp.json"
+	if err := os.WriteFile(mcpPath, []byte(`{"mcpServers":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := prepareAssistantClaudeInvocation(assistantEngineInvocationOpts{Bin: "claude", Root: root, Config: mcpPath, Prompt: "hi", Model: "claude-haiku-4-5", SessionID: "s-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied, _ := argvFlagValue(inv.command.Argv, "--disallowedTools")
+	if !slices.Contains(strings.Split(denied, ","), "Read(//home/agentflow/.aws/**)") {
+		t.Fatalf("claude argv misses the real home rule: %q", denied)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,32 +19,6 @@ import (
 const (
 	// Monitor and PowerShell run shell commands on the control plane like Bash.
 	nativeDisallowedTools = "Bash,PowerShell,Monitor,Write,Edit,MultiEdit,NotebookEdit,WebFetch,WebSearch,Task,KillShell,CronCreate,CronList,CronDelete"
-	// nativeDeniedPathRules keep host-side agents from reading control plane
-	// secrets through Read/Grep/Glob: the process environment (/proc), kernel
-	// and system configuration, mounted secrets and credential files in the
-	// service account's home. "//" marks an absolute path in CodeBuddy and
-	// Claude Code permission rules; a single "/" is relative to the settings
-	// file. The whole home directory stays readable because the assistant
-	// session root defaults to ~/.agentflow/assistant.
-	nativeDeniedPathRules = "Read(//proc/**),Grep(//proc/**),Glob(//proc/**)," +
-		"Read(//sys/**),Grep(//sys/**),Glob(//sys/**)," +
-		"Read(//etc/**),Grep(//etc/**),Glob(//etc/**)," +
-		"Read(//run/secrets/**),Grep(//run/secrets/**),Glob(//run/secrets/**)," +
-		"Read(//var/run/secrets/**),Grep(//var/run/secrets/**),Glob(//var/run/secrets/**)," +
-		"Read(~/.ssh/**),Grep(~/.ssh/**),Glob(~/.ssh/**)," +
-		"Read(~/.aws/**),Grep(~/.aws/**),Glob(~/.aws/**)," +
-		"Read(~/.kube/**),Grep(~/.kube/**),Glob(~/.kube/**)," +
-		"Read(~/.docker/**),Grep(~/.docker/**),Glob(~/.docker/**)," +
-		"Read(~/.gnupg/**),Grep(~/.gnupg/**),Glob(~/.gnupg/**)," +
-		"Read(~/.config/**),Grep(~/.config/**),Glob(~/.config/**)," +
-		"Read(~/.codebuddy/**),Grep(~/.codebuddy/**),Glob(~/.codebuddy/**)," +
-		"Read(~/.claude/**),Grep(~/.claude/**),Glob(~/.claude/**)," +
-		"Read(~/.codex/**),Grep(~/.codex/**),Glob(~/.codex/**)," +
-		"Read(~/.git-credentials),Grep(~/.git-credentials),Glob(~/.git-credentials)," +
-		"Read(~/.netrc),Grep(~/.netrc),Glob(~/.netrc)," +
-		"Read(~/.bash_history),Grep(~/.bash_history),Glob(~/.bash_history)"
-	// nativeDeniedTools is the full deny list for host-side native sessions.
-	nativeDeniedTools = nativeDisallowedTools + "," + nativeDeniedPathRules
 	// Match CodeBuddy's interactive unlimited value (Number.MAX_SAFE_INTEGER).
 	// Omitting --max-turns falls back to the CLI's finite headless default.
 	nativeAssistantUnlimitedTurns = "9007199254740991"
@@ -56,6 +31,70 @@ const (
 	// ToolSearch/DeferExecuteTool. Use CodeBuddy's interactive 30s wait.
 	agentToolSessionMCPStartupWait = 30 * time.Second
 )
+
+// nativeSystemDeniedPaths keep host-side agents from reading control plane
+// secrets through Read/Grep/Glob: the process environment (/proc), kernel and
+// system configuration and mounted secrets. "//" marks an absolute path in
+// CodeBuddy and Claude Code permission rules; a single "/" is relative to the
+// settings file.
+var nativeSystemDeniedPaths = []string{
+	"//proc/**", "//sys/**", "//etc/**", "//run/secrets/**", "//var/run/secrets/**",
+}
+
+// nativeHomeDeniedPaths are credential files relative to a home directory.
+// The whole home directory stays readable because the assistant session root
+// defaults to ~/.agentflow/assistant.
+var nativeHomeDeniedPaths = []string{
+	".ssh/**", ".aws/**", ".kube/**", ".docker/**", ".gnupg/**", ".config/**",
+	".codebuddy/**", ".claude/**", ".codex/**",
+	".git-credentials", ".netrc", ".bash_history",
+}
+
+// nativeServiceHomeDirs returns the control plane service account's home
+// directories. Host-side agents run with a private HOME, so "~" in their
+// rules does not cover the real home; the rules name it by absolute path too.
+var nativeServiceHomeDirs = func() []string {
+	var dirs []string
+	if home, err := os.UserHomeDir(); err == nil {
+		dirs = append(dirs, home)
+	}
+	if account, err := user.Current(); err == nil {
+		dirs = append(dirs, account.HomeDir)
+	}
+	return dirs
+}
+
+// nativeDeniedPathRules returns the Read/Grep/Glob path deny rules shared by
+// every host-side agent CLI, joined with commas.
+func nativeDeniedPathRules() string {
+	paths := append([]string(nil), nativeSystemDeniedPaths...)
+	for _, rel := range nativeHomeDeniedPaths {
+		paths = append(paths, "~/"+rel)
+	}
+	seen := map[string]bool{}
+	for _, home := range nativeServiceHomeDirs() {
+		home = filepath.ToSlash(filepath.Clean(strings.TrimSpace(home)))
+		// A home that is the filesystem root, relative, or that contains rule
+		// syntax cannot be expressed safely as an absolute rule.
+		if !strings.HasPrefix(home, "/") || home == "/" || strings.ContainsAny(home, ",()*?[]{}") || seen[home] {
+			continue
+		}
+		seen[home] = true
+		for _, rel := range nativeHomeDeniedPaths {
+			paths = append(paths, "/"+home+"/"+rel)
+		}
+	}
+	rules := make([]string, 0, len(paths)*3)
+	for _, path := range paths {
+		rules = append(rules, "Read("+path+")", "Grep("+path+")", "Glob("+path+")")
+	}
+	return strings.Join(rules, ",")
+}
+
+// nativeDeniedTools is the full deny list for host-side native sessions.
+func nativeDeniedTools() string {
+	return nativeDisallowedTools + "," + nativeDeniedPathRules()
+}
 
 type agentToolFiles struct {
 	Dir       string
@@ -143,7 +182,7 @@ func writeAgentToolFiles(parentDir, token string) (agentToolFiles, error) {
 func nativeToolSettings() map[string]any {
 	return map[string]any{
 		"permissions": map[string]any{
-			"deny": strings.Split(nativeDeniedTools, ","),
+			"deny": strings.Split(nativeDeniedTools(), ","),
 		},
 	}
 }
@@ -154,7 +193,7 @@ func applyNativeToolSafety(argv []string, mode AgentToolMode) []string {
 	// so listing Read/Grep/Glob or mcp__* globs hides submit_* and TAPD/Gongfeng.
 	argv = dropNativeArg(argv, "--tools")
 	if !slices.Contains(argv, "--disallowedTools") {
-		argv = appendNativeArgs(argv, "--disallowedTools", nativeDeniedTools)
+		argv = appendNativeArgs(argv, "--disallowedTools", nativeDeniedTools())
 	}
 	if !slices.Contains(argv, "--strict-mcp-config") {
 		argv = appendNativeArgs(argv, "--strict-mcp-config")

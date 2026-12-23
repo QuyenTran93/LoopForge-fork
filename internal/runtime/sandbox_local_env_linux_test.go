@@ -19,6 +19,7 @@ func TestLocalSandboxExecHidesParentSecrets(t *testing.T) {
 		"AGENTFLOW_IDENTITY_HEADER_SECRET": "identity-secret-value",
 		"AGENTFLOW_RUNNER_BOOTSTRAP_TOKEN": "bootstrap-secret-value",
 		"LOOPFORGE_KNOWLEDGE_SECRET_KEY":   "knowledge-secret-value",
+		"AGENTFLOW_CREDENTIAL_KEYS":        "v1:credential-master-key-value",
 	}
 	for key, value := range secrets {
 		t.Setenv(key, value)

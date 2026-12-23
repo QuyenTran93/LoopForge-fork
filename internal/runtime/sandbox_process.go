@@ -70,6 +70,8 @@ func controlledBaseEnvironment(base []string) []string {
 		"AGENTFLOW_IDENTITY_HEADER_SECRET=",
 		"AGENTFLOW_RUNNER_BOOTSTRAP_TOKEN=",
 		"LOOPFORGE_KNOWLEDGE_SECRET_KEY=",
+		// Master keys for credentials stored in the database (credcrypt).
+		"AGENTFLOW_CREDENTIAL_KEYS=",
 		"GH_TOKEN=",
 		"GITHUB_TOKEN=",
 		"AGENTFLOW_MCP_CONFIG=",
@@ -112,7 +114,7 @@ func controlledBaseEnvironment(base []string) []string {
 // runtime deliberately hands to a child (for example AGENTFLOW_MCP_TOKEN) are
 // added through the environment overlays after this filter, so they survive.
 var secretEnvSuffixes = []string{
-	"_SECRET", "_SECRET_KEY", "_KEY", "_TOKEN", "_DSN", "_PASSWORD",
+	"_SECRET", "_SECRET_KEY", "_KEY", "_KEYS", "_TOKEN", "_DSN", "_PASSWORD",
 	"_CREDENTIAL", "_CREDENTIALS", "_API_KEY",
 }
 

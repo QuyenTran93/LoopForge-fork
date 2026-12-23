@@ -274,7 +274,7 @@ func (h *notificationHandlers) save(c *gin.Context, old *domain.NotificationBot)
 			bot.TenantExpectedBy = user.ID
 		}
 	} else if channel == domain.BotChannelSlack {
-		if errMsg, code := applySlackBotSave(&bot, old, req.TenantKey, req.AllowedChannelIDs, req.DefaultWorkflowID); errMsg != "" {
+		if errMsg, code := applySlackBotSave(&bot, old, req.TenantKey, req.AllowedChannelIDs, req.DefaultWorkflowID, req.ChannelWorkflowIDs); errMsg != "" {
 			body := gin.H{"error": errMsg}
 			if code != "" {
 				body["code"] = code
@@ -510,19 +510,9 @@ func applyDiscordBotSave(bot *domain.NotificationBot, old *domain.NotificationBo
 		bot.DefaultWorkflowID = wf
 	}
 	if channelWorkflowIDs != nil {
-		out := make(map[string]string, len(channelWorkflowIDs))
-		for ch, wf := range channelWorkflowIDs {
-			ch, wf = strings.TrimSpace(ch), strings.TrimSpace(wf)
-			if ch == "" || wf == "" {
-				continue
-			}
-			if len(ch) > 32 || len(wf) > 191 || strings.ContainsAny(ch, " \t\r\n") {
-				return "Channel to SOP mapping format is invalid", ""
-			}
-			out[ch] = wf
-			if len(out) > 50 {
-				return "Channels can be mapped to SOP at most 50", ""
-			}
+		out, errMsg := normalizeBotChannelWorkflowIDs(channelWorkflowIDs, nil)
+		if errMsg != "" {
+			return errMsg, ""
 		}
 		bot.ChannelWorkflowIDs = out
 	}
@@ -563,14 +553,36 @@ func normalizeBotChannelIDs(raw []string, product string) ([]string, string) {
 	return out, ""
 }
 
+// normalizeBotChannelWorkflowIDs trims and validates a channel → SOP
+// workflow map (Discord, Slack): blank pairs are dropped, at most 50
+// entries. validChannel, when set, adds a channel-specific ID check.
+func normalizeBotChannelWorkflowIDs(raw map[string]string, validChannel func(string) bool) (map[string]string, string) {
+	out := make(map[string]string, len(raw))
+	for ch, wf := range raw {
+		ch, wf = strings.TrimSpace(ch), strings.TrimSpace(wf)
+		if ch == "" || wf == "" {
+			continue
+		}
+		if len(ch) > 32 || len(wf) > 191 || strings.ContainsAny(ch, " \t\r\n") || (validChannel != nil && !validChannel(ch)) {
+			return nil, "Channel to SOP mapping format is invalid"
+		}
+		out[ch] = wf
+		if len(out) > 50 {
+			return nil, "Channels can be mapped to SOP at most 50"
+		}
+	}
+	return out, ""
+}
+
 // slackIDPattern matches Slack App, Team and Channel IDs (upper-case
 // letters and digits).
 var slackIDPattern = regexp.MustCompile(`^[A-Z0-9]{2,32}$`)
 
 // applySlackBotSave validates Slack-specific fields: the App ID (BotID),
 // the Team ID (required on create, immutable once locked), the channel
-// allowlist and the default SOP. The credential is checked separately.
-func applySlackBotSave(bot *domain.NotificationBot, old *domain.NotificationBot, tenantKey *string, allowedChannels *[]string, defaultWorkflowID *string) (errMsg, code string) {
+// allowlist, the default SOP and the channel → SOP map used by /task. The
+// credential is checked separately.
+func applySlackBotSave(bot *domain.NotificationBot, old *domain.NotificationBot, tenantKey *string, allowedChannels *[]string, defaultWorkflowID *string, channelWorkflowIDs map[string]string) (errMsg, code string) {
 	if !slackIDPattern.MatchString(bot.BotID) || !strings.HasPrefix(bot.BotID, "A") {
 		return "Slack App ID format is invalid (starts with A, from Basic Information)", ""
 	}
@@ -606,6 +618,13 @@ func applySlackBotSave(bot *domain.NotificationBot, old *domain.NotificationBot,
 			return "Default SOP ID is too long", ""
 		}
 		bot.DefaultWorkflowID = wf
+	}
+	if channelWorkflowIDs != nil {
+		out, errMsg := normalizeBotChannelWorkflowIDs(channelWorkflowIDs, slackIDPattern.MatchString)
+		if errMsg != "" {
+			return errMsg, ""
+		}
+		bot.ChannelWorkflowIDs = out
 	}
 	return "", ""
 }

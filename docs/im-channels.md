@@ -1,6 +1,6 @@
 # 企业 IM 渠道配置与联调手册
 
-本手册对应 `docs/proposals/enterprise-im.md`，记录各渠道的配置步骤、所需权限、上线顺序和真实环境验证方法。当前可配置的渠道：**企业微信、飞书（单聊、群聊 @ Bot）、钉钉（单聊、群聊 @ Bot）、Discord（Gateway WebSocket）**；前三个渠道都支持 LOOP 主动通知，写操作通过“网页确认”在平台确认后执行（企业微信另可选自动执行）。Discord 的 `/task` 走同一套 LOOP 派发语义；Gateway 上的审批按钮/模态框与 `#/approvals` 共用同一套 engine 决策（见 [discord-bot.md](discord-bot.md) 第 4 节）。**不要**给 Discord 应用配置 Interactions HTTP endpoint。数据保留见第 9 节，升级与回退见第 2 节和第 10 节，最终测试记录见 [testing/im-final-test-record.md](testing/im-final-test-record.md)。
+本手册对应 `docs/proposals/enterprise-im.md`，记录各渠道的配置步骤、所需权限、上线顺序和真实环境验证方法。当前可配置的渠道：**企业微信、飞书（单聊、群聊 @ Bot）、钉钉（单聊、群聊 @ Bot）、Discord（Gateway WebSocket）、Slack（Socket Mode）**；前三个渠道都支持 LOOP 主动通知，写操作通过“网页确认”在平台确认后执行（企业微信另可选自动执行）。Discord 的 `/task` 走同一套 LOOP 派发语义；Gateway 上的审批按钮/模态框与 `#/approvals` 共用同一套 engine 决策（见 [discord-bot.md](discord-bot.md) 第 4 节）。**不要**给 Discord 应用配置 Interactions HTTP endpoint。数据保留见第 9 节，升级与回退见第 2 节和第 10 节，最终测试记录见 [testing/im-final-test-record.md](testing/im-final-test-record.md)。
 
 ## 1. 平台侧前置条件
 
@@ -163,6 +163,10 @@ AGENTFLOW_BOT_FAULT_TEST_MYSQL_DSN='user:pass@tcp(127.0.0.1:3306)/bot_fault_dt?p
 
 Discord 通过平台内置 Gateway 适配器接入（`gorilla/websocket`，不依赖 `discordgo`）。管理员在通道管理中填写 Application ID、Bot Token 与 Guild ID；首条匹配 Guild 的事件自动确认服务器（与钉钉 CorpId 预期锁定相同）。支持 `/link` 绑定账号、`/task` 创建需求并派发 LOOP、自然语言 `/ask`。完整步骤、intent/scope、排障与设计说明见 [discord-bot.md](discord-bot.md)。
 
+## 4C. Slack（Socket Mode）
+
+Slack 通过平台内置 Socket Mode 适配器接入（`gorilla/websocket` + `net/http` 调 Web API，不依赖 `slack-go`，不需要公开 Request URL）。管理员填写 App ID、App-level token（`xapp-`）、Bot token（`xoxb-`）与 Team ID；首条匹配 Team ID 的事件自动锁定 workspace。支持 `/link` 绑定、`/ask` 提问、`/task` 创建需求并派发 LOOP（与 Discord 共用同一 `/task` 核心）、LOOP 主动通知（频道或绑定成员的私聊）、带按钮的关卡卡片（Block Kit；“重试”弹出填写备注的模态框），以及卡片同步（`chat.update`，见第 8.5.1 节）。需在 Slack app 打开 **Interactivity**（Socket Mode 下不填 Request URL）。完整步骤、scope、排障见 [slack-bot.md](slack-bot.md)。
+
 ## 5. 记录页人工处理
 
 | 状态 | 可用操作 |
@@ -315,6 +319,7 @@ Bot 页面的发送记录里，带按钮的通知显示卡片状态：`open`（�
 | 钉钉 | 支持（需配置互动卡片模板） | `PUT /v1.0/card/instances`，`outTrackId` 为发送时的卡片实例 ID，`cardUpdateOptions.updateCardDataByKey=true`，写入 `show_*=false` 和 `status` | 模板必须定义 `status` 和 `show_*` 变量（第 8.5 节）；未配置模板时通知是文字，发送时即记为 `unsupported`。访问令牌失效（401）时刷新一次后重试；应用缺少权限（403，如 `Forbidden.AccessDenied.AccessTokenPermissionDenied`）记为 `sync_failed`，不重试 |
 | 企业微信 | 不支持 | — | 智能机器人只能用 `aibot_respond_update_msg` 更新卡片，且必须带点击回调的 `req_id`，平台无法在事后主动修改，卡片记为 `unsupported`；点击时的即时更新不受影响 |
 | Discord | 支持 | 编辑原消息，移除按钮 | — |
+| Slack | 支持 | `chat.update`（`channel` + `ts`，发送时记为 `PlatformMessageID = "<channel>:<ts>"`），blocks 去掉 `actions`，加一行 `context` 显示结果和操作人 | `message_not_found`、`cant_update_message`、`channel_not_found`、`invalid_auth` 等记为 `sync_failed`，不重试；`ratelimited`（`chat.update` 为 Tier 3，约 50 次/分钟）、5xx、网络错误自动重试，错误列记下 `Retry-After` |
 
 `sync_failed` 只影响卡片的显示，不影响运行：关卡已在平台处理，旧卡片上的再次点击会提示已处理。
 

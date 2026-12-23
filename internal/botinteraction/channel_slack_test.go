@@ -31,6 +31,9 @@ type slackFake struct {
 	sockets  chan *slackFakeSocket
 	posts    chan map[string]any
 	hooks    chan map[string]any
+	// views records views.open bodies; updates chat.update bodies.
+	views   chan map[string]any
+	updates chan map[string]any
 	// postLimit > 0: chat.postMessage calls after that many are rate limited.
 	postLimit int
 	postCount int
@@ -55,7 +58,7 @@ func (s *slackFakeSocket) send(t *testing.T, v any) {
 }
 
 func newSlackFake(t *testing.T) *slackFake {
-	f := &slackFake{t: t, team: "T0TEAM", appID: "A0SLACKAPP", sockets: make(chan *slackFakeSocket, 8), posts: make(chan map[string]any, 32), hooks: make(chan map[string]any, 32)}
+	f := &slackFake{t: t, team: "T0TEAM", appID: "A0SLACKAPP", sockets: make(chan *slackFakeSocket, 8), posts: make(chan map[string]any, 32), hooks: make(chan map[string]any, 32), views: make(chan map[string]any, 8), updates: make(chan map[string]any, 8)}
 	upgrader := websocket.Upgrader{}
 	mux := http.NewServeMux()
 	reply := func(w http.ResponseWriter, v any) { _ = json.NewEncoder(w).Encode(v) }
@@ -111,6 +114,24 @@ func newSlackFake(t *testing.T) *slackFake {
 		f.posts <- body
 		reply(w, map[string]any{"ok": true, "ts": "999." + strconv.Itoa(len(f.posts))})
 	})
+	record := func(ch chan map[string]any, extra map[string]any) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if !auth(r, testSlackBotToken) {
+				reply(w, map[string]any{"ok": false, "error": "invalid_auth"})
+				return
+			}
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			ch <- body
+			out := map[string]any{"ok": true}
+			for k, v := range extra {
+				out[k] = v
+			}
+			reply(w, out)
+		}
+	}
+	mux.HandleFunc("/api/views.open", record(f.views, nil))
+	mux.HandleFunc("/api/chat.update", record(f.updates, nil))
 	mux.HandleFunc("/hook/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" {
 			t.Errorf("response_url must not carry a token")
@@ -355,7 +376,7 @@ func TestSlackSocketModeAckAndInbound(t *testing.T) {
 
 	// Unknown command: acked with guidance, not handed to the sink.
 	sock.send(t, map[string]any{"type": "slash_commands", "envelope_id": "e3", "payload": map[string]any{
-		"team_id": "T0TEAM", "channel_id": "C1", "user_id": "U1", "command": "/task", "text": "x", "response_url": f.srv.URL + "/hook/x", "trigger_id": "trig-3",
+		"team_id": "T0TEAM", "channel_id": "C1", "user_id": "U1", "command": "/deploy", "text": "x", "response_url": f.srv.URL + "/hook/x", "trigger_id": "trig-3",
 	}})
 	ack = recv(t, sock.acks, "ack e3")
 	if p, _ := ack["payload"].(map[string]any); !strings.Contains(p["text"].(string), "/ask") {

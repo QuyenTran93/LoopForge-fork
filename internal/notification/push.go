@@ -35,6 +35,8 @@ func (e *PushTargetError) Error() string {
 	return "test send failed: " + string(e.Result.Outcome)
 }
 
+// pushChannel: every channel but WeCom (Feishu, DingTalk, Discord, Slack)
+// sends notifications through its PushSender.
 func pushChannel(bot domain.NotificationBot) bool {
 	return bot.ChannelKind() != domain.BotChannelWeCom
 }
@@ -49,7 +51,30 @@ func (s *Service) pushTargets(bot domain.NotificationBot) ([]domain.BotChat, err
 	if bot.ChannelKind() == domain.BotChannelDiscord {
 		return s.discordPushTargets(bot)
 	}
+	if bot.ChannelKind() == domain.BotChannelSlack {
+		return s.slackPushTargets(bot)
+	}
 	return s.Store.BotPushTargets(bot)
+}
+
+// slackPushTargets lists bound members (the bot DM is opened with
+// conversations.open on every send) plus a verified channel Target. A
+// channel is entered by ID and accepted after a trial send; the channel list
+// is not read, so the app needs no channels:read scope.
+func (s *Service) slackPushTargets(bot domain.NotificationBot) ([]domain.BotChat, error) {
+	members, err := s.Store.BotPushTargets(bot)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.BotChat, 0, len(members)+1)
+	if t := bot.Target; t != nil && t.VerifiedAt != nil && t.Type == "group" {
+		out = append(out, *t)
+	}
+	for _, m := range members {
+		m.Name = "DM · " + m.Name
+		out = append(out, m)
+	}
+	return out, nil
 }
 
 func (s *Service) discordPushTargets(bot domain.NotificationBot) ([]domain.BotChat, error) {
@@ -151,6 +176,23 @@ func (s *Service) VerifyPushTarget(ctx context.Context, bot domain.NotificationB
 	}
 	if bot.ChannelKind() == domain.BotChannelDiscord {
 		return s.verifyDiscordPushTarget(ctx, bot, sender)
+	}
+	if bot.ChannelKind() == domain.BotChannelSlack && botinteraction.SlackChannelTarget(sender) {
+		// A Slack channel entered by ID: the trial send proves the bot is
+		// a member and may post there.
+		if bot.TenantState != domain.BotTenantLocked {
+			return domain.BotChat{}, errors.New("enterprise is not confirmed yet")
+		}
+		now := time.Now().UTC()
+		target := domain.BotChat{ID: sender, Name: "#" + sender, Type: "group"}
+		if bot.Target != nil && bot.Target.ID == sender && bot.Target.Name != "" {
+			target.Name = bot.Target.Name
+		}
+		if err := s.trialPush(ctx, bot, &target, "group", now); err != nil {
+			return target, err
+		}
+		target.VerifiedAt = &now
+		return target, nil
 	}
 	binding, err := s.checkPushTarget(bot, sender, false)
 	if err != nil {
@@ -324,6 +366,9 @@ func (s *Service) processPush(ctx context.Context, item *domain.NotificationDeli
 	if bot.InteractionEnabled && item.NodeID != "" && (item.EventType == "waiting" || item.EventType == "failed") {
 		msg.Card = s.Interactions.PushCardFor(*item, content, s.runURL(item.RunID))
 	}
+	if msg.Card == nil {
+		msg.Route.MessageID = s.runThread(bot, *item)
+	}
 	res := s.Interactions.Push(ctx, bot, msg)
 	retryAt := now.Add(notificationBackoff(item.Attempts))
 	switch res.Outcome {
@@ -364,6 +409,11 @@ func (s *Service) processPush(ctx context.Context, item *domain.NotificationDeli
 // Discord LOOP deliveries to a verified guild/DM channel Target (type group
 // or verified bot.Target) do not require Feishu-style user bindings.
 func (s *Service) checkDeliveryTarget(bot domain.NotificationBot, item domain.NotificationDelivery) (domain.BotUserBinding, error) {
+	if bot.ChannelKind() == domain.BotChannelSlack {
+		if handled, err := s.checkSlackDeliveryTarget(bot, item); handled {
+			return domain.BotUserBinding{}, err
+		}
+	}
 	if bot.ChannelKind() == domain.BotChannelDiscord {
 		if item.Origin != domain.NotificationOriginChat {
 			if bot.TenantState != domain.BotTenantLocked {
@@ -397,6 +447,59 @@ func (s *Service) checkDeliveryTarget(bot domain.NotificationBot, item domain.No
 		return domain.BotUserBinding{}, nil
 	}
 	return s.checkPushTarget(bot, item.TargetID, false)
+}
+
+// checkSlackDeliveryTarget covers the Slack targets that are not a bound
+// member: a verified channel Target, and the DM a run was started from
+// (its D… channel, or "<channel>:<thread_ts>" of a /task thread). handled
+// is false for the member cases, which use the common binding checks.
+func (s *Service) checkSlackDeliveryTarget(bot domain.NotificationBot, item domain.NotificationDelivery) (bool, error) {
+	if item.Origin != domain.NotificationOriginChat {
+		if t := bot.Target; t != nil && t.Type == "group" && t.ID == item.TargetID {
+			if bot.TenantState != domain.BotTenantLocked {
+				return true, errors.New("enterprise is not confirmed yet")
+			}
+			if t.VerifiedAt == nil {
+				return true, ErrPushTargetUnverified
+			}
+			return true, nil
+		}
+		return false, nil
+	}
+	if item.TargetType == "group" {
+		return false, nil
+	}
+	// A DM origin is a conversation id, not a sender: check the account
+	// that started the run still sees the project.
+	if bot.TenantState != domain.BotTenantLocked {
+		return true, errors.New("enterprise is not confirmed yet")
+	}
+	if strings.TrimSpace(item.TargetID) == "" {
+		return true, ErrPushTargetUnverified
+	}
+	if item.OriginUserID != 0 && !botinteraction.ProjectVisible(s.Store, bot.ProjectID, item.OriginUserID) {
+		return true, errors.New("the recipient's platform account no longer has access to this project")
+	}
+	return true, nil
+}
+
+// runThread is the Slack thread_ts for a message of a run that is not an
+// action card: the first message delivered to the same target for that run.
+// Reminders and progress then stay in one thread instead of flooding the
+// channel. Targets that already are a thread ("<channel>:<ts>") keep it.
+func (s *Service) runThread(bot domain.NotificationBot, item domain.NotificationDelivery) string {
+	if bot.ChannelKind() != domain.BotChannelSlack || item.RunID == "" || strings.Contains(item.TargetID, ":") {
+		return ""
+	}
+	root, ok := s.Store.RunThreadRoot(bot.ID, item.RunID, item.TargetID, item.ID)
+	if !ok {
+		return ""
+	}
+	_, ts, found := strings.Cut(root, ":")
+	if !found {
+		return ""
+	}
+	return strings.TrimSpace(ts)
 }
 
 func notificationBackoff(attempts int) time.Duration {

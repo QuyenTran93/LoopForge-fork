@@ -282,11 +282,11 @@ func TestRemoteInvokerReturnsBundleSizedResponse(t *testing.T) {
 	}
 }
 
-// A JSON-RPC request can carry a full-size bundle to bundles_import, as the
-// REST route accepts it.
-func TestRequestCapHoldsBundleImport(t *testing.T) {
-	if maxRequestBytes <= domain.BundleMaxBytes {
-		t.Fatalf("request cap %d does not hold the bundle cap %d", maxRequestBytes, domain.BundleMaxBytes)
+// The JSON-RPC request cap applies before the tool is known, so it must not
+// grow to the 64 MiB bundle cap for every tool call.
+func TestRequestCapStaysSmall(t *testing.T) {
+	if maxRequestBytes != 4<<20 {
+		t.Fatalf("request cap %d, want 4 MiB", maxRequestBytes)
 	}
 }
 

@@ -19,10 +19,10 @@ type BundleTargetOptions struct {
 	// owner and personal MCP keys bound at run time).
 	MCPScope string
 	UserID   int64
-	// MCPIDs are the row IDs new MCP servers would get
-	// (domain.BundleImportMCPIDs); the ones used outside the target scope are
-	// reported in MCPIDTaken.
-	MCPIDs []string
+	// MCPIDs maps the row IDs new MCP servers would get to their MCP key
+	// (domain.BundleImportMCPIDs); the ones stored outside the target scope
+	// or for another key are reported in MCPIDTaken.
+	MCPIDs map[string]string
 }
 
 // BundleTargetState reads what an import of refs would collide with or
@@ -73,7 +73,8 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 			}
 		case domain.BundleAssetSkill:
 			if v, ok := r.Skill(ref.ID); ok {
-				state.Existing[ref] = domain.BundleTargetAsset{ID: v.ID, ProjectID: v.ProjectID, Shared: v.Shared, Definition: v}
+				state.Existing[ref] = domain.BundleTargetAsset{ID: v.ID, ProjectID: v.ProjectID, Shared: v.Shared, Definition: v,
+					FileBytes: r.SkillFileTotalBytes(v.ID)}
 				state.Available[ref] = domain.CatalogVisible(v.ProjectID, v.Shared, project)
 			}
 			if _, ok := r.GenericSkillByID(ref.ID); ok {
@@ -86,8 +87,8 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 			r.bundleTargetMCP(&state, servers, ref, opts.UserID)
 		}
 	}
-	for _, id := range opts.MCPIDs {
-		if v, ok := r.MCPServer(id); ok && !bundleMCPInScope(v, state) {
+	for id, key := range opts.MCPIDs {
+		if v, ok := r.MCPServer(id); ok && (!bundleMCPInScope(v, state) || domain.MCPServerKey(v) != key) {
 			state.MCPIDTaken[id] = true
 		}
 	}
@@ -126,7 +127,13 @@ func (r *CatalogRepo) bundleTargetMCP(state *domain.BundleTargetState, servers [
 		}
 	}
 	if found.ID != "" {
-		state.Existing[ref] = domain.BundleTargetAsset{ID: found.ID, ProjectID: found.ProjectID, Definition: found}
+		var size int64
+		if refs, err := r.MCPFileRefs(found.ID); err == nil {
+			for _, f := range refs {
+				size += f.Size
+			}
+		}
+		state.Existing[ref] = domain.BundleTargetAsset{ID: found.ID, ProjectID: found.ProjectID, Definition: found, FileBytes: size}
 	}
 }
 
@@ -143,7 +150,8 @@ func bundleMCPInScope(s domain.MCPServerDefinition, state domain.BundleTargetSta
 // ImportBundle writes a planned import in one transaction: MCP servers, rules,
 // skills (with files), agents, then LOOPs (nested before parents). Overwrites
 // archive the previous content as a definition revision (kind rule, skill or
-// mcp here; agents and LOOPs through PutAgent/putWorkflow). Any failure rolls
+// mcp here, with the replaced files and MCP secrets masked; agents and LOOPs
+// through PutAgent/putWorkflow). Any failure rolls
 // back every definition, file and revision. Validation failures return a
 // BundleError with code BundleErrImportInvalid naming the asset; a target
 // that changed since the plan returns BundleErrConflict; storage failures are
@@ -208,12 +216,8 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 			if err := domain.ValidateVerificationGates(item.Def.Verification); err != nil {
 				return bundleInvalidWrite(item.Ref, err)
 			}
-			{
-				def := item.Def
-				def.Hooks = slices.Clone(def.Hooks) // normalizing must not touch the plan
-				if err := normalizeAgentDefinition(&def); err != nil {
-					return bundleInvalidWrite(item.Ref, err)
-				}
+			if err := ValidateAgentDefinition(item.Def); err != nil {
+				return bundleInvalidWrite(item.Ref, err)
 			}
 			if err := catalog.PutAgentWithSharing(item.Def); err != nil {
 				return bundleImportError(item.Ref, err)
@@ -300,7 +304,60 @@ func ValidateBundleMCPWrite(item domain.BundleImportWrite[domain.MCPServerDefini
 	if strings.Contains(string(mustJSON(def)), "${bundle-secret:") {
 		return errors.New("unresolved bundle secret placeholder")
 	}
+	// The mask of an API response is not a value: a normal save would
+	// replace it with the stored secret, which must never follow a bundle
+	// (it may point the secret at another URL).
+	for field, values := range map[string]map[string]string{"headers": def.Headers, "environment": def.Environment} {
+		for name, value := range values {
+			if strings.Contains(value, domain.MaskedSecretValue) {
+				return fmt.Errorf("%s %s holds the masked value %s; provide the real value through a bundle secret", field, name, domain.MaskedSecretValue)
+			}
+		}
+	}
 	return domain.ValidateMCPServer(def)
+}
+
+// ValidateAgentDefinition applies the role save checks (id, name, loop,
+// artifact contracts, interventions, hooks) without changing v.
+func ValidateAgentDefinition(v domain.AgentDefinition) error {
+	v.Hooks = slices.Clone(v.Hooks)
+	return normalizeAgentDefinition(&v)
+}
+
+// bundleRevisionFile is one replaced skill/MCP file kept in the revision of
+// an import overwrite; Content is base64 in the JSON payload.
+type bundleRevisionFile struct {
+	Path    string `json:"path"`
+	Mode    uint32 `json:"mode,omitempty"`
+	Size    int64  `json:"size"`
+	SHA256  string `json:"sha256"`
+	Content []byte `json:"content"`
+}
+
+// archivedSkillFiles / archivedMCPFiles read the stored files an overwrite
+// replaces, so the revision keeps their bytes.
+func (r *CatalogRepo) archivedSkillFiles(id string) ([]bundleRevisionFile, error) {
+	var rows []skillFileRow
+	if err := r.DB.Where("skill_id = ?", id).Order("path").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]bundleRevisionFile, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, bundleRevisionFile{Path: row.Path, Mode: row.UnixMode, Size: row.Size, SHA256: row.SHA256, Content: row.Content})
+	}
+	return out, nil
+}
+
+func (r *CatalogRepo) archivedMCPFiles(id string) ([]bundleRevisionFile, error) {
+	var rows []mcpFileRow
+	if err := r.DB.Where("mcp_id = ?", id).Order("path").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]bundleRevisionFile, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, bundleRevisionFile{Path: row.Path, Mode: row.UnixMode, Size: row.Size, SHA256: row.SHA256, Content: row.Content})
+	}
+	return out, nil
 }
 
 // ValidateRuleWorkflowBindings applies the rule save rule to LOOP bindings:
@@ -331,7 +388,16 @@ func (r *CatalogRepo) importBundleMCP(item domain.BundleImportWrite[domain.MCPSe
 	change := MCPServerChange{Definition: def}
 	if item.Overwrite {
 		change.Previous = item.Previous
-		if err := r.snapshotRevision("mcp", item.Previous.ID, item.Previous.Name, 0, 0, item.Previous); err != nil {
+		files, err := r.archivedMCPFiles(item.Previous.ID)
+		if err != nil {
+			return err
+		}
+		// Secrets are masked: a revision is readable by catalog viewers.
+		snapshot := struct {
+			domain.MCPServerDefinition
+			ArchivedFiles []bundleRevisionFile `json:"archivedFiles"`
+		}{domain.PublicMCPServer(item.Previous), files}
+		if err := r.snapshotRevision("mcp", item.Previous.ID, item.Previous.Name, 0, 0, snapshot); err != nil {
 			return err
 		}
 	}
@@ -348,7 +414,15 @@ func (r *CatalogRepo) importBundleMCP(item domain.BundleImportWrite[domain.MCPSe
 
 func (r *CatalogRepo) importBundleSkill(item domain.BundleImportWrite[domain.SkillDefinition]) error {
 	if item.Overwrite {
-		if err := r.snapshotRevision("skill", item.Previous.ID, item.Previous.Name, 0, 0, item.Previous); err != nil {
+		files, err := r.archivedSkillFiles(item.Previous.ID)
+		if err != nil {
+			return err
+		}
+		snapshot := struct {
+			domain.SkillDefinition
+			ArchivedFiles []bundleRevisionFile `json:"archivedFiles"`
+		}{item.Previous, files}
+		if err := r.snapshotRevision("skill", item.Previous.ID, item.Previous.Name, 0, 0, snapshot); err != nil {
 			return err
 		}
 	}

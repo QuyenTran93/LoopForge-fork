@@ -54,6 +54,19 @@ const (
 	BundleErrImportFailed = "bundle_import_failed"
 )
 
+// Import request bounds checked right after decoding, before any lookup:
+// the export path caps 200 selected items, dependencies included the bundle
+// stays far below these.
+const (
+	BundleImportMaxAssets     = 1000
+	BundleImportMaxFiles      = 2000
+	BundleImportMaxReferences = 5000
+	BundleImportMaxEntries    = 1000 // decisions and secrets
+	// BundleImportMaxArchivedFileBytes caps the previous skill/MCP file bytes
+	// an overwrite archives in its definition revision.
+	BundleImportMaxArchivedFileBytes = 8 << 20
+)
+
 // BundleRequirementSecret: a bundle secret was not provided, so the MCP
 // header/environment key was dropped and must be configured again.
 const BundleRequirementSecret = "secret"
@@ -180,6 +193,9 @@ type BundleTargetAsset struct {
 	Definition any
 	// Shared: the stored asset is shared with other projects.
 	Shared bool
+	// FileBytes is the total size of the stored skill/MCP files an overwrite
+	// replaces (archived with the revision).
+	FileBytes int64
 	// UnshareBlocker is set when the stored asset is shared and still used by
 	// shared LOOPs, roles or tasks of other projects, so an overwrite that
 	// would unshare it is refused (the guard of a normal save).
@@ -205,7 +221,8 @@ type BundleTargetState struct {
 	// visible stored assets, template assets and MCP keys bound at run time.
 	Available map[BundleItemRef]bool
 	// MCPIDTaken holds MCP server IDs used by a server outside the target
-	// scope, so a computed install ID cannot be used.
+	// scope or by a server with another key, so a computed install ID cannot
+	// be used.
 	MCPIDTaken map[string]bool
 	// Executors holds the executor IDs that exist in the target.
 	Executors map[string]bool
@@ -409,6 +426,7 @@ type bundlePlanner struct {
 // target, applies the decisions, remaps references, resolves secrets and
 // lists what a commit writes. It does no I/O.
 func PlanBundleImport(b Bundle, state BundleTargetState, decisions map[string]BundleImportDecision, secrets map[string]string) BundleImportPlan {
+	b, derived := sanitizeImportedBundle(b)
 	p := &bundlePlanner{b: b, state: state, decisions: decisions, index: bundleAssetIndex(b.Assets),
 		items: map[BundleItemRef]*BundleImportItem{}, targets: map[BundleItemRef]string{}}
 	refs := sortedBundleRefs(p.index)
@@ -437,7 +455,7 @@ func PlanBundleImport(b Bundle, state BundleTargetState, decisions map[string]Bu
 	for _, s := range b.Manifest.Secrets {
 		plan.Secrets = append(plan.Secrets, BundleImportSecret{BundleSecretRef: s, Provided: secrets[s.Ref] != ""})
 	}
-	for _, req := range b.Manifest.Requirements {
+	for _, req := range mergeBundleRequirements(b.Manifest.Requirements, derived) {
 		ref := BundleItemRef{req.AssetType, req.AssetID}
 		if !p.written(ref) || (req.Kind == BundleRequirementSandbox && state.SandboxError == "") {
 			continue
@@ -526,6 +544,13 @@ func (p *bundlePlanner) classify(ref BundleItemRef) {
 		item.Status = BundleImportInvalid
 		reason("unknown action %q (use skip, rename or overwrite)", d.Action)
 	}
+	if item.Status == BundleImportCreate {
+		// A created asset keeps its bundle ID: it gets the ID check of a save.
+		if err := ValidateResourceID(ref.ID); err != nil || !bundleImportIDPattern.MatchString(ref.ID) {
+			item.Status = BundleImportInvalid
+			reason("ID %q is not a valid ID; rename it", ref.ID)
+		}
+	}
 	p.targets[ref] = item.TargetID
 	if ref.Type == BundleAssetMCP {
 		p.setMCPStoredID(ref, item, existing, exists)
@@ -550,52 +575,63 @@ func (p *bundlePlanner) setMCPStoredID(ref BundleItemRef, item *BundleImportItem
 	item.StoredID = bundleMCPInstallID(server, item.TargetID, item.Status == BundleImportRename, p.state.MCPScope, p.state.MCPOwner)
 	if p.state.MCPIDTaken[item.StoredID] {
 		item.Status = BundleImportForbidden
-		item.Reasons = append(item.Reasons, fmt.Sprintf("MCP ID %s is used outside the target scope; rename the MCP key", item.StoredID))
+		item.Reasons = append(item.Reasons, fmt.Sprintf("MCP ID %s is already used by another MCP server; rename the MCP key", item.StoredID))
 	}
 }
 
 // bundleMCPInstallID is the row ID a new MCP server gets in the target
-// scope: the market install ID for an unrenamed market server, else the
-// custom-install ID of its key.
+// scope: the market install ID for an unrenamed market server in a project,
+// else the custom-install ID of its key. A personal server never keeps its
+// market ID (a run ignores personal market servers), so it is a custom one.
 func bundleMCPInstallID(server MCPServerDefinition, key string, renamed bool, scope, owner string) string {
 	base := "custom-" + key
-	if market := strings.TrimSpace(server.MarketID); market != "" && !renamed {
+	if market := strings.TrimSpace(server.MarketID); market != "" && !renamed && scope != BundleMCPScopePersonal {
 		base = market
 	}
 	return MCPInstallID(base, scope, owner)
 }
 
-// BundleImportMCPIDs lists the row IDs new MCP servers of the bundle can get
-// in the target scope, so the caller can report which are already taken.
-func BundleImportMCPIDs(b Bundle, decisions map[string]BundleImportDecision, scope, owner string) []string {
-	var out []string
+// BundleImportMCPIDs maps the row IDs new MCP servers of the bundle can get
+// in the target scope to the MCP key that would use them, so the caller can
+// report which are already taken by another server.
+func BundleImportMCPIDs(b Bundle, decisions map[string]BundleImportDecision, scope, owner string) map[string]string {
+	out := map[string]string{}
 	for _, server := range b.Assets.MCPServers {
 		ref := BundleItemRef{BundleAssetMCP, server.ID}
-		out = append(out, bundleMCPInstallID(server, server.ID, false, scope, owner))
+		out[bundleMCPInstallID(server, server.ID, false, scope, owner)] = server.ID
 		if d, ok := decisions[BundleDecisionKey(ref)]; ok && d.Action == BundleActionRename {
-			out = append(out, bundleMCPInstallID(server, bundleRenameID(BundleAssetMCP, d.NewID), true, scope, owner))
+			key := bundleRenameID(BundleAssetMCP, d.NewID)
+			out[bundleMCPInstallID(server, key, true, scope, owner)] = key
 		}
 	}
 	return out
 }
 
-// checkTargetIDs rejects two bundle assets that end up with one target ID.
+// checkTargetIDs rejects two bundle assets that end up with one target ID,
+// or two MCP servers with one row ID (compared like the case-insensitive ID
+// column).
 func (p *bundlePlanner) checkTargetIDs(refs []BundleItemRef) {
 	owner := map[BundleItemRef]BundleItemRef{}
+	claim := func(ref, to BundleItemRef) {
+		other, dup := owner[to]
+		if !dup {
+			owner[to] = ref
+			return
+		}
+		for _, r := range []BundleItemRef{other, ref} {
+			item := p.items[r]
+			item.Status = BundleImportInvalid
+			item.Reasons = append(item.Reasons, fmt.Sprintf("%s and %s would both be imported as %s", other.ID, ref.ID, to.ID))
+		}
+	}
 	for _, ref := range refs {
 		if !p.written(ref) {
 			continue
 		}
-		to := BundleItemRef{ref.Type, p.targets[ref]}
-		if other, dup := owner[to]; dup {
-			for _, r := range []BundleItemRef{other, ref} {
-				item := p.items[r]
-				item.Status = BundleImportInvalid
-				item.Reasons = append(item.Reasons, fmt.Sprintf("%s and %s would both be imported as %s", other.ID, ref.ID, to.ID))
-			}
-			continue
+		claim(ref, BundleItemRef{ref.Type, p.targets[ref]})
+		if id := p.items[ref].StoredID; ref.Type == BundleAssetMCP && id != "" {
+			claim(ref, BundleItemRef{"mcp-row", strings.ToLower(id)})
 		}
-		owner[to] = ref
 	}
 }
 
@@ -663,6 +699,10 @@ func (p *bundlePlanner) validate(ref BundleItemRef) {
 		if err := ValidateVerificationGates(v.Verification); err != nil {
 			invalid("%s", err.Error())
 		}
+	}
+	if item.Status == BundleImportOverwrite && p.state.Existing[ref].FileBytes > BundleImportMaxArchivedFileBytes {
+		invalid("the existing %s %s has %d bytes of files, more than the %d an overwrite can keep in its revision; rename it instead",
+			ref.Type, ref.ID, p.state.Existing[ref].FileBytes, BundleImportMaxArchivedFileBytes)
 	}
 	if item.Status != BundleImportOverwrite || ref.Type == BundleAssetMCP || p.state.Shared {
 		return
@@ -782,9 +822,10 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 		case MCPServerDefinition:
 			item := p.items[ref]
 			v.ID = item.StoredID
-			if item.Status != BundleImportCreate {
-				v.MarketID = ""
+			if item.Status != BundleImportCreate || p.state.MCPScope == BundleMCPScopePersonal {
+				v.MarketID = "" // the row ID is then a custom-install one
 			}
+			v.AssetID, v.ProbedTools = "", nil // per-instance, as on export
 			v.Scope, v.ProjectID, v.OwnerUserID = p.state.MCPScope, "", 0
 			if v.Scope == BundleMCPScopePersonal {
 				v.OwnerUserID = p.state.MCPOwnerUserID
@@ -871,6 +912,45 @@ func (p *bundlePlanner) warnings() []string {
 			where += " line " + strconv.Itoa(f.Line)
 		}
 		out = append(out, fmt.Sprintf("possible %s in %s/%s %s", f.Kind, f.AssetType, f.AssetID, where))
+	}
+	return out
+}
+
+// sanitizeImportedBundle applies the export sanitizers again: the bundle
+// checksum is unkeyed, so a hand-edited bundle may carry project, credential,
+// approver, notification or runner fields that export strips and a normal
+// save would check. It returns the requirements of what was removed.
+func sanitizeImportedBundle(b Bundle) (Bundle, []BundleRequirement) {
+	var reqs []BundleRequirement
+	assets := b.Assets
+	assets.Workflows = make([]WorkflowDefinition, len(b.Assets.Workflows))
+	for i, v := range b.Assets.Workflows {
+		wf, r := SanitizeWorkflowForBundle(v)
+		assets.Workflows[i] = wf
+		reqs = append(reqs, r...)
+	}
+	assets.Agents = make([]AgentDefinition, len(b.Assets.Agents))
+	for i, v := range b.Assets.Agents {
+		agent, r := SanitizeAgentForBundle(v, nil)
+		assets.Agents[i] = agent
+		reqs = append(reqs, r...)
+	}
+	b.Assets = assets
+	return b, reqs
+}
+
+// mergeBundleRequirements lists the manifest requirements, then the derived
+// ones the manifest does not already have.
+func mergeBundleRequirements(manifest, derived []BundleRequirement) []BundleRequirement {
+	seen := map[BundleRequirement]bool{}
+	out := make([]BundleRequirement, 0, len(manifest)+len(derived))
+	for _, list := range [][]BundleRequirement{manifest, derived} {
+		for _, req := range list {
+			if !seen[req] {
+				seen[req] = true
+				out = append(out, req)
+			}
+		}
 	}
 	return out
 }

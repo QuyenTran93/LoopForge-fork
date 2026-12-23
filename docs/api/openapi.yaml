@@ -3398,8 +3398,18 @@ paths:
         template ID; only rename or skip), missing (a role, rule, skill, MCP
         key, nested LOOP, executor or sandbox is neither in the bundle nor in
         the target), forbidden (no write access to the asset to overwrite, or
-        it belongs to another project), invalid (bad newId, two assets with
-        one target ID, nested LOOP cycle).
+        it belongs to another project, or the MCP row ID is used by another
+        server), invalid (bad ID or newId, two assets with one target ID or
+        MCP row ID, nested LOOP cycle, a save check of the asset fails:
+        role definition, LOOP routing/sandbox/archive guard, rule LOOP
+        bindings, MCP definition, an MCP header/environment holding the
+        ****** mask, or more than 8 MiB of existing skill/MCP files to
+        archive on overwrite). LOOPs and roles are sanitized again like on
+        export (project credentials, approvers, notifications, runner
+        bindings are dropped and listed in requirements). A bundle has at
+        most 1000 assets and 2000 files; decisions and secrets at most 1000
+        entries each (400 bundle_invalid_request). Over the MCP endpoint a
+        request is limited to 4 MiB; use this REST route for larger bundles.
       requestBody:
         required: true
         content:
@@ -3461,7 +3471,9 @@ paths:
         LOOPs (nested before parents) in one transaction: any failure writes
         nothing. Overwrites archive the previous content as a definition
         revision (agent and workflow revisions as usual, kind rule, skill or
-        mcp for the others). Placeholders ${bundle-secret:<ref>} are replaced
+        mcp for the others; skill and MCP revisions keep the replaced files
+        in archivedFiles[{path, mode, size, sha256, content (base64)}], MCP
+        header and environment values are masked). Placeholders ${bundle-secret:<ref>} are replaced
         by secrets[ref]; without a value the header/environment key is
         dropped and listed in requirements (kind secret).
       requestBody:
@@ -3478,7 +3490,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/BundleImportResult"
         "400":
-          description: Invalid request or bundle (same codes as the preview)
+          description: Invalid request or bundle (same codes and limits as the preview)
           content:
             application/json:
               schema:

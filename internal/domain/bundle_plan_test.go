@@ -2,6 +2,7 @@ package domain
 
 import (
 	"bytes"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -350,11 +351,15 @@ func TestPlanBundleImportMCPScopes(t *testing.T) {
 	state.MCPScope, state.MCPOwner, state.MCPOwnerUserID = BundleMCPScopePersonal, "42", 42
 	plan := PlanBundleImport(b, state, nil, nil)
 	mcp := plan.Writes.MCPServers[0].Def
-	if mcp.ID != MCPInstallID("github", "personal", "42") || mcp.OwnerUserID != 42 || mcp.ProjectID != "" || mcp.Scope != "personal" || mcp.MarketID != "github" {
+	// A run ignores personal market servers: a personal import is a custom one.
+	if mcp.ID != MCPInstallID("custom-gh", "personal", "42") || mcp.OwnerUserID != 42 || mcp.ProjectID != "" || mcp.Scope != "personal" || mcp.MarketID != "" {
 		t.Fatalf("personal mcp = %+v", mcp)
 	}
-	if ids := BundleImportMCPIDs(b, map[string]BundleImportDecision{"mcp/gh": {Action: BundleActionRename, NewID: "gh2"}}, "personal", "42"); !slices.Equal(ids, []string{MCPInstallID("github", "personal", "42"), MCPInstallID("custom-gh2", "personal", "42")}) {
+	if ids := BundleImportMCPIDs(b, map[string]BundleImportDecision{"mcp/gh": {Action: BundleActionRename, NewID: "gh2"}}, "personal", "42"); !maps.Equal(ids, map[string]string{MCPInstallID("custom-gh", "personal", "42"): "gh", MCPInstallID("custom-gh2", "personal", "42"): "gh2"}) {
 		t.Fatalf("mcp ids = %v", ids)
+	}
+	if ids := BundleImportMCPIDs(b, nil, "project", "pB"); !maps.Equal(ids, map[string]string{MCPInstallID("github", "project", "pB"): "gh"}) {
+		t.Fatalf("project mcp ids keep the market ID: %v", ids)
 	}
 	state.MCPIDTaken[mcp.ID] = true
 	plan = PlanBundleImport(b, state, nil, nil)
@@ -516,5 +521,87 @@ func TestPlanBundleImportRuleBindingsOnlyForGlobalRules(t *testing.T) {
 	plan = PlanBundleImport(b, planTestState(), nil, nil)
 	if got := plan.Writes.Rules[0].Def.WorkflowIDs; len(got) != 1 || got[0] != "wf" {
 		t.Fatalf("global rule bindings = %v", got)
+	}
+}
+
+// F8: a created asset keeps its bundle ID, so it gets the ID check of a save.
+func TestPlanBundleImportValidatesCreatedIDs(t *testing.T) {
+	b := planTestBundle(t)
+	long := strings.Repeat("r", 80)
+	b.Assets.Rules = append(b.Assets.Rules, RuleDefinition{ID: "bad/id", Name: "Bad"}, RuleDefinition{ID: long, Name: "Long"})
+	plan := PlanBundleImport(b, planTestState(), nil, nil)
+	for _, id := range []string{"bad/id", long} {
+		if item := planItem(t, plan, BundleAssetRule, id); item.Status != BundleImportInvalid {
+			t.Fatalf("%s = %+v", id, item)
+		}
+	}
+	if plan.OK {
+		t.Fatal("plan with invalid IDs must not be ok")
+	}
+	if item := planItem(t, plan, BundleAssetRule, "r1"); item.Status != BundleImportCreate {
+		t.Fatalf("valid rule = %+v", item)
+	}
+}
+
+// F3: the planner applies the export sanitizers again, so hand-edited
+// credential, approver and runner fields never reach a write, and reports
+// what it removed.
+func TestPlanBundleImportResanitizesLOOPs(t *testing.T) {
+	b := planTestBundle(t)
+	wf := &b.Assets.Workflows[0]
+	wf.ProjectCredentialIDs = []string{"cred-does-not-exist"}
+	wf.Nodes[0].Approvers = &NodeApprovers{UserIDs: []int64{987654}}
+	wf.Owner = "someone"
+	plan := PlanBundleImport(b, planTestState(), nil, nil)
+	if !plan.OK {
+		t.Fatalf("plan = %+v", plan.Items)
+	}
+	for _, w := range plan.Writes.Workflows {
+		if len(w.Def.ProjectCredentialIDs) != 0 || w.Def.Owner != "" {
+			t.Fatalf("unsanitized LOOP %s: %+v", w.Def.ID, w.Def)
+		}
+		for _, n := range w.Def.Nodes {
+			if n.Approvers != nil && len(n.Approvers.UserIDs) > 0 {
+				t.Fatalf("approvers kept on %s/%s", w.Def.ID, n.ID)
+			}
+		}
+	}
+	kinds := map[string]bool{}
+	for _, req := range plan.Requirements {
+		if req.AssetID == "wf" {
+			kinds[req.Kind] = true
+		}
+	}
+	if !kinds[BundleRequirementProjectCredential] || !kinds[BundleRequirementApprovers] {
+		t.Fatalf("requirements = %+v", plan.Requirements)
+	}
+}
+
+// F6: two MCP servers that would get one row ID are rejected in the plan.
+func TestPlanBundleImportRejectsDuplicateMCPRowIDs(t *testing.T) {
+	b := planTestBundle(t)
+	other := b.Assets.MCPServers[0]
+	other.ID, other.Key, other.MarketID = "jira", "jira", ""
+	b.Assets.MCPServers = append(b.Assets.MCPServers, other)
+	b.Assets.MCPServers[0].MarketID = "custom-jira" // same install ID as the custom jira server
+	plan := PlanBundleImport(b, planTestState(), nil, nil)
+	if plan.OK || planItem(t, plan, BundleAssetMCP, "gh").Status != BundleImportInvalid || planItem(t, plan, BundleAssetMCP, "jira").Status != BundleImportInvalid {
+		t.Fatalf("plan = %+v", plan.Items)
+	}
+}
+
+// F5: an overwrite archives the replaced files in its revision, up to a cap.
+func TestPlanBundleImportCapsArchivedFiles(t *testing.T) {
+	b := planTestBundle(t)
+	state := planTestState()
+	ref := BundleItemRef{BundleAssetSkill, "s1"}
+	state.Existing[ref] = BundleTargetAsset{ID: "s1", ProjectID: "pB", Writable: true, Definition: SkillDefinition{ID: "s1"}, FileBytes: BundleImportMaxArchivedFileBytes + 1}
+	decisions := map[string]BundleImportDecision{"skill/s1": {Action: BundleActionOverwrite}}
+	if item := planItem(t, PlanBundleImport(b, state, decisions, nil), BundleAssetSkill, "s1"); item.Status != BundleImportInvalid {
+		t.Fatalf("over the cap = %+v", item)
+	}
+	state.Existing[ref] = BundleTargetAsset{ID: "s1", ProjectID: "pB", Writable: true, Definition: SkillDefinition{ID: "s1"}, FileBytes: 10}
+	if item := planItem(t, PlanBundleImport(b, state, decisions, nil), BundleAssetSkill, "s1"); item.Status != BundleImportOverwrite {
+		t.Fatalf("under the cap = %+v", item)
 	}
 }

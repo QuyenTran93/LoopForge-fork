@@ -1540,14 +1540,14 @@ func (h *catalogHandlers) workflow(c *gin.Context) {
 		c.JSON(200, h.repo.Revisions("workflow", id))
 	case "/api/workflows/:id/revisions/:rev":
 		rev, ok := h.repo.Revision(c.Param("rev"))
-		if !ok || rev.EntityID != id {
+		if !ok || rev.Kind != "workflow" || rev.EntityID != id {
 			c.JSON(404, map[string]string{"error": "revision not found"})
 			return
 		}
 		c.JSON(200, rev)
 	case "/api/workflows/:id/revisions/:rev/restore":
 		revision, exists := h.repo.Revision(c.Param("rev"))
-		if !exists || revision.EntityID != id {
+		if !exists || revision.Kind != "workflow" || revision.EntityID != id {
 			c.JSON(404, gin.H{"error": "revision not found"})
 			return
 		}

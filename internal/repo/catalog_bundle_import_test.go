@@ -264,6 +264,7 @@ func TestBundleTargetStateReadsTarget(t *testing.T) {
 	must(s.PutSkill(domain.SkillDefinition{ID: "s1", Name: "S", ProjectID: "pB"}))
 	must(s.PutMCPServer(domain.MCPServerDefinition{ID: "mcp-gh-b", Key: "gh", Name: "GH", Scope: "project", ProjectID: "pB", Transport: "http", URL: "https://b"}))
 	must(s.PutMCPServer(domain.MCPServerDefinition{ID: "mcp-jira-me", Key: "jira", Name: "Jira", Scope: "personal", OwnerUserID: 7, Transport: "http", URL: "https://j"}))
+	must(s.PutMCPServer(domain.MCPServerDefinition{ID: "mcp-tracker-b", Key: "tracker", Name: "T", Scope: "project", ProjectID: "pB", Transport: "http", URL: "https://t"}))
 	must(s.PutMCPServer(domain.MCPServerDefinition{ID: "taken-id", Key: "other", Name: "O", Scope: "project", ProjectID: "pX", Transport: "http", URL: "https://o"}))
 	must(s.PutWorkflow(domain.WorkflowDefinition{ID: "wf-b", Name: "B", ProjectID: "pB", SandboxProfileID: TestNativeSandboxID}))
 	must(s.PutGenericTemplate(GenericTemplate{
@@ -277,7 +278,7 @@ func TestBundleTargetStateReadsTarget(t *testing.T) {
 		{Type: "skill", ID: "s1"}, {Type: "skill", ID: "tpl-skill"}, {Type: "workflow", ID: "wf-b"}, {Type: "workflow", ID: "tpl-loop"},
 		{Type: "mcp", ID: "gh"}, {Type: "mcp", ID: "jira"},
 	}
-	state := s.BundleTargetState(refs, BundleTargetOptions{ProjectID: "pB", MCPScope: domain.BundleMCPScopeProject, UserID: 7, MCPIDs: []string{"taken-id", "mcp-gh-b", "free-id"}})
+	state := s.BundleTargetState(refs, BundleTargetOptions{ProjectID: "pB", MCPScope: domain.BundleMCPScopeProject, UserID: 7, MCPIDs: map[string]string{"taken-id": "x", "mcp-gh-b": "gh", "free-id": "y", "mcp-tracker-b": "jira"}})
 	if a := state.Existing[domain.BundleItemRef{Type: "agent", ID: "a1"}]; a.ProjectID != "pX" || state.Available[domain.BundleItemRef{Type: "agent", ID: "a1"}] {
 		t.Fatalf("agent of another project collides but is not available: %+v", a)
 	}
@@ -296,6 +297,10 @@ func TestBundleTargetStateReadsTarget(t *testing.T) {
 	}
 	if _, ok := state.Existing[domain.BundleItemRef{Type: "mcp", ID: "jira"}]; ok {
 		t.Fatal("a personal MCP is outside the project scope")
+	}
+	// An in-scope row ID stored for another key is taken too (F6).
+	if !state.MCPIDTaken["mcp-tracker-b"] {
+		t.Fatal("in-scope row ID with another key should be taken")
 	}
 	if !state.MCPIDTaken["taken-id"] || state.MCPIDTaken["mcp-gh-b"] || state.MCPIDTaken["free-id"] {
 		t.Fatalf("taken = %v", state.MCPIDTaken)

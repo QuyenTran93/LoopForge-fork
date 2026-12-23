@@ -104,6 +104,10 @@ func (h *bundleHandlers) planImport(c *gin.Context) (domain.BundleImportRequest,
 		bundleError(c, http.StatusBadRequest, bundleInvalid("invalid bundle: "+err.Error()))
 		return req, domain.BundleImportPlan{}, false
 	}
+	if msg := bundleImportBounds(req); msg != "" {
+		bundleError(c, http.StatusBadRequest, bundleInvalid(msg))
+		return req, domain.BundleImportPlan{}, false
+	}
 	if err := domain.VerifyBundle(req.Bundle); err != nil {
 		h.respondBundleImportError(c, err)
 		return req, domain.BundleImportPlan{}, false
@@ -113,7 +117,12 @@ func (h *bundleHandlers) planImport(c *gin.Context) (domain.BundleImportRequest,
 		return req, domain.BundleImportPlan{}, false
 	}
 	opts.MCPIDs = domain.BundleImportMCPIDs(req.Bundle, req.Decisions, opts.MCPScope, mcpOwnerKey(opts))
-	state := h.repo.BundleTargetState(domain.BundleImportCandidates(req.Bundle, req.Decisions), opts)
+	refs := domain.BundleImportCandidates(req.Bundle, req.Decisions)
+	if len(refs) > domain.BundleImportMaxReferences {
+		bundleError(c, http.StatusBadRequest, bundleInvalid(fmt.Sprintf("the bundle references more than %d assets", domain.BundleImportMaxReferences)))
+		return req, domain.BundleImportPlan{}, false
+	}
+	state := h.repo.BundleTargetState(refs, opts)
 	for ref, asset := range state.Existing {
 		asset.Writable = h.bundleAssetWritable(c, ref, asset)
 		if asset.Shared && !req.Target.Shared {
@@ -141,7 +150,12 @@ func (h *bundleHandlers) planImport(c *gin.Context) (domain.BundleImportRequest,
 	plan := domain.PlanBundleImport(req.Bundle, state, req.Decisions, req.Secrets)
 	// The save checks that need the remapped definitions and the store run on
 	// the planned writes; their failures re-plan as invalid items.
-	if invalid := h.bundleWriteChecks(plan.Writes, state); len(invalid) > 0 {
+	invalid, err := h.bundleWriteChecks(c, plan.Writes, state)
+	if err != nil {
+		h.respondBundleImportError(c, err)
+		return req, domain.BundleImportPlan{}, false
+	}
+	if len(invalid) > 0 {
 		for ref, msg := range invalid {
 			state.Invalid[ref] = msg
 		}
@@ -159,15 +173,19 @@ func (h *bundleHandlers) planImport(c *gin.Context) (domain.BundleImportRequest,
 	return req, plan, true
 }
 
-// bundleWriteChecks applies the checks of a LOOP save, a rule save and an MCP
-// or skill save to the planned writes, as the target will see them after the import: LOOP
-// definition, DAG, routing, failure routes, sandbox sharing and role scopes,
-// and the LOOP bindings of global rules.
-func (h *bundleHandlers) bundleWriteChecks(w domain.BundleImportWrites, state domain.BundleTargetState) map[domain.BundleItemRef]string {
+// bundleWriteChecks applies the checks of a LOOP save, a role save, a rule
+// save and an MCP or skill save to the planned writes, as the target will see
+// them after the import: LOOP definition, DAG, routing, failure routes,
+// sandbox sharing, role scopes and the archive guard; role name, loop and
+// hooks; the LOOP bindings of global rules.
+func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImportWrites, state domain.BundleTargetState) (map[domain.BundleItemRef]string, error) {
 	invalid := map[domain.BundleItemRef]string{}
 	agents := map[string]domain.AgentDefinition{}
 	for _, a := range w.Agents {
 		agents[a.Def.ID] = a.Def
+		if err := repo.ValidateAgentDefinition(a.Def); err != nil {
+			invalid[a.Ref] = err.Error()
+		}
 	}
 	loops := map[string]bool{}
 	for _, wf := range w.Workflows {
@@ -176,6 +194,19 @@ func (h *bundleHandlers) bundleWriteChecks(w domain.BundleImportWrites, state do
 	for _, item := range w.Workflows {
 		if err := h.bundleWorkflowCheck(item.Def, agents, state.SandboxError == ""); err != nil {
 			invalid[item.Ref] = err.Error()
+			continue
+		}
+		// The archive guard of a LOOP save: an overwrite must not archive a
+		// LOOP that projects, playbooks, open requirements or LOOPs still use.
+		if item.Overwrite && item.Def.Status == "archived" && item.Previous.Status != "archived" {
+			catalog := &catalogHandlers{deps: h.deps}
+			reason, err := catalog.workflowArchiveBlocker(item.Previous.ID, locale.Request(c.Request))
+			if err != nil {
+				return nil, err
+			}
+			if reason != "" {
+				invalid[item.Ref] = reason
+			}
 		}
 	}
 	for _, item := range w.Rules {
@@ -193,7 +224,7 @@ func (h *bundleHandlers) bundleWriteChecks(w domain.BundleImportWrites, state do
 			invalid[item.Ref] = err.Error()
 		}
 	}
-	return invalid
+	return invalid, nil
 }
 
 func (h *bundleHandlers) bundleWorkflowCheck(def domain.WorkflowDefinition, agents map[string]domain.AgentDefinition, sandboxChosen bool) error {
@@ -291,6 +322,22 @@ func (h *bundleHandlers) bundleUnshareBlocker(ref domain.BundleItemRef) (string,
 		return "", err
 	}
 	return "it is still used by a shared task", nil
+}
+
+// bundleImportBounds caps the request size in items right after decoding,
+// before any per-reference lookup.
+func bundleImportBounds(req domain.BundleImportRequest) string {
+	a := req.Bundle.Assets
+	switch {
+	case len(a.Workflows)+len(a.Agents)+len(a.Rules)+len(a.Skills)+len(a.MCPServers) > domain.BundleImportMaxAssets,
+		len(req.Bundle.Manifest.Assets) > domain.BundleImportMaxAssets:
+		return fmt.Sprintf("the bundle has more than %d assets", domain.BundleImportMaxAssets)
+	case len(req.Bundle.Files) > domain.BundleImportMaxFiles, len(req.Bundle.Manifest.Files) > domain.BundleImportMaxFiles:
+		return fmt.Sprintf("the bundle has more than %d files", domain.BundleImportMaxFiles)
+	case len(req.Decisions) > domain.BundleImportMaxEntries, len(req.Secrets) > domain.BundleImportMaxEntries:
+		return fmt.Sprintf("decisions and secrets are limited to %d entries each", domain.BundleImportMaxEntries)
+	}
+	return ""
 }
 
 func mcpOwnerKey(opts repo.BundleTargetOptions) string {

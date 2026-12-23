@@ -25,10 +25,10 @@ const (
 	// maxInvokeResponseBytes bounds one proxied REST response. It must hold
 	// a full bundles_export answer (domain.BundleMaxBytes) plus headroom.
 	maxInvokeResponseBytes = domain.BundleMaxBytes + 8<<20
-	// maxRequestBytes bounds one JSON-RPC request. It must hold a
-	// bundles_import(_preview) call: a full bundle (domain.BundleMaxBytes)
-	// plus target, decisions, secrets and the envelope, like the REST route.
-	maxRequestBytes = domain.BundleMaxBytes + 8<<20
+	// maxRequestBytes bounds one JSON-RPC request before the tool is known,
+	// so it stays small for every tool: bundles_import(_preview) over MCP
+	// takes bundles up to this size; larger ones go to the REST route.
+	maxRequestBytes = 4 << 20
 )
 
 // ErrResponseTooLarge reports a REST response larger than

@@ -159,8 +159,8 @@ func (h *bundleHandlers) planImport(c *gin.Context) (domain.BundleImportRequest,
 	return req, plan, true
 }
 
-// bundleWriteChecks applies the checks of a LOOP save and a rule save to the
-// planned writes, as the target will see them after the import: LOOP
+// bundleWriteChecks applies the checks of a LOOP save, a rule save and an MCP
+// or skill save to the planned writes, as the target will see them after the import: LOOP
 // definition, DAG, routing, failure routes, sandbox sharing and role scopes,
 // and the LOOP bindings of global rules.
 func (h *bundleHandlers) bundleWriteChecks(w domain.BundleImportWrites, state domain.BundleTargetState) map[domain.BundleItemRef]string {
@@ -180,6 +180,16 @@ func (h *bundleHandlers) bundleWriteChecks(w domain.BundleImportWrites, state do
 	}
 	for _, item := range w.Rules {
 		if err := bundleRuleBindingsCheck(h.repo, item.Def, loops); err != nil {
+			invalid[item.Ref] = err.Error()
+		}
+	}
+	for _, item := range w.MCPServers {
+		if err := repo.ValidateBundleMCPWrite(item); err != nil {
+			invalid[item.Ref] = err.Error()
+		}
+	}
+	for _, item := range w.Skills {
+		if err := repo.ValidateBundleFiles(item.Files, domain.SkillFileMaxBytes); err != nil {
 			invalid[item.Ref] = err.Error()
 		}
 	}

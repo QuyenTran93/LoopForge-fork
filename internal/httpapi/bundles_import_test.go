@@ -594,3 +594,29 @@ func mapsEqual(a, b map[string]int64) bool {
 	}
 	return true
 }
+
+// An MCP definition that fails the MCP save validation is an invalid item in
+// the preview and a 4xx on commit, never a server error (AC5).
+func TestBundleImportRejectsInvalidMCPDefinition(t *testing.T) {
+	env := newBundleTestEnv(t)
+	env.importTargetProject("proj-b")
+	target := domain.BundleImportTarget{ProjectID: "proj-b"}
+	b := env.exportBundle(`{"items":[{"type":"mcp","id":"mcp-custom-tracker-project-proj-confidential"}]}`)
+	b.Assets.MCPServers[0].URL = "ftp://tracker.example/mcp"
+	b = resealBundle(t, b)
+	before := catalogRowCounts(t, env.s)
+	plan := decodePlan(t, env.post("owner", "/api/bundles/import/preview", importBody(t, b, target, nil, nil)))
+	if mcp := bundlePlanItem(t, plan, domain.BundleAssetMCP, "tracker"); plan.OK || mcp.Status != domain.BundleImportInvalid || !strings.Contains(strings.Join(mcp.Reasons, ";"), "valid url") {
+		t.Fatalf("preview: ok=%v %+v", plan.OK, mcp)
+	}
+	w := env.post("owner", "/api/bundles/import", importBody(t, b, target, nil, nil))
+	if w.Code != http.StatusConflict {
+		t.Fatalf("commit: %d %s", w.Code, w.Body.String())
+	}
+	if blocked := decodeBlockedPlan(t, w); blocked.OK {
+		t.Fatalf("blocked plan = %+v", blocked.Items)
+	}
+	if after := catalogRowCounts(t, env.s); !mapsEqual(before, after) {
+		t.Fatalf("rows changed: %v -> %v", before, after)
+	}
+}

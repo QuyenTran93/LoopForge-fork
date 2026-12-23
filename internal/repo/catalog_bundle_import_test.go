@@ -374,3 +374,28 @@ func TestImportBundleValidatesGlobalRuleBindings(t *testing.T) {
 		t.Fatalf("a shared LOOP may be bound: %v", err)
 	}
 }
+
+// An MCP definition that fails the MCP save validation inside the transaction
+// is a validation error naming the asset (4xx), and nothing is written.
+func TestImportBundleInvalidMCPIsAValidationError(t *testing.T) {
+	s := importTestStore(t)
+	b := importTestBundle(t, func(src *domain.BundleSources) {
+		src.MCPServers[0].URL = "ftp://new.example/mcp"
+	})
+	plan := planImport(t, s, b, nil, nil)
+	if err := ValidateBundleMCPWrite(plan.Writes.MCPServers[0]); err == nil {
+		t.Fatal("preview check must reject the MCP definition")
+	}
+	before := importTableCounts(t, s)
+	_, err := s.ImportBundle(plan.Writes)
+	var be *domain.BundleError
+	if !errors.As(err, &be) || be.Code != domain.BundleErrImportInvalid || be.Items[0].ID != "gh" {
+		t.Fatalf("err = %v", err)
+	}
+	after := importTableCounts(t, s)
+	for table, n := range before {
+		if after[table] != n {
+			t.Errorf("%s rows %d -> %d after a failed import", table, n, after[table])
+		}
+	}
+}

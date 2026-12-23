@@ -167,11 +167,8 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 		}
 		written := map[string]struct{}{}
 		for _, item := range w.MCPServers {
-			if err := bundleValidateFiles(item.Ref, item.Files, domain.MCPFileMaxBytes); err != nil {
-				return err
-			}
-			if strings.Contains(string(mustJSON(item.Def)), "${bundle-secret:") {
-				return bundleInvalidWrite(item.Ref, errors.New("unresolved bundle secret placeholder"))
+			if err := ValidateBundleMCPWrite(item); err != nil {
+				return bundleInvalidWrite(item.Ref, err)
 			}
 			if err := catalog.importBundleMCP(item, written); err != nil {
 				return bundleImportError(item.Ref, err)
@@ -196,8 +193,8 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 			if err := bundleImportFresh(item.Ref, item.Overwrite, catalog.skillExists(item.Def.ID)); err != nil {
 				return err
 			}
-			if err := bundleValidateFiles(item.Ref, item.Files, domain.SkillFileMaxBytes); err != nil {
-				return err
+			if err := ValidateBundleFiles(item.Files, domain.SkillFileMaxBytes); err != nil {
+				return bundleInvalidWrite(item.Ref, err)
 			}
 			if err := catalog.importBundleSkill(item); err != nil {
 				return bundleImportError(item.Ref, err)
@@ -275,18 +272,35 @@ func bundleInvalidWrite(ref domain.BundleItemRef, err error) error {
 	return &domain.BundleError{Code: domain.BundleErrImportInvalid, Message: ref.String() + ": " + err.Error(), Items: []domain.BundleItemRef{ref}}
 }
 
-// bundleValidateFiles applies the file checks of the skill and MCP file
+// ValidateBundleFiles applies the file checks of the skill and MCP file
 // writers before anything is stored.
-func bundleValidateFiles(ref domain.BundleItemRef, files []domain.BundleImportFile, limit int64) error {
+func ValidateBundleFiles(files []domain.BundleImportFile, limit int64) error {
 	for _, f := range files {
 		if err := domain.ValidateRelativeFilePath(f.Path); err != nil {
-			return bundleInvalidWrite(ref, err)
+			return err
 		}
 		if int64(len(f.Content)) > limit {
-			return bundleInvalidWrite(ref, fmt.Errorf("file %s exceeds the %d byte limit", f.Path, limit))
+			return fmt.Errorf("file %s exceeds the %d byte limit", f.Path, limit)
 		}
 	}
 	return nil
+}
+
+// ValidateBundleMCPWrite applies the checks of an MCP save to a planned MCP
+// write: its files, no unresolved secret placeholder and the definition
+// itself (transport, scope, auth). The preview and the transaction share it
+// so an invalid definition is a client error, never a storage failure.
+func ValidateBundleMCPWrite(item domain.BundleImportWrite[domain.MCPServerDefinition]) error {
+	if err := ValidateBundleFiles(item.Files, domain.MCPFileMaxBytes); err != nil {
+		return err
+	}
+	def := item.Def
+	def.Scope = strings.TrimSpace(def.Scope)
+	def.FileRefs = nil // the files are checked above and stored after the definition
+	if strings.Contains(string(mustJSON(def)), "${bundle-secret:") {
+		return errors.New("unresolved bundle secret placeholder")
+	}
+	return domain.ValidateMCPServer(def)
 }
 
 // ValidateRuleWorkflowBindings applies the rule save rule to LOOP bindings:

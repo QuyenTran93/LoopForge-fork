@@ -74,6 +74,8 @@ func cardChannelLabel(channel string) string {
 		return "MCP"
 	case domain.BotChannelDiscord:
 		return "Discord"
+	case domain.BotChannelSlack:
+		return "Slack"
 	case domain.BotChannelFeishu:
 		return "Feishu"
 	case domain.BotChannelDingTalk:
@@ -110,8 +112,13 @@ func (s *Service) SupportsCardUpdate(bot domain.NotificationBot) bool {
 	if err != nil {
 		return false
 	}
-	_, ok := channel.(CardUpdater)
-	return ok
+	if _, ok := channel.(CardUpdater); !ok {
+		return false
+	}
+	if checker, ok := channel.(CardUpdateChecker); ok {
+		return checker.CanUpdateCard(bot)
+	}
+	return true
 }
 
 // UpdateCard edits a sent action card through the channel's CardUpdater.

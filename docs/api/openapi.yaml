@@ -4489,7 +4489,7 @@ paths:
       tags: [Runs]
       operationId: refreshPausedRunSOP
       description: >-
-        Update a stopped run to the latest LOOP. The body is optional. With rewindTo, that node and its downstream nodes are reset (one rework, reason passed as feedback), the LOOP is updated and the run continues, atomically; rewindTo requires the approver of any waiting node. A plain update blocked by a routing decision answers 409 with code, routedNodes, rewindCandidates and defaultRewindTo. The endpoint never restores the run workspace and ignores Prefer respond-async (no 202): a rewind on a run whose workspace was reclaimed answers 409 with code workspace_reclaimed and leaves the run unchanged; rerun from a node to restore the workspace first.
+        Update a stopped run to the latest LOOP. The body is optional. With rewindTo, that node and its downstream nodes are reset (one rework, reason passed as feedback), the LOOP is updated and the run continues, atomically; rewindTo requires the approver of any waiting node. A plain update blocked by a routing decision answers 409 with code, routedNodes, rewindCandidates and defaultRewindTo. The endpoint ignores Prefer respond-async (no 202). A rewind on a run whose workspace was reclaimed first restores the saved workspace checkpoint, without blocking other runs and independently of this request's cancellation (a client that stops waiting does not abort it; a later call sees the updated run, or 409 up_to_date). Without a saved checkpoint it answers 409 with code workspace_reclaimed; while another operation holds the workspace it answers 409 with code workspace_busy and retryAfterMs (retry later, nothing is recorded); when the restore fails it answers 409 with code workspace_restore_failed, records run.refresh_restore_failed on the run and leaves its nodes and LOOP unchanged; when the workspace is reclaimed again during the restore it answers 409 with code workspace_reclaimed_during_refresh (retry). A restore that borrows a workspace lease the caller holds still follows the caller's cancellation, so it never outlives that lease.
       requestBody:
         required: false
         content:
@@ -4512,7 +4512,12 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           description: >-
-            The run cannot be updated in its current state. When a routing decision blocks the update (code routing_decision or pending_route) the body also carries routedNodes, remappedNodes, rewindCandidates and defaultRewindTo, named as in the GET preview, so the client can offer a rewind. These match the GET preview: when the workspace was reclaimed no candidate is listed and rewindUnavailable explains why. A rewind on a reclaimed workspace answers 409 with code workspace_reclaimed.
+            The run cannot be updated in its current state. When a routing decision blocks the update (code routing_decision or pending_route) the body also carries routedNodes, remappedNodes, rewindCandidates and defaultRewindTo, named as in the GET preview, so the client can offer a rewind. These match the GET preview: when the workspace was reclaimed no candidate is listed and rewindUnavailable explains why. A rewind on a reclaimed workspace without a saved checkpoint answers 409 with code workspace_reclaimed; a busy workspace answers 409 with code workspace_busy, retryAfterMs and a Retry-After header; a failed checkpoint restore answers 409 with code workspace_restore_failed; a workspace reclaimed again during the restore answers 409 with code workspace_reclaimed_during_refresh.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying; sent with code workspace_busy (the same delay as retryAfterMs, rounded up).
+              schema:
+                type: integer
           content:
             application/json:
               schema:
@@ -5851,7 +5856,7 @@ components:
         kind: {type: string, enum: [user, automation, engine]}
         userId: {type: integer, format: int64}
         name: {type: string, description: "User display name, IM sender name, or automation (job/task) name"}
-        channel: {type: string, description: "web, api, mcp, or an IM channel kind (discord, feishu, dingtalk, wecom)"}
+        channel: {type: string, description: "web, api, mcp, or an IM channel kind (discord, feishu, dingtalk, wecom, slack)"}
         sourceType: {type: string, enum: [schedule_job, assistant_task]}
         sourceId: {type: string}
     RunEvent:
@@ -5902,20 +5907,20 @@ components:
       properties:
         projectId: {type: string}
         name: {type: string, maxLength: 80}
-        channel: {type: string, enum: [wecom, feishu, dingtalk, discord]}
-        botId: {type: string, description: "WeCom Bot ID, Feishu App ID, DingTalk Client ID or Discord Application ID", maxLength: 191}
-        secret: {type: string, description: "Empty keeps the stored secret", maxLength: 512}
+        channel: {type: string, enum: [wecom, feishu, dingtalk, discord, slack]}
+        botId: {type: string, description: "WeCom Bot ID, Feishu App ID, DingTalk Client ID, Discord Application ID or Slack App ID (A…)", maxLength: 191}
+        secret: {type: string, description: "Empty keeps the stored secret. Slack: a JSON string {\"appToken\":\"xapp-…\",\"botToken\":\"xoxb-…\"}; verified with auth.test and apps.connections.open before it is stored encrypted. Responses never return it (secretConfigured + masked secretHint).", maxLength: 512}
         enabled: {type: boolean}
         interactionEnabled: {type: boolean}
         model: {type: string}
-        writeApproval: {type: string, enum: [readonly, confirm, auto], description: "auto is WeCom/Discord; confirm is web approval; default on create is readonly"}
+        writeApproval: {type: string, enum: [readonly, confirm, auto], description: "auto is WeCom/Discord; confirm is web approval (all channels, including Slack); default on create is readonly"}
         targetId: {type: string, description: "WeCom chat, Feishu/DingTalk bound sender, or Discord guild/DM channel id"}
         configVersion: {type: integer, description: "Expected version for updates"}
-        tenantKey: {type: string, maxLength: 191, description: "DingTalk CorpId or Discord Guild ID; required on create for those channels, changeable until locked"}
+        tenantKey: {type: string, maxLength: 191, description: "DingTalk CorpId, Discord Guild ID or Slack Team ID (T…); required on create for those channels, changeable until locked"}
         notifyEvents: {type: array, maxItems: 5, items: {type: string, enum: [waiting, succeeded, failed, cancelled, pr_opened]}, description: "Discord default SOP notify events"}
-        shared: {type: boolean, description: "Discord only: expose this bot to other projects' LOOP notification bindings"}
+        shared: {type: boolean, description: "Discord and Slack only: expose this bot to other projects' LOOP notification bindings"}
         publicKey: {type: string, maxLength: 128, description: "Discord Interactions public key hex (optional; interactions_endpoint_url unused)"}
-        allowedChannelIds: {type: array, maxItems: 50, items: {type: string}}
+        allowedChannelIds: {type: array, maxItems: 50, items: {type: string}, description: "Discord/Slack channel allowlist; empty allows every channel. Slack direct messages are always allowed."}
         defaultWorkflowId: {type: string, maxLength: 191}
     BotManualAction:
       type: object
@@ -6183,7 +6188,7 @@ components:
           description: Human-readable reason; a routing block still mentions "routing decision".
         code:
           type: string
-          description: "routing_decision, pending_route, workspace_reclaimed or other refresh block codes"
+          description: "routing_decision, pending_route, workspace_reclaimed, workspace_busy, workspace_restore_failed, workspace_reclaimed_during_refresh or other refresh block codes"
         routedNodes:
           type: array
           items:
@@ -6202,6 +6207,9 @@ components:
         rewindUnavailable:
           type: string
           description: Set when no rewind is offered for a routing block, for example because the run workspace was reclaimed (rewindCandidates is then empty, as in the GET preview).
+        retryAfterMs:
+          type: integer
+          description: Milliseconds to wait before retrying; set with code workspace_busy, mirrored by the Retry-After header.
     Ok:
       type: object
       required: [ok]

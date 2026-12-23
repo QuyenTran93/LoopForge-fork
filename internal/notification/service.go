@@ -288,7 +288,7 @@ func (s *Service) ProcessOne(ctx context.Context) (bool, error) {
 	if !bot.Enabled {
 		return finish("cancelled", "bot is disabled")
 	}
-	if bot.ProjectID != item.ProjectID && !(bot.ChannelKind() == domain.BotChannelDiscord && bot.Shared) {
+	if bot.ProjectID != item.ProjectID && !bot.SharedAcrossProjects() {
 		return finish("cancelled", "notification project mismatch")
 	}
 	reminder := item.EventType == domain.NotificationEventWaitingReminder

@@ -6,6 +6,7 @@ import (
 	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -566,6 +567,13 @@ func (e *Engine) reviveCleanedWorkspaceNow(ctx context.Context, r domain.Run) (d
 	if err := e.restoreCheckpointBeforeExecution(ctx, r); err != nil {
 		return r, err
 	}
+	return e.finishReviveCleanedWorkspace(r)
+}
+
+// finishReviveCleanedWorkspace is the quick tail of reviveCleanedWorkspaceNow
+// once the checkpoint is back on disk: it clears the cleanup marker and drops
+// the stale sandbox handle. The caller holds stateMu.
+func (e *Engine) finishReviveCleanedWorkspace(r domain.Run) (domain.Run, error) {
 	if current, ok := e.repo.RunState(r.ID); ok {
 		r = current
 	}
@@ -1066,20 +1074,160 @@ func (e *Engine) RefreshRunSOP(runID string) error {
 // RefreshRunSOPWith is RefreshRunSOP with options. With RewindTo set, the
 // target node and its descendants are reset for rework first (clearing the
 // routing decisions that block a refresh), the graph is swapped, and the run
-// continues — all under one stateMu hold and lease so the scheduler can never
-// start the target on the old graph. Any failure leaves the run untouched.
+// continues — under one stateMu hold and lease so the scheduler can never
+// start the target on the old graph. Only restoring a reclaimed workspace
+// happens before, outside stateMu (see RefreshRunSOPWithContext). Any failure
+// leaves the run's nodes and LOOP untouched.
 func (e *Engine) RefreshRunSOPWith(runID string, opts RefreshSOPOptions) error {
 	return e.RefreshRunSOPWithContext(context.Background(), runID, opts)
 }
+
+// refreshRewindRestoreTimeout bounds restoring a reclaimed workspace for a
+// rewind+refresh. The restore no longer follows the caller's connection, so a
+// client that gives up (the MCP client stops waiting after 60s) does not abort
+// a multi-repository restore half way; this is its own upper bound instead.
+const refreshRewindRestoreTimeout = 15 * time.Minute
 
 // RefreshRunSOPWithContext is RefreshRunSOPWith with the caller's context. A
 // rewind on a reclaimed run restores the saved workspace checkpoint (reusing
 // the caller's workspace lease, like RetryContext) once the rewind target is
 // validated and before any node is reset; a run without a saved checkpoint is
 // refused with workspace_reclaimed.
+//
+// The restore can take minutes, so it runs in three phases: the request is
+// validated under stateMu, the checkpoint is restored without stateMu on a
+// context detached from the caller's cancellation, and then stateMu is taken
+// again, the run is reloaded and every check is repeated before nodes are
+// reset and the LOOP is swapped. Other runs are never blocked by the restore,
+// and a client that disconnects does not abort it.
 func (e *Engine) RefreshRunSOPWithContext(ctx context.Context, runID string, opts RefreshSOPOptions) error {
+	var restored time.Time
+	if rewindTo := strings.TrimSpace(opts.RewindTo); rewindTo != "" {
+		var err error
+		if restored, err = e.restoreForRefreshRewind(ctx, runID, rewindTo); err != nil {
+			return err
+		}
+	}
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
+	return e.refreshRunSOPLocked(ctx, runID, opts, restored)
+}
+
+// refreshRewindPreflight runs the checks of a rewind+refresh before its
+// restore, in the same order and with the same errors as the locked phase,
+// and takes the run lease so only the owning instance restores. It changes no
+// node or snapshot. The caller holds stateMu.
+func (e *Engine) refreshRewindPreflight(r domain.Run, rewindTo string) (domain.Run, error) {
+	if err := refreshStoppedError(r); err != nil {
+		return r, err
+	}
+	if e.reclaimedWithoutCheckpoint(r) {
+		return r, errWorkspaceReclaimedNoCheckpoint()
+	}
+	if e.executes() {
+		if e.workspaceBlocked(r) {
+			return r, fmt.Errorf("run %s workspace is bound to %s:%s; update the LOOP on the bound instance (or clear this run's workspace binding and retry)", r.ID, r.WorkspaceHost, r.WorkspaceRoot)
+		}
+		var err error
+		if r, err = e.acquireLease(r); err != nil {
+			return r, err
+		}
+	}
+	if err := forbidClosedGongfengIssue(e.repo, r); err != nil {
+		return r, err
+	}
+	latest, ok := latestWorkflowDefinition(e.repo, r.WorkflowID)
+	if !ok {
+		return r, fmt.Errorf("workflow not found")
+	}
+	if r.WorkflowSnapshot.Version == latest.Version && r.WorkflowSnapshot.Revision == latest.Revision {
+		return r, errRefreshUpToDate()
+	}
+	_, err := e.checkRewindCandidate(r, latest, rewindTo)
+	return r, err
+}
+
+func errWorkspaceReclaimedNoCheckpoint() error {
+	return apperr.New(apperr.Conflict, "The run workspace has been reclaimed and has no saved checkpoint, so it cannot rewind before updating its LOOP; rerun from a node first to restore the workspace").With("code", "workspace_reclaimed")
+}
+
+func errRefreshUpToDate() error {
+	return apperr.New(apperr.Conflict, "The run already uses the latest LOOP; rerun from a node instead").With("code", "up_to_date")
+}
+
+// restoreForRefreshRewind is the unlocked restore phase of a rewind+refresh.
+// It validates the rewind under stateMu, then restores a reclaimed run's
+// checkpoint with stateMu released and on a context that ignores the caller's
+// cancellation (keeping its values, such as the actor), unless the caller
+// lends its own workspace lease (see DetachedWorkspaceRestoreContext).
+// It returns the cleanup marker the restore answered, or zero when the run
+// was not reclaimed. A busy workspace is a retryable workspace_busy conflict
+// and is not recorded; any other failed restore is recorded on the run and
+// returned as a workspace_restore_failed conflict. Either way nodes and the
+// LOOP stay unchanged.
+func (e *Engine) restoreForRefreshRewind(ctx context.Context, runID, rewindTo string) (time.Time, error) {
+	e.stateMu.Lock()
+	r, ok := e.repo.RunState(runID)
+	if !ok {
+		e.stateMu.Unlock()
+		return time.Time{}, fmt.Errorf("run not found")
+	}
+	r, err := e.refreshRewindPreflight(r, rewindTo)
+	if err != nil {
+		e.stateMu.Unlock()
+		return time.Time{}, err
+	}
+	e.stateMu.Unlock()
+	cleaned := r.WorkspaceCleanedAt
+	if cleaned.IsZero() {
+		return time.Time{}, nil
+	}
+	// A borrowed caller lease keeps the restore on the caller's context (see
+	// DetachedWorkspaceRestoreContext); otherwise the restore takes its own
+	// lease and only its own bound stops it.
+	restoreCtx, cancel := e.DetachedWorkspaceRestoreContext(ctx, runID, refreshRewindRestoreTimeout)
+	defer cancel()
+	restore := e.restoreCheckpointBeforeExecution
+	if e.refreshRestoreHook != nil {
+		restore = e.refreshRestoreHook
+	}
+	if err := restore(restoreCtx, r); err != nil {
+		if errors.Is(err, repo.ErrWorkspaceInUse) {
+			// Another operation holds the workspace for now: a transient
+			// condition the client retries, not a failed restore, so nothing
+			// is recorded on the run.
+			return time.Time{}, apperr.Newf(apperr.Conflict, "The run workspace is in use, so it could not be restored before rewinding to %s; the LOOP was not updated, retry shortly: %v", rewindTo, err).With("code", domain.WorkspaceErrorBusy).With("retryAfterMs", 2000)
+		}
+		e.recordRefreshRestoreFailure(ctx, runID, rewindTo, err)
+		return time.Time{}, apperr.Newf(apperr.Conflict, "Could not restore the reclaimed run workspace before rewinding to %s, so the LOOP was not updated: %v", rewindTo, err).With("code", "workspace_restore_failed")
+	}
+	return cleaned, nil
+}
+
+// recordRefreshRestoreFailure leaves a visible trace of a failed rewind
+// restore on the run without touching its nodes, LOOP or cleanup marker.
+func (e *Engine) recordRefreshRestoreFailure(ctx context.Context, runID, rewindTo string, cause error) {
+	log.Printf("refresh-sop rewind restore failed for run %s: %v", runID, cause)
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
+	r, ok := e.repo.RunState(runID)
+	if !ok {
+		return
+	}
+	message := fmt.Sprintf("Could not restore the reclaimed workspace before rewinding to %s to update the LOOP: %v", rewindTo, cause)
+	e.decisionEvent(&r, actorOf(ctx), rewindTo, "run.refresh_restore_failed", message)
+	appendControlTelemetry(&r, rewindTo, "run.refresh_restore_failed", message)
+	if err := e.repo.PutRun(r); err != nil {
+		log.Printf("record refresh-sop restore failure for run %s: %v", runID, err)
+		return
+	}
+	e.publish(runID)
+}
+
+// refreshRunSOPLocked is the locked phase of RefreshRunSOPWithContext.
+// restored is the cleanup marker the unlocked phase already restored the
+// workspace for (zero: nothing was restored). The caller holds stateMu.
+func (e *Engine) refreshRunSOPLocked(ctx context.Context, runID string, opts RefreshSOPOptions, restored time.Time) error {
 	r, ok := e.repo.RunState(runID)
 	if !ok {
 		return fmt.Errorf("run not found")
@@ -1090,7 +1238,7 @@ func (e *Engine) RefreshRunSOPWithContext(ctx context.Context, runID string, opt
 	rewindTo := strings.TrimSpace(opts.RewindTo)
 	if rewindTo != "" {
 		if e.reclaimedWithoutCheckpoint(r) {
-			return apperr.New(apperr.Conflict, "The run workspace has been reclaimed and has no saved checkpoint, so it cannot rewind before updating its LOOP; rerun from a node first to restore the workspace").With("code", "workspace_reclaimed")
+			return errWorkspaceReclaimedNoCheckpoint()
 		}
 		if e.executes() && e.workspaceBlocked(r) {
 			return fmt.Errorf("run %s workspace is bound to %s:%s; update the LOOP on the bound instance (or clear this run's workspace binding and retry)", runID, r.WorkspaceHost, r.WorkspaceRoot)
@@ -1115,7 +1263,7 @@ func (e *Engine) RefreshRunSOPWithContext(ctx context.Context, runID string, opt
 	previousVersion, previousRevision := r.WorkflowSnapshot.Version, r.WorkflowSnapshot.Revision
 	if previousVersion == latest.Version && previousRevision == latest.Revision {
 		if rewindTo != "" {
-			return apperr.New(apperr.Conflict, "The run already uses the latest LOOP; rerun from a node instead").With("code", "up_to_date")
+			return errRefreshUpToDate()
 		}
 		return nil
 	}
@@ -1129,11 +1277,22 @@ func (e *Engine) RefreshRunSOPWithContext(ctx context.Context, runID string, opt
 			return err
 		}
 		rewind = &candidate
-		// Restore synchronously before any node is reset, even when the run
-		// would queue, so a failed restore leaves the run exactly as it was
-		// instead of failing later at admission after the rewind was saved.
-		if r, err = e.reviveCleanedWorkspaceNow(ctx, r); err != nil {
-			return err
+		// The checkpoint was restored before any node is reset, even when the
+		// run would queue, so a failed restore leaves the run exactly as it
+		// was instead of failing later at admission after the rewind was saved.
+		// A run reclaimed again since then (or not seen as reclaimed by that
+		// phase) is refused rather than restored while stateMu is held; no
+		// restore failed, so it has its own code.
+		if !r.WorkspaceCleanedAt.IsZero() && (restored.IsZero() || !r.WorkspaceCleanedAt.Equal(restored)) {
+			return apperr.New(apperr.Conflict, "The run workspace was reclaimed again while the LOOP update was being prepared; retry the update").With("code", "workspace_reclaimed_during_refresh")
+		}
+		// After a restore, clear the cleanup marker and drop the stale sandbox
+		// handle even when the marker was already cleared meanwhile, exactly
+		// as the restore used to do under one stateMu hold.
+		if !restored.IsZero() {
+			if r, err = e.finishReviveCleanedWorkspace(r); err != nil {
+				return err
+			}
 		}
 		reset := map[string]bool{}
 		for _, id := range candidate.Resets {

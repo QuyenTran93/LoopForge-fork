@@ -58,6 +58,8 @@ func botChannelName(bot domain.NotificationBot) string {
 		return "DingTalk"
 	case domain.BotChannelDiscord:
 		return "Discord"
+	case domain.BotChannelSlack:
+		return "Slack"
 	default:
 		return "企业微信"
 	}
@@ -102,8 +104,13 @@ func (h *assistantHandlers) generateBotReply(ctx context.Context, bot domain.Not
 	if err != nil {
 		return lang.Text("绑定的平台账号不可用或已失去项目权限，请在平台检查配置。", "The linked platform account is unavailable or cannot access this project. Check your platform settings."), nil
 	}
-	if bot.ChannelKind() == domain.BotChannelDiscord {
+	switch bot.ChannelKind() {
+	case domain.BotChannelDiscord:
 		if reply, handled := h.handleDiscordTask(ctx, bot, conv, item, user); handled {
+			return reply, nil
+		}
+	case domain.BotChannelSlack:
+		if reply, handled := h.handleIMTask(ctx, bot, conv, item, user, h.slackTaskChannel()); handled {
 			return reply, nil
 		}
 	}

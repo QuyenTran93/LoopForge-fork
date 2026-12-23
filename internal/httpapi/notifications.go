@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -272,9 +273,33 @@ func (h *notificationHandlers) save(c *gin.Context, old *domain.NotificationBot)
 		if user, ok := h.requestUser(c.Request, true); ok && user != nil && req.TenantKey != nil && strings.TrimSpace(*req.TenantKey) != "" {
 			bot.TenantExpectedBy = user.ID
 		}
+	} else if channel == domain.BotChannelSlack {
+		if errMsg, code := applySlackBotSave(&bot, old, req.TenantKey, req.AllowedChannelIDs, req.DefaultWorkflowID, req.ChannelWorkflowIDs); errMsg != "" {
+			body := gin.H{"error": errMsg}
+			if code != "" {
+				body["code"] = code
+			}
+			c.JSON(400, body)
+			return
+		}
+		if req.Shared != nil {
+			bot.Shared = *req.Shared
+		}
+		if user, ok := h.requestUser(c.Request, true); ok && user != nil && req.TenantKey != nil && strings.TrimSpace(*req.TenantKey) != "" {
+			bot.TenantExpectedBy = user.ID
+		}
 	} else if req.Shared != nil && *req.Shared {
-		c.JSON(400, gin.H{"error": "Only Discord bots can be shared across projects"})
+		c.JSON(400, gin.H{"error": "Only Discord and Slack bots can be shared across projects"})
 		return
+	}
+	if channel == domain.BotChannelSlack && req.Secret != "" {
+		// One JSON secret {appToken, botToken}; stored in canonical form.
+		creds, err := botinteraction.ParseSlackCredential(req.Secret)
+		if err != nil {
+			c.JSON(400, gin.H{"error": err.Error(), "code": "credential_invalid"})
+			return
+		}
+		req.Secret = creds.Encode()
 	}
 	if req.Model != nil {
 		model, err := normalizeFeatureModel(*req.Model)
@@ -332,6 +357,11 @@ func (h *notificationHandlers) save(c *gin.Context, old *domain.NotificationBot)
 		}
 		if channel == domain.BotChannelDiscord {
 			bot.SecretHint = botinteraction.MaskDiscordToken(req.Secret)
+		}
+		if channel == domain.BotChannelSlack {
+			if creds, err := botinteraction.ParseSlackCredential(req.Secret); err == nil {
+				bot.SecretHint = botinteraction.SlackSecretHint(creds)
+			}
 		}
 	}
 	// A target is accepted only after refreshing the real provider list. Never trust a posted name/type.
@@ -438,7 +468,7 @@ func (h *notificationHandlers) save(c *gin.Context, old *domain.NotificationBot)
 
 // botChannelOpen reports the channels configurable in this release.
 func botChannelOpen(channel string) bool {
-	return channel == domain.BotChannelWeCom || channel == domain.BotChannelFeishu || channel == domain.BotChannelDingTalk || channel == domain.BotChannelDiscord
+	return channel == domain.BotChannelWeCom || channel == domain.BotChannelFeishu || channel == domain.BotChannelDingTalk || channel == domain.BotChannelDiscord || channel == domain.BotChannelSlack
 }
 
 // applyDiscordBotSave validates Discord-specific fields and writes them onto bot.
@@ -466,23 +496,118 @@ func applyDiscordBotSave(bot *domain.NotificationBot, old *domain.NotificationBo
 		bot.PublicKey = pk
 	}
 	if allowedChannels != nil {
-		seen := map[string]struct{}{}
-		out := make([]string, 0, len(*allowedChannels))
-		for _, raw := range *allowedChannels {
-			id := strings.TrimSpace(raw)
-			if id == "" {
-				continue
-			}
-			if len(id) > 32 || strings.ContainsAny(id, " \t\r\n") {
-				return "Discord Channel ID format is invalid", ""
-			}
-			if _, ok := seen[id]; ok {
-				continue
-			}
-			seen[id] = struct{}{}
-			out = append(out, id)
-			if len(out) > 50 {
-				return "Discord allows up to 50 channels", ""
+		out, errMsg := normalizeBotChannelIDs(*allowedChannels, "Discord")
+		if errMsg != "" {
+			return errMsg, ""
+		}
+		bot.AllowedChannelIDs = out
+	}
+	if defaultWorkflowID != nil {
+		wf := strings.TrimSpace(*defaultWorkflowID)
+		if len(wf) > 191 {
+			return "Default SOP ID is too long", ""
+		}
+		bot.DefaultWorkflowID = wf
+	}
+	if channelWorkflowIDs != nil {
+		out, errMsg := normalizeBotChannelWorkflowIDs(channelWorkflowIDs, nil)
+		if errMsg != "" {
+			return errMsg, ""
+		}
+		bot.ChannelWorkflowIDs = out
+	}
+	if notifyEvents != nil {
+		out, errMsg := normalizeDiscordNotifyEvents(*notifyEvents)
+		if errMsg != "" {
+			return errMsg, ""
+		}
+		bot.NotifyEvents = out
+	} else if old == nil && len(bot.NotifyEvents) == 0 {
+		bot.NotifyEvents = []string{"waiting", "succeeded", "failed"}
+	}
+	return "", ""
+}
+
+// normalizeBotChannelIDs trims, de-duplicates and validates a channel
+// allowlist (Discord, Slack): at most 50 ids without whitespace.
+func normalizeBotChannelIDs(raw []string, product string) ([]string, string) {
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		id := strings.TrimSpace(item)
+		if id == "" {
+			continue
+		}
+		if len(id) > 32 || strings.ContainsAny(id, " \t\r\n") {
+			return nil, product + " Channel ID format is invalid"
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+		if len(out) > 50 {
+			return nil, product + " allows up to 50 channels"
+		}
+	}
+	return out, ""
+}
+
+// normalizeBotChannelWorkflowIDs trims and validates a channel → SOP
+// workflow map (Discord, Slack): blank pairs are dropped, at most 50
+// entries. validChannel, when set, adds a channel-specific ID check.
+func normalizeBotChannelWorkflowIDs(raw map[string]string, validChannel func(string) bool) (map[string]string, string) {
+	out := make(map[string]string, len(raw))
+	for ch, wf := range raw {
+		ch, wf = strings.TrimSpace(ch), strings.TrimSpace(wf)
+		if ch == "" || wf == "" {
+			continue
+		}
+		if len(ch) > 32 || len(wf) > 191 || strings.ContainsAny(ch, " \t\r\n") || (validChannel != nil && !validChannel(ch)) {
+			return nil, "Channel to SOP mapping format is invalid"
+		}
+		out[ch] = wf
+		if len(out) > 50 {
+			return nil, "Channels can be mapped to SOP at most 50"
+		}
+	}
+	return out, ""
+}
+
+// slackIDPattern matches Slack App, Team and Channel IDs (upper-case
+// letters and digits).
+var slackIDPattern = regexp.MustCompile(`^[A-Z0-9]{2,32}$`)
+
+// applySlackBotSave validates Slack-specific fields: the App ID (BotID),
+// the Team ID (required on create, immutable once locked), the channel
+// allowlist, the default SOP and the channel → SOP map used by /task. The
+// credential is checked separately.
+func applySlackBotSave(bot *domain.NotificationBot, old *domain.NotificationBot, tenantKey *string, allowedChannels *[]string, defaultWorkflowID *string, channelWorkflowIDs map[string]string) (errMsg, code string) {
+	if !slackIDPattern.MatchString(bot.BotID) || !strings.HasPrefix(bot.BotID, "A") {
+		return "Slack App ID format is invalid (starts with A, from Basic Information)", ""
+	}
+	team := ""
+	if tenantKey != nil {
+		team = strings.TrimSpace(*tenantKey)
+	}
+	switch {
+	case team == "" && old == nil:
+		return "Please fill in the Slack workspace Team ID", "tenant_required"
+	case team != "" && (!slackIDPattern.MatchString(team) || (team[0] != 'T' && team[0] != 'E')):
+		return "Slack Team ID format is invalid (starts with T)", ""
+	case team != "" && old != nil && old.TenantState == domain.BotTenantLocked && team != old.TenantKey:
+		return "The workspace has been confirmed. Please create a new configuration to change the workspace.", "immutable_field"
+	case team != "":
+		bot.TenantExpected = team
+	}
+	if allowedChannels != nil {
+		out, errMsg := normalizeBotChannelIDs(*allowedChannels, "Slack")
+		if errMsg != "" {
+			return errMsg, ""
+		}
+		for _, id := range out {
+			if !slackIDPattern.MatchString(id) {
+				return "Slack Channel ID format is invalid", ""
 			}
 		}
 		bot.AllowedChannelIDs = out
@@ -495,30 +620,11 @@ func applyDiscordBotSave(bot *domain.NotificationBot, old *domain.NotificationBo
 		bot.DefaultWorkflowID = wf
 	}
 	if channelWorkflowIDs != nil {
-		out := make(map[string]string, len(channelWorkflowIDs))
-		for ch, wf := range channelWorkflowIDs {
-			ch, wf = strings.TrimSpace(ch), strings.TrimSpace(wf)
-			if ch == "" || wf == "" {
-				continue
-			}
-			if len(ch) > 32 || len(wf) > 191 || strings.ContainsAny(ch, " \t\r\n") {
-				return "Channel to SOP mapping format is invalid", ""
-			}
-			out[ch] = wf
-			if len(out) > 50 {
-				return "Channels can be mapped to SOP at most 50", ""
-			}
-		}
-		bot.ChannelWorkflowIDs = out
-	}
-	if notifyEvents != nil {
-		out, errMsg := normalizeDiscordNotifyEvents(*notifyEvents)
+		out, errMsg := normalizeBotChannelWorkflowIDs(channelWorkflowIDs, slackIDPattern.MatchString)
 		if errMsg != "" {
 			return errMsg, ""
 		}
-		bot.NotifyEvents = out
-	} else if old == nil && len(bot.NotifyEvents) == 0 {
-		bot.NotifyEvents = []string{"waiting", "succeeded", "failed"}
+		bot.ChannelWorkflowIDs = out
 	}
 	return "", ""
 }

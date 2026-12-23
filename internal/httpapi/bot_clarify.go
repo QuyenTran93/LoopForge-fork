@@ -545,9 +545,10 @@ func (h *assistantHandlers) botClarifyInSession(ctx context.Context, bot domain.
 }
 
 // botClarifyCards reports whether the channel shows clarification cards
-// with buttons (Feishu, WeCom); DingTalk uses text commands.
+// with buttons (Feishu, WeCom); DingTalk and Slack use text commands.
 func botClarifyCards(bot domain.NotificationBot) bool {
-	return bot.ChannelKind() != domain.BotChannelDingTalk
+	kind := bot.ChannelKind()
+	return kind != domain.BotChannelDingTalk && kind != domain.BotChannelSlack
 }
 
 // botClarifyQuoted reports whether a message quotes one of the session's

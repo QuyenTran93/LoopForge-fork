@@ -6050,6 +6050,11 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/BundleItemRef"
+        selectedItems:
+          type: array
+          description: For bundle_mcp_files_forbidden, the denied items the caller selected (not dependencies); exporting without dependencies does not help for these.
+          items:
+            $ref: "#/components/schemas/BundleItemRef"
         findings:
           type: array
           items:

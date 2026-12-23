@@ -126,6 +126,14 @@ const bundle = { formatVersion: 1, kind: 'loopforge.bundle', manifest: { assets:
   env = setup({ lang: 'vi', apiResult: Object.assign(new Error('mcp files'), { code: 'bundle_mcp_files_forbidden', status: 403, body: { items: [{ type: 'mcp', id: 'tracker' }] } }) });
   await env.context.openBundleExportDialog([{ type: 'workflow', id: 'wf' }]);
   assert.match(env.calls.toasts[1][0], /^Tệp chương trình MCP cần quyền sửa: .+ tracker\. Hãy xuất không kèm phụ thuộc/);
+  // A selected MCP keeps its files without dependencies too: no such advice.
+  env = setup({ lang: 'vi', apiResult: Object.assign(new Error('mcp files'), { code: 'bundle_mcp_files_forbidden', status: 403, body: { items: [{ type: 'mcp', id: 'tracker' }], selectedItems: [{ type: 'mcp', id: 'tracker' }] } }) });
+  await env.context.openBundleExportDialog([{ type: 'mcp', id: 'mcp-custom-tracker', name: 'Tracker' }]);
+  assert.match(env.calls.toasts[1][0], /^Tệp chương trình MCP cần quyền sửa: .+ tracker\. Chỉ thành viên sửa được MCP này mới xuất được/);
+  assert.doesNotMatch(env.calls.toasts[1][0], /không kèm phụ thuộc/);
+  env = setup({ lang: 'en', apiResult: Object.assign(new Error('mcp files'), { code: 'bundle_mcp_files_forbidden', status: 403, body: { items: [{ type: 'mcp', id: 'tracker' }], selectedItems: [{ type: 'mcp', id: 'tracker' }] } }) });
+  await env.context.openBundleExportDialog([{ type: 'mcp', id: 'mcp-custom-tracker', name: 'Tracker' }]);
+  assert.doesNotMatch(env.calls.toasts[1][0], /without dependencies/);
   env = setup({ lang: 'vi', apiResult: secretErr });
   await env.context.openBundleExportDialog([{ type: 'workflow', id: 'wf' }]);
   assert.equal(env.calls.dialogs[1].title, 'Gói chứa bí mật dạng văn bản, không thể xuất');

@@ -529,7 +529,7 @@ AI 助手页（`#assistantView`，路由 `#/assistant`）在设置导航「管�
 | 规则 / 技能（`assets.js`） | 页头「导出」（`#exportAssets`）导出当前筛选出的全部卡片；沙箱不显示 | 详情页头「导出」（`data-asset-export`），只读详情也有 |
 | MCP（`mcp.js`） | 已添加卡片操作区「导出」（`data-mcp-export`） | MCP 没有独立详情页 |
 
-导出对话框（`openBundleExportDialog(items)`，`web/app/bundles.js`）复用 `afOpenDialog`：标题「导出资产包」，说明列出前 3 项资产并提示密钥不会导出；`fieldset.bundle-export-options` 内一个默认勾选的「包含依赖」复选框（LOOP 的子 LOOP、节点角色及其规则 / 技能 / MCP）；主按钮「导出」。成功后浏览器下载文件，toast 显示资产数和需重新配置的密钥数。服务端返回 422 `bundle_secret_detected` 时，改为打开一个只有「知道了」的 danger 对话框，按 `类型 ID · 字段（第 N 行）` 列出位置（`.bundle-secret-findings`），不回显密钥本身；其他错误走 toast。与 MCP 文件接口一致，MCP 上传的程序文件只给能编辑该 MCP 的人：闭包里有调用者无法编辑的 MCP 程序文件时返回 403 `bundle_mcp_files_forbidden`，toast 列出这些 MCP 并提示不含依赖导出或请有写权限的成员导出。
+导出对话框（`openBundleExportDialog(items)`，`web/app/bundles.js`）复用 `afOpenDialog`：标题「导出资产包」，说明列出前 3 项资产并提示密钥不会导出；`fieldset.bundle-export-options` 内一个默认勾选的「包含依赖」复选框（LOOP 的子 LOOP、节点角色及其规则 / 技能 / MCP）；主按钮「导出」。成功后浏览器下载文件，toast 显示资产数和需重新配置的密钥数。服务端返回 422 `bundle_secret_detected` 时，改为打开一个只有「知道了」的 danger 对话框，按 `类型 ID · 字段（第 N 行）` 列出位置（`.bundle-secret-findings`），不回显密钥本身；其他错误走 toast。与 MCP 文件接口一致，MCP 上传的程序文件只给能编辑该 MCP 的人：闭包里有调用者无法编辑的 MCP 程序文件时返回 403 `bundle_mcp_files_forbidden`，toast 列出这些 MCP：若它们都只是依赖，提示不含依赖导出或请有写权限的成员导出；若其中有用户自己选中的 MCP（错误体 `selectedItems` 非空），不含依赖也无济于事，只提示请能编辑该 MCP 的成员导出。
 
 ## 实现位置
 

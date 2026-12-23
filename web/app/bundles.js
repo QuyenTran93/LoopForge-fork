@@ -80,7 +80,11 @@ function bundleExportErrorMessage(err){
     case 'bundle_forbidden':return refs
       ?lfT(`没有读取权限：${refs}`,`No read access to: ${refs}`,`Không có quyền đọc: ${refs}`)
       :lfT('没有读取权限','No read access','Không có quyền đọc');
-    case 'bundle_mcp_files_forbidden':return lfT(`MCP 程序文件需要编辑权限：${refs}。可不含依赖导出，或请项目成员导出`,`MCP program files need edit access: ${refs}. Export without dependencies or ask a project writer.`,`Tệp chương trình MCP cần quyền sửa: ${refs}. Hãy xuất không kèm phụ thuộc hoặc nhờ thành viên có quyền ghi.`);
+    // Exporting without dependencies only helps when every denied MCP is a
+    // dependency; a selected MCP carries its program files either way.
+    case 'bundle_mcp_files_forbidden':return (err.body?.selectedItems||[]).length
+      ?lfT(`MCP 程序文件需要编辑权限：${refs}。只有能编辑该 MCP 的成员才能导出其程序文件，请让有写权限的项目成员导出`,`MCP program files need edit access: ${refs}. Only a member who can edit this MCP can export its program files; ask a project writer.`,`Tệp chương trình MCP cần quyền sửa: ${refs}. Chỉ thành viên sửa được MCP này mới xuất được tệp chương trình của nó; hãy nhờ thành viên có quyền ghi.`)
+      :lfT(`MCP 程序文件需要编辑权限：${refs}。可不含依赖导出，或请项目成员导出`,`MCP program files need edit access: ${refs}. Export without dependencies or ask a project writer.`,`Tệp chương trình MCP cần quyền sửa: ${refs}. Hãy xuất không kèm phụ thuộc hoặc nhờ thành viên có quyền ghi.`);
     case 'bundle_item_not_found':return refs
       ?lfT(`资产不存在：${refs}`,`Asset not found: ${refs}`,`Không tìm thấy tài sản: ${refs}`)
       :lfT('资产不存在','Asset not found','Không tìm thấy tài sản');

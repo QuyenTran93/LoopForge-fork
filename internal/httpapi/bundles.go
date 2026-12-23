@@ -6,6 +6,7 @@ import (
 	"mime"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -64,11 +65,7 @@ func (h *bundleHandlers) export(c *gin.Context) {
 	// MCP program files are only served to callers who can edit the server
 	// (see editableMCP); a read-only caller must not get them via a bundle.
 	if denied := h.mcpProgramFilesDenied(c, src); len(denied) > 0 {
-		bundleError(c, http.StatusForbidden, &domain.BundleError{
-			Code:    domain.BundleErrMCPFilesForbidden,
-			Message: "MCP program files need edit access to the MCP server: " + bundleItemList(denied) + "; export without dependencies or ask a project writer",
-			Items:   denied,
-		})
+		bundleError(c, http.StatusForbidden, mcpFilesForbidden(denied, src.Roots))
 		return
 	}
 	// Refuse oversized exports before reading any file content. The size
@@ -199,6 +196,29 @@ func (h *bundleHandlers) mcpProgramFilesDenied(c *gin.Context, src domain.Bundle
 		out = append(out, domain.BundleItemRef{Type: domain.BundleAssetMCP, ID: domain.BundleMCPID(server)})
 	}
 	return out
+}
+
+// mcpFilesForbidden builds the 403 for MCP program files the caller cannot
+// edit. Exporting without dependencies only helps when every denied MCP is a
+// dependency; a selected MCP carries its files either way, so then the only
+// way out is a member who can edit it.
+func mcpFilesForbidden(denied, roots []domain.BundleItemRef) *domain.BundleError {
+	var selected []domain.BundleItemRef
+	for _, ref := range denied {
+		if slices.Contains(roots, ref) {
+			selected = append(selected, ref)
+		}
+	}
+	advice := "; export without dependencies or ask a project writer"
+	if len(selected) > 0 {
+		advice = "; only a member who can edit the MCP server can export its program files, ask a project writer"
+	}
+	return &domain.BundleError{
+		Code:          domain.BundleErrMCPFilesForbidden,
+		Message:       "MCP program files need edit access to the MCP server: " + bundleItemList(denied) + advice,
+		Items:         denied,
+		SelectedItems: selected,
+	}
 }
 
 func (h *bundleHandlers) respondBundleError(c *gin.Context, err error) {

@@ -346,14 +346,28 @@ func TestBundleExportMCPProgramFilesNeedEditAccess(t *testing.T) {
 	if err := env.s.PutMCPFiles("mcp-custom-tracker-project-proj-confidential", []repo.SkillFileInput{{Path: "server.js", Content: program, Mode: 0o755}}); err != nil {
 		t.Fatal(err)
 	}
-	for _, body := range []string{
-		`{"items":[{"type":"workflow","id":"wf-main"}]}`,
-		`{"items":[{"type":"mcp","id":"mcp-custom-tracker-project-proj-confidential"}]}`,
+	tracker := domain.BundleItemRef{Type: "mcp", ID: "tracker"}
+	for _, tc := range []struct {
+		body     string
+		selected bool
+	}{
+		{`{"items":[{"type":"workflow","id":"wf-main"}]}`, false},
+		{`{"items":[{"type":"mcp","id":"mcp-custom-tracker-project-proj-confidential"}]}`, true},
+		{`{"items":[{"type":"mcp","id":"mcp-custom-tracker-project-proj-confidential"}],"includeDependencies":false}`, true},
 	} {
+		body := tc.body
 		w := env.export("viewer", body)
 		be := decodeBundleError(t, w)
-		if w.Code != http.StatusForbidden || be.Code != domain.BundleErrMCPFilesForbidden || len(be.Items) != 1 || be.Items[0] != (domain.BundleItemRef{Type: "mcp", ID: "tracker"}) {
+		if w.Code != http.StatusForbidden || be.Code != domain.BundleErrMCPFilesForbidden || len(be.Items) != 1 || be.Items[0] != tracker {
 			t.Fatalf("viewer %s: %d %s", body, w.Code, w.Body.String())
+		}
+		// Advising "export without dependencies" only makes sense when the
+		// denied MCP is a dependency, not the selected item itself.
+		if gotSelected := len(be.SelectedItems) == 1 && be.SelectedItems[0] == tracker; gotSelected != tc.selected {
+			t.Fatalf("viewer %s: selectedItems = %v, want selected=%v", body, be.SelectedItems, tc.selected)
+		}
+		if advises := strings.Contains(be.Message, "export without dependencies"); advises == tc.selected {
+			t.Fatalf("viewer %s: message %q (selected=%v)", body, be.Message, tc.selected)
 		}
 		if strings.Contains(w.Body.String(), base64.StdEncoding.EncodeToString(program)) {
 			t.Fatal("error body leaks the program file")

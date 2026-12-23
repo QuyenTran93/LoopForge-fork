@@ -210,11 +210,14 @@ func sha256Hex(raw []byte) string {
 
 // BundleError is a bundle failure with a stable code.
 type BundleError struct {
-	Code     string                 `json:"code"`
-	Message  string                 `json:"error"`
-	Items    []BundleItemRef        `json:"items,omitempty"`
-	Findings []BundleSecretFinding  `json:"findings,omitempty"`
-	Details  []BundleMismatchDetail `json:"details,omitempty"`
+	Code    string          `json:"code"`
+	Message string          `json:"error"`
+	Items   []BundleItemRef `json:"items,omitempty"`
+	// SelectedItems is the part of Items the caller selected (bundle roots),
+	// as opposed to dependencies pulled in by the closure.
+	SelectedItems []BundleItemRef        `json:"selectedItems,omitempty"`
+	Findings      []BundleSecretFinding  `json:"findings,omitempty"`
+	Details       []BundleMismatchDetail `json:"details,omitempty"`
 }
 
 func (e *BundleError) Error() string { return e.Message }

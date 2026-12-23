@@ -326,16 +326,19 @@ func TestBundleExportGenericTemplateAndMCPRoot(t *testing.T) {
 // bundles_export stays a public operation (MCP clients, OpenAPI) but is kept
 // out of the assistant's always-allowed read tools: one call can return up
 // to 64 MiB into the model context.
+// The import tools carry the same 64 MiB bundle and follow the same rule.
 func TestBundleExportIsNotAnAssistantReadTool(t *testing.T) {
-	if slices.Contains(agentflowAssistantReadToolNames(), "bundles_export") {
-		t.Fatal("bundles_export is offered as an assistant read tool")
-	}
-	for _, exec := range []assistantExecMode{{}, {AutoWrite: true}} {
-		if assistantPlatformToolAllowed(exec, "bundles_export") {
-			t.Fatalf("assistant may call bundles_export with %+v", exec)
+	for _, tool := range []string{"bundles_export", "bundles_import_preview", "bundles_import"} {
+		if slices.Contains(agentflowAssistantReadToolNames(), tool) {
+			t.Fatalf("%s is offered as an assistant read tool", tool)
 		}
-		if slices.Contains(agentflowAssistantWriteToolNames(exec), "bundles_export") {
-			t.Fatalf("bundles_export in write tools with %+v", exec)
+		for _, exec := range []assistantExecMode{{}, {AutoWrite: true}} {
+			if assistantPlatformToolAllowed(exec, tool) {
+				t.Fatalf("assistant may call %s with %+v", tool, exec)
+			}
+			if slices.Contains(agentflowAssistantWriteToolNames(exec), tool) {
+				t.Fatalf("%s in write tools with %+v", tool, exec)
+			}
 		}
 	}
 }

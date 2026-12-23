@@ -240,8 +240,10 @@ func TestImportBundleSharedLOOPNeedsSharedSandbox(t *testing.T) {
 	if !plan.OK || !plan.Writes.Agents[0].Def.Shared {
 		t.Fatalf("plan = %+v", plan.Items)
 	}
-	if _, err := s.ImportBundle(plan.Writes); err == nil {
-		t.Fatal("a shared LOOP on a private sandbox must fail")
+	_, err := s.ImportBundle(plan.Writes)
+	var be *domain.BundleError
+	if !errors.As(err, &be) || be.Code != domain.BundleErrImportInvalid {
+		t.Fatalf("a shared LOOP on a private sandbox must fail validation: %v", err)
 	}
 	if _, ok := s.Agent("a1"); ok {
 		t.Fatal("rolled back")
@@ -304,5 +306,71 @@ func TestBundleTargetStateReadsTarget(t *testing.T) {
 	personal := s.BundleTargetState([]domain.BundleItemRef{{Type: "mcp", ID: "jira"}}, BundleTargetOptions{ProjectID: "pB", MCPScope: domain.BundleMCPScopePersonal, UserID: 7})
 	if personal.MCPOwner != "7" || personal.Existing[domain.BundleItemRef{Type: "mcp", ID: "jira"}].ID != "mcp-jira-me" {
 		t.Fatalf("personal = %+v", personal)
+	}
+}
+
+// Storage failures are not validation errors: they stay plain errors so the
+// handler answers 500, and nothing is written.
+func TestImportBundleStorageFailureIsNotAValidationError(t *testing.T) {
+	s := importTestStore(t)
+	plan := planImport(t, s, importTestBundle(t, nil), nil, nil)
+	if !plan.OK {
+		t.Fatalf("plan = %+v", plan.Items)
+	}
+	if err := s.DB.Exec("DROP TABLE skills").Error; err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.ImportBundle(plan.Writes)
+	var be *domain.BundleError
+	if err == nil || errors.As(err, &be) {
+		t.Fatalf("storage failure = %v (%+v)", err, be)
+	}
+	if _, ok := s.Rule("r1"); ok {
+		t.Fatal("rules written before the failure must be rolled back")
+	}
+	if err := bundleImportError(domain.BundleItemRef{Type: "rule", ID: "r1"}, errors.New("rules write: disk full")); errors.As(err, &be) {
+		t.Fatalf("plain write error mapped to %+v", be)
+	}
+}
+
+// A global rule may only bind LOOPs its project can run, as on a rule save.
+func TestImportBundleValidatesGlobalRuleBindings(t *testing.T) {
+	s := importTestStore(t)
+	if err := s.PutProject(domain.Project{ID: "pX", Name: "X"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "wf-private", Name: "P", ProjectID: "pX", SandboxProfileID: TestNativeSandboxID}); err != nil {
+		t.Fatal(err)
+	}
+	// Export keeps only bindings inside the bundle; a hand-edited bundle can
+	// carry others. The planner reports them missing; the transaction still
+	// refuses to write them.
+	b := importTestBundle(t, nil)
+	b.Assets.Rules[0].Global = true
+	b.Assets.Rules[0].WorkflowIDs = []string{"wf", "wf-private"}
+	plan := planImport(t, s, b, nil, nil)
+	if plan.OK {
+		t.Fatalf("plan = %+v", plan.Items)
+	}
+	before := importTableCounts(t, s)
+	_, err := s.ImportBundle(plan.Writes)
+	var be *domain.BundleError
+	if !errors.As(err, &be) || be.Code != domain.BundleErrImportInvalid || be.Items[0].ID != "r1" {
+		t.Fatalf("err = %v", err)
+	}
+	after := importTableCounts(t, s)
+	for table, n := range before {
+		if after[table] != n {
+			t.Errorf("%s rows %d -> %d after a failed import", table, n, after[table])
+		}
+	}
+	if err := s.ValidateRuleWorkflowBindings(domain.RuleDefinition{ID: "r", ProjectID: "pB", Global: true, WorkflowIDs: []string{"wf-private"}}); err == nil {
+		t.Fatal("a private LOOP of another project must be rejected")
+	}
+	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "wf-private", Name: "P", ProjectID: "pX", Shared: true, SandboxProfileID: TestNativeSandboxID, Revision: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ValidateRuleWorkflowBindings(domain.RuleDefinition{ID: "r", ProjectID: "pB", Global: true, WorkflowIDs: []string{"wf-private"}}); err != nil {
+		t.Fatalf("a shared LOOP may be bound: %v", err)
 	}
 }

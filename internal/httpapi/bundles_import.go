@@ -3,12 +3,15 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/engine"
 	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 
@@ -116,7 +119,7 @@ func (h *bundleHandlers) planImport(c *gin.Context) (domain.BundleImportRequest,
 		if asset.Shared && !req.Target.Shared {
 			blocker, err := h.bundleUnshareBlocker(ref)
 			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				h.respondBundleImportError(c, err)
 				return req, domain.BundleImportPlan{}, false
 			}
 			asset.UnshareBlocker = blocker
@@ -136,6 +139,17 @@ func (h *bundleHandlers) planImport(c *gin.Context) (domain.BundleImportRequest,
 		h.bundleImportSandbox(c, req.Target, &state)
 	}
 	plan := domain.PlanBundleImport(req.Bundle, state, req.Decisions, req.Secrets)
+	// The save checks that need the remapped definitions and the store run on
+	// the planned writes; their failures re-plan as invalid items.
+	if invalid := h.bundleWriteChecks(plan.Writes, state); len(invalid) > 0 {
+		for ref, msg := range invalid {
+			state.Invalid[ref] = msg
+		}
+		plan = domain.PlanBundleImport(req.Bundle, state, req.Decisions, req.Secrets)
+	}
+	for i := range plan.Writes.Workflows {
+		engine.NormalizeWorkflowRoutingEdgeIDs(&plan.Writes.Workflows[i].Def)
+	}
 	for i := range plan.Writes.Agents {
 		// Same normalization as a role save; errors were reported above.
 		if bundleBuiltInOrDefaultExecutor(plan.Writes.Agents[i].Def) {
@@ -143,6 +157,85 @@ func (h *bundleHandlers) planImport(c *gin.Context) (domain.BundleImportRequest,
 		}
 	}
 	return req, plan, true
+}
+
+// bundleWriteChecks applies the checks of a LOOP save and a rule save to the
+// planned writes, as the target will see them after the import: LOOP
+// definition, DAG, routing, failure routes, sandbox sharing and role scopes,
+// and the LOOP bindings of global rules.
+func (h *bundleHandlers) bundleWriteChecks(w domain.BundleImportWrites, state domain.BundleTargetState) map[domain.BundleItemRef]string {
+	invalid := map[domain.BundleItemRef]string{}
+	agents := map[string]domain.AgentDefinition{}
+	for _, a := range w.Agents {
+		agents[a.Def.ID] = a.Def
+	}
+	loops := map[string]bool{}
+	for _, wf := range w.Workflows {
+		loops[wf.Def.ID] = true
+	}
+	for _, item := range w.Workflows {
+		if err := h.bundleWorkflowCheck(item.Def, agents, state.SandboxError == ""); err != nil {
+			invalid[item.Ref] = err.Error()
+		}
+	}
+	for _, item := range w.Rules {
+		if err := bundleRuleBindingsCheck(h.repo, item.Def, loops); err != nil {
+			invalid[item.Ref] = err.Error()
+		}
+	}
+	return invalid
+}
+
+func (h *bundleHandlers) bundleWorkflowCheck(def domain.WorkflowDefinition, agents map[string]domain.AgentDefinition, sandboxChosen bool) error {
+	def.Nodes = slices.Clone(def.Nodes)
+	def.Edges = slices.Clone(def.Edges)
+	if sandboxChosen {
+		if err := h.repo.ValidateWorkflowWrite(def, def.Status == "published"); err != nil {
+			return err
+		}
+		if err := h.repo.ValidateWorkflowSharing(def); err != nil {
+			return err
+		}
+	}
+	engine.NormalizeWorkflowRoutingEdgeIDs(&def)
+	if err := engine.ValidateWorkflowRoutingWithAgents(h.repo, def, agents); err != nil {
+		return err
+	}
+	if def.ID != engine.BaselineAlignWorkflowID {
+		if err := domain.ValidateWorkflowRejectTargets(def); err != nil {
+			return err
+		}
+	}
+	// Roles written by the import belong to the target project; the stored
+	// ones must be the project's own or shared, as on a LOOP save.
+	stored := def
+	stored.Nodes = stored.Nodes[:0:0]
+	for _, node := range def.Nodes {
+		if _, pending := agents[node.AgentID]; node.Type == "agent" && pending {
+			continue
+		}
+		stored.Nodes = append(stored.Nodes, node)
+	}
+	return h.repo.ValidateWorkflowAgentScopes(stored)
+}
+
+// bundleRuleBindingsCheck is the rule save check (normalizeGlobalRule) for an
+// imported rule: each bound LOOP is one the import writes into the rule's
+// project, or a stored LOOP the project can run.
+func bundleRuleBindingsCheck(st *repo.Store, v domain.RuleDefinition, loops map[string]bool) error {
+	for _, id := range v.WorkflowIDs {
+		if loops[id] {
+			continue
+		}
+		wf, ok := st.Workflow(id)
+		if !ok {
+			return fmt.Errorf("LOOP %q does not exist in the target", id)
+		}
+		if !wf.Generic && wf.ProjectID != v.ProjectID && !wf.Shared {
+			return fmt.Errorf("LOOP %q is not in the target project and is not shared", id)
+		}
+	}
+	return nil
 }
 
 // bundleBuiltInOrDefaultExecutor reports whether a role uses a built-in CLI

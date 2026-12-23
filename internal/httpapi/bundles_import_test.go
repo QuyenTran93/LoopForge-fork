@@ -287,8 +287,8 @@ func TestBundleImportForbiddenOverwriteAndSkip(t *testing.T) {
 			t.Fatalf("agent = %+v", item)
 		}
 	}
-	// Skip everything that already exists, rename the LOOP: the new LOOP
-	// points at the existing role.
+	// Skip everything that already exists, rename the LOOP. The existing
+	// assets are private to proj-confidential, so proj-b cannot reuse them.
 	decisions = map[string]domain.BundleImportDecision{
 		"agent/agent-dev":   {Action: domain.BundleActionSkip},
 		"workflow/wf-child": {Action: domain.BundleActionRename, NewID: "wf-child-b"},
@@ -296,6 +296,23 @@ func TestBundleImportForbiddenOverwriteAndSkip(t *testing.T) {
 		"skill/skill-tool":  {Action: domain.BundleActionSkip},
 	}
 	w := env.post("admin", "/api/bundles/import", importBody(t, b, target, decisions, nil))
+	if w.Code != http.StatusConflict {
+		t.Fatalf("skip of private assets: %d %s", w.Code, w.Body.String())
+	}
+	for _, item := range decodeBlockedPlan(t, w).Items {
+		if item.Status == domain.BundleImportSkip {
+			t.Fatalf("a private asset of another project was skipped onto: %+v", item)
+		}
+	}
+	if _, ok := env.s.Workflow("wf-child-b"); ok {
+		t.Fatal("a blocked import wrote the LOOP")
+	}
+	// Once shared, the existing assets resolve in proj-b: the new LOOP points
+	// at the existing role.
+	if err := env.s.ShareAgent("agent-dev"); err != nil {
+		t.Fatal(err)
+	}
+	w = env.post("admin", "/api/bundles/import", importBody(t, b, target, decisions, nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("commit: %d %s", w.Code, w.Body.String())
 	}
@@ -445,11 +462,11 @@ func TestBundleImportValidatesRolesLikeASave(t *testing.T) {
 	b.Assets.Agents[0].ExecutorID, b.Assets.Agents[0].Model, b.Assets.Agents[0].Effort = "codex", "gpt-5", "not-a-level"
 	b = resealBundle(t, b)
 	target := domain.BundleImportTarget{ProjectID: "proj-b"}
-	// The role ID is taken globally: import it as a copy.
+	// The IDs are taken by private assets of another project: import copies.
 	decisions := map[string]domain.BundleImportDecision{
 		"agent/agent-dev":  {Action: domain.BundleActionRename, NewID: "agent-dev-b"},
-		"rule/rule-style":  {Action: domain.BundleActionSkip},
-		"skill/skill-tool": {Action: domain.BundleActionSkip},
+		"rule/rule-style":  {Action: domain.BundleActionRename, NewID: "rule-style-b"},
+		"skill/skill-tool": {Action: domain.BundleActionRename, NewID: "skill-tool-b"},
 	}
 	before := catalogRowCounts(t, env.s)
 	w := env.post("owner", "/api/bundles/import", importBody(t, b, target, decisions, nil))
@@ -484,4 +501,96 @@ func TestBundleImportValidatesRolesLikeASave(t *testing.T) {
 	if stored, ok := env.s.Agent("agent-dev-b"); !ok || stored.ProjectID != "proj-b" || stored.ExecutionRunnerID != "" {
 		t.Fatalf("stored = %+v", stored)
 	}
+}
+
+func bundlePlanItem(t *testing.T, plan domain.BundleImportPlan, typ, id string) domain.BundleImportItem {
+	t.Helper()
+	for _, item := range plan.Items {
+		if item.Type == typ && item.ID == id {
+			return item
+		}
+	}
+	t.Fatalf("no plan item %s/%s in %+v", typ, id, plan.Items)
+	return domain.BundleImportItem{}
+}
+
+// The preview runs the checks of a LOOP save and a rule save, so a commit
+// never fails on them after an ok preview: routing, sandbox sharing and the
+// LOOP bindings of global rules.
+func TestBundleImportPreviewRunsSaveChecks(t *testing.T) {
+	env := newBundleTestEnv(t)
+	env.importTargetProject("proj-b")
+	rename := map[string]domain.BundleImportDecision{"workflow/wf-child": {Action: domain.BundleActionRename, NewID: "wf-child-b"}}
+	target := domain.BundleImportTarget{ProjectID: "proj-b", AutoSelectSandbox: true}
+
+	// Routing: an invalid join rule fails the LOOP save routing validator.
+	b := env.exportBundle(`{"items":[{"type":"workflow","id":"wf-child"}]}`)
+	b.Assets.Workflows[0].Nodes[0].JoinRule = "bogus"
+	b = resealBundle(t, b)
+	before := catalogRowCounts(t, env.s)
+	plan := decodePlan(t, env.post("owner", "/api/bundles/import/preview", importBody(t, b, target, rename, nil)))
+	if wf := bundlePlanItem(t, plan, domain.BundleAssetWorkflow, "wf-child"); plan.OK || wf.Status != domain.BundleImportInvalid || !strings.Contains(strings.Join(wf.Reasons, ";"), "joinRule") {
+		t.Fatalf("routing: ok=%v %+v", plan.OK, wf)
+	}
+	w := env.post("owner", "/api/bundles/import", importBody(t, b, target, rename, nil))
+	if w.Code != http.StatusConflict {
+		t.Fatalf("routing commit: %d %s", w.Code, w.Body.String())
+	}
+	if after := catalogRowCounts(t, env.s); !mapsEqual(before, after) {
+		t.Fatalf("rows changed: %v -> %v", before, after)
+	}
+
+	// Sharing: a shared LOOP cannot use a private sandbox.
+	if err := env.s.PutSandbox(domain.SandboxProfile{ID: "sb-b-private", Name: "B private", ProjectID: "proj-b", Driver: "native"}); err != nil {
+		t.Fatal(err)
+	}
+	b = env.exportBundle(`{"items":[{"type":"workflow","id":"wf-child"}]}`)
+	shared := domain.BundleImportTarget{ProjectID: "proj-b", Shared: true, SandboxProfileID: "sb-b-private"}
+	all := map[string]domain.BundleImportDecision{
+		"workflow/wf-child": {Action: domain.BundleActionRename, NewID: "wf-child-b"},
+		"agent/agent-dev":   {Action: domain.BundleActionRename, NewID: "agent-dev-b"},
+		"rule/rule-style":   {Action: domain.BundleActionRename, NewID: "rule-style-b"},
+		"skill/skill-tool":  {Action: domain.BundleActionRename, NewID: "skill-tool-b"},
+	}
+	plan = decodePlan(t, env.post("owner", "/api/bundles/import/preview", importBody(t, b, shared, all, nil)))
+	if wf := bundlePlanItem(t, plan, domain.BundleAssetWorkflow, "wf-child"); plan.OK || wf.Status != domain.BundleImportInvalid || !strings.Contains(strings.Join(wf.Reasons, ";"), "shared sandboxes") {
+		t.Fatalf("sharing: ok=%v %+v", plan.OK, wf)
+	}
+	shared.SandboxProfileID, shared.AutoSelectSandbox = "", true
+	if plan = decodePlan(t, env.post("owner", "/api/bundles/import/preview", importBody(t, b, shared, all, nil))); !plan.OK {
+		t.Fatalf("shared LOOP with an automatic sandbox: %+v", plan.Items)
+	}
+
+	// Global rule: a binding to another project's private LOOP (only in a
+	// hand-edited bundle; export keeps bindings inside the bundle) is refused.
+	b = env.exportBundle(`{"items":[{"type":"rule","id":"rule-style"}]}`)
+	b.Assets.Rules[0].Global = true
+	b.Assets.Rules[0].WorkflowIDs = []string{"wf-main"}
+	b = resealBundle(t, b)
+	ruleRename := map[string]domain.BundleImportDecision{"rule/rule-style": {Action: domain.BundleActionRename, NewID: "rule-style-b"}}
+	plan = decodePlan(t, env.post("owner", "/api/bundles/import/preview", importBody(t, b, target, ruleRename, nil)))
+	if rule := bundlePlanItem(t, plan, domain.BundleAssetRule, "rule-style"); plan.OK || (rule.Status != domain.BundleImportInvalid && rule.Status != domain.BundleImportMissing) || !strings.Contains(strings.Join(rule.Reasons, ";"), "wf-main") {
+		t.Fatalf("global rule: ok=%v %+v", plan.OK, rule)
+	}
+	// A non-global rule drops the bindings instead.
+	b.Assets.Rules[0].Global = false
+	b = resealBundle(t, b)
+	if w := env.post("owner", "/api/bundles/import", importBody(t, b, target, ruleRename, nil)); w.Code != http.StatusOK {
+		t.Fatalf("non-global rule: %d %s", w.Code, w.Body.String())
+	}
+	if rule, _ := env.s.Rule("rule-style-b"); len(rule.WorkflowIDs) != 0 {
+		t.Fatalf("rule bindings = %v", rule.WorkflowIDs)
+	}
+}
+
+func mapsEqual(a, b map[string]int64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
 }

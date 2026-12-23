@@ -3443,6 +3443,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BundleError"
+        "500":
+          description: Storage failure while reading the target (bundle_import_failed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
   /api/bundles/import:
     post:
       tags: [Assets]

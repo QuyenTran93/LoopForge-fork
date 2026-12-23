@@ -179,7 +179,7 @@ curl -u "$AGENTFLOW_USER:$AGENTFLOW_PASS" \
 
 ### `POST /mcp`
 
-无状态 JSON-RPC 2.0 MCP 入口，请求体最大 4 MiB，支持协议版本 `2024-11-05`、`2025-03-26`、`2025-06-18`，其他版本回落到 `2025-06-18`。支持：
+无状态 JSON-RPC 2.0 MCP 入口，请求体最大 72 MiB（可容纳 64 MiB 的 `bundles_import` 资产包），支持协议版本 `2024-11-05`、`2025-03-26`、`2025-06-18`，其他版本回落到 `2025-06-18`。支持：
 
 - `initialize`、`ping`
 - `tools/list`、`tools/call`

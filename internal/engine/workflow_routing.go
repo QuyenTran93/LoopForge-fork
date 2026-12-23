@@ -576,6 +576,26 @@ func ValidateWorkflowRoutingWithStore(st *repo.Store, wf domain.WorkflowDefiniti
 	})
 }
 
+// ValidateWorkflowRoutingWithAgents is ValidateWorkflowRoutingWithStore for a
+// LOOP whose roles may not be stored yet (a bundle import): roles in pending
+// are used before the stored ones.
+func ValidateWorkflowRoutingWithAgents(st *repo.Store, wf domain.WorkflowDefinition, pending map[string]domain.AgentDefinition) error {
+	return validateRoutingWithArtifacts(wf, func(wf domain.WorkflowDefinition, node domain.WorkflowNode) []domain.ArtifactContract {
+		contracts := append([]domain.ArtifactContract(nil), node.ArtifactOutputs...)
+		if node.Type != "agent" {
+			return contracts
+		}
+		role, ok := pending[node.AgentID]
+		if !ok {
+			role, ok = workflowAgent(st, wf, node.AgentID)
+		}
+		if ok {
+			contracts = mergeArtifactContracts(role.ArtifactOutputs, node.ArtifactOutputs)
+		}
+		return contracts
+	})
+}
+
 // NormalizeWorkflowRoutingEdgeIDs assigns deterministic IDs to legacy edges
 // that lack one, and disambiguates duplicate IDs within a routing source.
 // Existing unique IDs are preserved verbatim.

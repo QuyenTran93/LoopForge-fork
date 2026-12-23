@@ -3,6 +3,7 @@ package repo
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"agentflow/internal/domain"
@@ -143,8 +144,10 @@ func bundleMCPInScope(s domain.MCPServerDefinition, state domain.BundleTargetSta
 // skills (with files), agents, then LOOPs (nested before parents). Overwrites
 // archive the previous content as a definition revision (kind rule, skill or
 // mcp here; agents and LOOPs through PutAgent/putWorkflow). Any failure rolls
-// back every definition, file and revision; validation failures return a
-// BundleError with code BundleErrImportInvalid naming the asset.
+// back every definition, file and revision. Validation failures return a
+// BundleError with code BundleErrImportInvalid naming the asset; a target
+// that changed since the plan returns BundleErrConflict; storage failures are
+// returned as plain errors (a server error, not a client one).
 func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleImportResult, error) {
 	var result domain.BundleImportResult
 	err := r.DB.Transaction(func(tx *gorm.DB) error {
@@ -164,6 +167,12 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 		}
 		written := map[string]struct{}{}
 		for _, item := range w.MCPServers {
+			if err := bundleValidateFiles(item.Ref, item.Files, domain.MCPFileMaxBytes); err != nil {
+				return err
+			}
+			if strings.Contains(string(mustJSON(item.Def)), "${bundle-secret:") {
+				return bundleInvalidWrite(item.Ref, errors.New("unresolved bundle secret placeholder"))
+			}
 			if err := catalog.importBundleMCP(item, written); err != nil {
 				return bundleImportError(item.Ref, err)
 			}
@@ -187,6 +196,9 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 			if err := bundleImportFresh(item.Ref, item.Overwrite, catalog.skillExists(item.Def.ID)); err != nil {
 				return err
 			}
+			if err := bundleValidateFiles(item.Ref, item.Files, domain.SkillFileMaxBytes); err != nil {
+				return err
+			}
 			if err := catalog.importBundleSkill(item); err != nil {
 				return bundleImportError(item.Ref, err)
 			}
@@ -197,7 +209,14 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 				return err
 			}
 			if err := domain.ValidateVerificationGates(item.Def.Verification); err != nil {
-				return bundleImportError(item.Ref, err)
+				return bundleInvalidWrite(item.Ref, err)
+			}
+			{
+				def := item.Def
+				def.Hooks = slices.Clone(def.Hooks) // normalizing must not touch the plan
+				if err := normalizeAgentDefinition(&def); err != nil {
+					return bundleInvalidWrite(item.Ref, err)
+				}
 			}
 			if err := catalog.PutAgentWithSharing(item.Def); err != nil {
 				return bundleImportError(item.Ref, err)
@@ -209,6 +228,12 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 				return bundleImportError(item.Ref, err)
 			}
 			record(item.Ref, item.Def.ID, "", "workflow", item.Overwrite)
+		}
+		// Rule LOOP bindings resolve once every LOOP of the bundle is written.
+		for _, item := range w.Rules {
+			if err := catalog.ValidateRuleWorkflowBindings(item.Def); err != nil {
+				return bundleInvalidWrite(item.Ref, err)
+			}
 		}
 		return nil
 	})
@@ -231,21 +256,63 @@ func bundleImportFresh(ref domain.BundleItemRef, overwrite, exists bool) error {
 	return &domain.BundleError{Code: domain.BundleErrConflict, Message: ref.String() + ": the target changed during the import; preview again", Items: []domain.BundleItemRef{ref}}
 }
 
+// bundleImportError maps a write failure: BundleErrors pass through, a target
+// changed since the plan is a conflict, anything else is a storage failure
+// kept as a plain error so the handler answers 500 without its text.
 func bundleImportError(ref domain.BundleItemRef, err error) error {
-	if _, ok := err.(*domain.BundleError); ok {
+	var be *domain.BundleError
+	if errors.As(err, &be) {
 		return err
 	}
 	if errors.Is(err, ErrMCPServerChanged) || errors.Is(err, ErrMCPImportDuplicateID) {
 		return &domain.BundleError{Code: domain.BundleErrConflict, Message: ref.String() + ": " + err.Error(), Items: []domain.BundleItemRef{ref}}
 	}
+	return fmt.Errorf("import %s: %w", ref.String(), err)
+}
+
+// bundleInvalidWrite reports an asset that failed a validation check.
+func bundleInvalidWrite(ref domain.BundleItemRef, err error) error {
 	return &domain.BundleError{Code: domain.BundleErrImportInvalid, Message: ref.String() + ": " + err.Error(), Items: []domain.BundleItemRef{ref}}
+}
+
+// bundleValidateFiles applies the file checks of the skill and MCP file
+// writers before anything is stored.
+func bundleValidateFiles(ref domain.BundleItemRef, files []domain.BundleImportFile, limit int64) error {
+	for _, f := range files {
+		if err := domain.ValidateRelativeFilePath(f.Path); err != nil {
+			return bundleInvalidWrite(ref, err)
+		}
+		if int64(len(f.Content)) > limit {
+			return bundleInvalidWrite(ref, fmt.Errorf("file %s exceeds the %d byte limit", f.Path, limit))
+		}
+	}
+	return nil
+}
+
+// ValidateRuleWorkflowBindings applies the rule save rule to LOOP bindings:
+// only a global rule keeps them, and each must be a LOOP the rule's project
+// can run (its own, a shared LOOP or a generic template).
+func (r *CatalogRepo) ValidateRuleWorkflowBindings(v domain.RuleDefinition) error {
+	if !v.Global {
+		if len(v.WorkflowIDs) > 0 {
+			return errors.New("only a global rule can bind LOOPs")
+		}
+		return nil
+	}
+	for _, id := range v.WorkflowIDs {
+		wf, ok := r.Workflow(strings.TrimSpace(id))
+		if !ok {
+			return fmt.Errorf("LOOP %q does not exist", id)
+		}
+		if !wf.Generic && wf.ProjectID != v.ProjectID && !wf.Shared {
+			return fmt.Errorf("LOOP %q is not in the rule's project and is not shared", id)
+		}
+	}
+	return nil
 }
 
 func (r *CatalogRepo) importBundleMCP(item domain.BundleImportWrite[domain.MCPServerDefinition], written map[string]struct{}) error {
 	def := item.Def
-	if strings.Contains(string(mustJSON(def)), "${bundle-secret:") {
-		return fmt.Errorf("unresolved bundle secret placeholder")
-	}
 	def.FileRefs = []domain.MCPFileRef{}
 	change := MCPServerChange{Definition: def}
 	if item.Overwrite {
@@ -291,10 +358,8 @@ func (r *CatalogRepo) importBundleWorkflow(item domain.BundleImportWrite[domain.
 	if exists {
 		def.Revision = old.Revision
 	}
-	if def.Shared {
-		if err := r.ValidateWorkflowSharing(def); err != nil {
-			return err
-		}
+	if err := r.validateBundleWorkflow(def); err != nil {
+		return bundleInvalidWrite(item.Ref, err)
 	}
 	if def.Status == "published" {
 		def.PublishedRevision = 0
@@ -309,6 +374,23 @@ func (r *CatalogRepo) importBundleWorkflow(item domain.BundleImportWrite[domain.
 		def.Version = 0 // keep the stored release number of a draft
 	}
 	return r.putWorkflow(def, false)
+}
+
+// validateBundleWorkflow runs the repo-side checks of a LOOP save on an
+// imported LOOP: definition and sandbox, sharing, role scopes and
+// notification bindings. Routing checks need the engine and run while
+// planning.
+func (r *CatalogRepo) validateBundleWorkflow(def domain.WorkflowDefinition) error {
+	if err := r.ValidateWorkflowWrite(def, def.Status == "published"); err != nil {
+		return err
+	}
+	if err := r.ValidateWorkflowSharing(def); err != nil {
+		return err
+	}
+	if err := r.ValidateWorkflowAgentScopes(def); err != nil {
+		return err
+	}
+	return r.validateWorkflowNotifications(def)
 }
 
 func bundleFileInputs(files []domain.BundleImportFile) []SkillFileInput {

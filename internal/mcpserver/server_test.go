@@ -282,6 +282,14 @@ func TestRemoteInvokerReturnsBundleSizedResponse(t *testing.T) {
 	}
 }
 
+// A JSON-RPC request can carry a full-size bundle to bundles_import, as the
+// REST route accepts it.
+func TestRequestCapHoldsBundleImport(t *testing.T) {
+	if maxRequestBytes <= domain.BundleMaxBytes {
+		t.Fatalf("request cap %d does not hold the bundle cap %d", maxRequestBytes, domain.BundleMaxBytes)
+	}
+}
+
 // A body longer than the cap is an error, never a truncated body.
 func TestReadLimitedDetectsTruncation(t *testing.T) {
 	if raw, err := readLimited(strings.NewReader("12345"), 5); err != nil || string(raw) != "12345" {

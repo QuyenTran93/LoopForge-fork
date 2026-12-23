@@ -134,6 +134,7 @@ func TestPlanBundleImportConflictAndDecisions(t *testing.T) {
 	state := planTestState()
 	agentRef := BundleItemRef{BundleAssetAgent, "a1"}
 	state.Existing[agentRef] = BundleTargetAsset{ID: "a1", ProjectID: "pB", Writable: true, Definition: AgentDefinition{ID: "a1", Name: "Old"}}
+	state.Available[agentRef] = true
 
 	plan := PlanBundleImport(b, state, nil, nil)
 	if plan.OK || planItem(t, plan, BundleAssetAgent, "a1").Status != BundleImportConflict {
@@ -318,6 +319,7 @@ func TestPlanBundleImportMissingDependencies(t *testing.T) {
 	// A skipped asset's dependencies are not checked.
 	state = planTestState()
 	state.Existing[BundleItemRef{BundleAssetAgent, "a1"}] = BundleTargetAsset{ID: "a1", ProjectID: "pB"}
+	state.Available[BundleItemRef{BundleAssetAgent, "a1"}] = true
 	if plan := PlanBundleImport(b, state, map[string]BundleImportDecision{"agent/a1": {Action: BundleActionSkip}}, nil); !plan.OK {
 		t.Fatalf("skipped agent: %+v", plan.Items)
 	}
@@ -480,5 +482,39 @@ func TestPlanBundleImportValidatesRoles(t *testing.T) {
 	}
 	if b.Assets.Workflows[0].Nodes[0].ExecutionRunnerID != "runner-src" {
 		t.Fatal("planning must not modify the bundle")
+	}
+}
+
+func TestPlanBundleImportSkipNeedsVisibleTargetAsset(t *testing.T) {
+	b := planTestBundle(t)
+	state := planTestState()
+	ref := BundleItemRef{BundleAssetAgent, "a1"}
+	// a1 exists in another project and is not shared: not visible in pB.
+	state.Existing[ref] = BundleTargetAsset{ID: "a1", ProjectID: "pOther", Writable: true, Definition: AgentDefinition{ID: "a1", Name: "Other"}}
+	decisions := map[string]BundleImportDecision{"agent/a1": {Action: BundleActionSkip}}
+	plan := PlanBundleImport(b, state, decisions, nil)
+	if plan.OK || planItem(t, plan, BundleAssetAgent, "a1").Status != BundleImportForbidden {
+		t.Fatalf("skip of an invisible asset must be forbidden: %+v", plan.Items)
+	}
+	state.Existing[ref] = BundleTargetAsset{ID: "a1", ProjectID: "pOther", Shared: true}
+	state.Available[ref] = true
+	if plan := PlanBundleImport(b, state, decisions, nil); !plan.OK || planItem(t, plan, BundleAssetAgent, "a1").Status != BundleImportSkip {
+		t.Fatalf("skip of a shared asset: %+v", plan.Items)
+	}
+}
+
+func TestPlanBundleImportRuleBindingsOnlyForGlobalRules(t *testing.T) {
+	b := planTestBundle(t)
+	b.Assets.Rules[0].Global = false
+	b.Assets.Rules[0].WorkflowIDs = []string{"wf"}
+	plan := PlanBundleImport(b, planTestState(), nil, nil)
+	if len(plan.Writes.Rules) != 1 || len(plan.Writes.Rules[0].Def.WorkflowIDs) != 0 {
+		t.Fatalf("a non-global rule drops LOOP bindings: %+v", plan.Writes.Rules)
+	}
+	b.Assets.Rules[0].Global = true
+	b.Assets.Rules[0].WorkflowIDs = []string{" wf ", "wf", ""}
+	plan = PlanBundleImport(b, planTestState(), nil, nil)
+	if got := plan.Writes.Rules[0].Def.WorkflowIDs; len(got) != 1 || got[0] != "wf" {
+		t.Fatalf("global rule bindings = %v", got)
 	}
 }

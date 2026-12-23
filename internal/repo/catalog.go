@@ -101,6 +101,26 @@ func (r *CatalogRepo) Agent(id string) (domain.AgentDefinition, bool) {
 }
 
 func (r *CatalogRepo) PutAgent(v domain.AgentDefinition) error {
+	if err := normalizeAgentDefinition(&v); err != nil {
+		return err
+	}
+	v.UpdatedAt = time.Now().UTC()
+	v.Rules = normalizeRefs(v.Rules, "rules/")
+	v.Skills = normalizeRefs(v.Skills, "skills/")
+	if old, ok := r.Agent(v.ID); ok {
+		v.ProjectID = domain.KeepCatalogProjectID(v.ProjectID, old.ProjectID)
+		if err := r.snapshotRevision("agent", old.ID, old.Name, old.Version, 0, old); err != nil {
+			return err
+		}
+	}
+	return upsert(r.DB, "agents", map[string]any{
+		"id": v.ID, "name": v.Name, "payload": mustJSON(v), "updated_at": timePtr(v.UpdatedAt),
+	})
+}
+
+// normalizeAgentDefinition validates a role definition before it is stored
+// and fills the loop and hook defaults.
+func normalizeAgentDefinition(v *domain.AgentDefinition) error {
 	if strings.TrimSpace(v.ID) == "" || strings.TrimSpace(v.Name) == "" {
 		return errors.New("agent id and name are required")
 	}
@@ -156,18 +176,7 @@ func (r *CatalogRepo) PutAgent(v domain.AgentDefinition) error {
 			return fmt.Errorf("agent hook %q timeoutSec must be between 1 and 600", hook.ID)
 		}
 	}
-	v.UpdatedAt = time.Now().UTC()
-	v.Rules = normalizeRefs(v.Rules, "rules/")
-	v.Skills = normalizeRefs(v.Skills, "skills/")
-	if old, ok := r.Agent(v.ID); ok {
-		v.ProjectID = domain.KeepCatalogProjectID(v.ProjectID, old.ProjectID)
-		if err := r.snapshotRevision("agent", old.ID, old.Name, old.Version, 0, old); err != nil {
-			return err
-		}
-	}
-	return upsert(r.DB, "agents", map[string]any{
-		"id": v.ID, "name": v.Name, "payload": mustJSON(v), "updated_at": timePtr(v.UpdatedAt),
-	})
+	return nil
 }
 
 // ---------- Rules / Skills / MCP servers ----------
@@ -748,32 +757,10 @@ func (r *CatalogRepo) publishStoredWorkflow(id string) (domain.WorkflowDefinitio
 }
 
 func (r *CatalogRepo) putWorkflow(v domain.WorkflowDefinition, publishing bool) error {
-	if strings.TrimSpace(v.ID) == "" || strings.TrimSpace(v.Name) == "" {
-		return errors.New("workflow id and name are required")
-	}
-	if err := domain.ValidateWorkflowPreparation(v); err != nil {
-		return err
-	}
-	if err := domain.ValidateWorkflowKnowledge(v); err != nil {
-		return err
-	}
-	if err := domain.ValidateWorkflowMetricStages(v); err != nil {
-		return err
-	}
-	if err := domain.ValidateWorkflowApprovers(v); err != nil {
+	if err := r.ValidateWorkflowWrite(v, publishing); err != nil {
 		return err
 	}
 	v = normalizeWorkflowDefinition(v)
-	if publishing || v.Status == "published" {
-		if err := domain.ValidateWorkflowDAG(v); err != nil {
-			return err
-		}
-	}
-	if !v.AutoSelectSandbox {
-		if _, ok := r.Sandbox(v.SandboxProfileID); !ok {
-			return fmt.Errorf("sandbox profile %q not found", v.SandboxProfileID)
-		}
-	}
 	now := time.Now().UTC()
 	old, ok := r.storedWorkflow(v.ID)
 	switch {
@@ -1265,6 +1252,39 @@ func normalizeSandboxProfile(profile domain.SandboxProfile) domain.SandboxProfil
 		profile.ReadOnlyRootFS = false
 	}
 	return profile
+}
+
+// ValidateWorkflowWrite runs the definition checks a LOOP write applies
+// before storing: required fields, preparation, knowledge, metric stages,
+// approvers, the DAG of a published LOOP and the bound sandbox.
+func (r *CatalogRepo) ValidateWorkflowWrite(v domain.WorkflowDefinition, publishing bool) error {
+	if strings.TrimSpace(v.ID) == "" || strings.TrimSpace(v.Name) == "" {
+		return errors.New("workflow id and name are required")
+	}
+	if err := domain.ValidateWorkflowPreparation(v); err != nil {
+		return err
+	}
+	if err := domain.ValidateWorkflowKnowledge(v); err != nil {
+		return err
+	}
+	if err := domain.ValidateWorkflowMetricStages(v); err != nil {
+		return err
+	}
+	if err := domain.ValidateWorkflowApprovers(v); err != nil {
+		return err
+	}
+	v = normalizeWorkflowDefinition(v)
+	if publishing || v.Status == "published" {
+		if err := domain.ValidateWorkflowDAG(v); err != nil {
+			return err
+		}
+	}
+	if !v.AutoSelectSandbox {
+		if _, ok := r.Sandbox(v.SandboxProfileID); !ok {
+			return fmt.Errorf("sandbox profile %q not found", v.SandboxProfileID)
+		}
+	}
+	return nil
 }
 
 func normalizeWorkflowDefinition(workflow domain.WorkflowDefinition) domain.WorkflowDefinition {

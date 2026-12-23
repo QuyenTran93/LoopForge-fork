@@ -283,6 +283,9 @@ func bundleAssetRefs(asset any) []BundleItemRef {
 			out = append(out, BundleItemRef{BundleAssetMCP, strings.TrimSpace(key)})
 		}
 	case RuleDefinition:
+		if !v.Global {
+			break // a rule save drops the bindings of a non-global rule
+		}
 		for _, id := range v.WorkflowIDs {
 			out = append(out, BundleItemRef{BundleAssetWorkflow, strings.TrimSpace(id)})
 		}
@@ -473,9 +476,14 @@ func (p *bundlePlanner) classify(ref BundleItemRef) {
 		}
 	case d.Action == BundleActionSkip:
 		item.Status = BundleImportSkip
-		if !exists && !reserved {
+		switch {
+		case !exists && !reserved:
 			item.Status = BundleImportMissing
 			reason("skip needs an existing %s %s in the target", ref.Type, ref.ID)
+		case !reserved && ref.Type != BundleAssetMCP && !p.state.Available[ref]:
+			// MCP servers are matched in the target scope already.
+			item.Status = BundleImportForbidden
+			reason("the existing %s %s belongs to another project and is not shared; rename it instead", ref.Type, ref.ID)
 		}
 	case d.Action == BundleActionRename:
 		item.Status = BundleImportRename
@@ -791,6 +799,7 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 			w.MCPServers = append(w.MCPServers, BundleImportWrite[MCPServerDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old, Files: files(ref)})
 		case RuleDefinition:
 			v.ProjectID, v.Shared = target, p.state.Shared
+			v.WorkflowIDs = bundleRuleWorkflowIDs(v)
 			old, _ := prev.(RuleDefinition)
 			w.Rules = append(w.Rules, BundleImportWrite[RuleDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old})
 		case SkillDefinition:
@@ -822,6 +831,23 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 		w.Workflows = append(w.Workflows, BundleImportWrite[WorkflowDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old})
 	}
 	return w, reqs
+}
+
+// bundleRuleWorkflowIDs normalizes rule LOOP bindings like a rule save: only
+// a global rule keeps them, trimmed and without duplicates.
+func bundleRuleWorkflowIDs(v RuleDefinition) []string {
+	if !v.Global {
+		return nil
+	}
+	seen := map[string]bool{}
+	ids := make([]string, 0, len(v.WorkflowIDs))
+	for _, raw := range v.WorkflowIDs {
+		if id := strings.TrimSpace(raw); id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // warnings re-runs the export secret scan on the bundle (import only warns).

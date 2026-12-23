@@ -22,7 +22,8 @@ import (
 // bundleHandlers owns catalog bundle export (and later import).
 type bundleHandlers struct{ *deps }
 
-// bundleExportMaxItems bounds one export request.
+// bundleExportMaxItems bounds one export request. Keep in sync with
+// BUNDLE_EXPORT_MAX_ITEMS in web/app/bundles.js and maxItems in openapi.yaml.
 const bundleExportMaxItems = 200
 
 type bundleExportRequest struct {

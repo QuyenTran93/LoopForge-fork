@@ -3,6 +3,10 @@
 // only asks for the dependency option, downloads the JSON and lists secret
 // locations when the server refuses with bundle_secret_detected.
 const BUNDLE_FILE_SUFFIX='.loopforge-bundle.json';
+// Matches bundleExportMaxItems in internal/httpapi/bundles.go: the server
+// rejects larger requests, so bulk exports (e.g. every rule in the list) are
+// stopped here with a clear message instead of a generic 400.
+const BUNDLE_EXPORT_MAX_ITEMS=200;
 function bundleTypeLabel(type){
   return ({agent:lfT('角色','Role','Vai trò'),workflow:'LOOP',rule:lfT('规则','Rule','Quy tắc'),skill:lfT('技能','Skill','Skill'),mcp:'MCP'})[type]||type;
 }
@@ -17,6 +21,10 @@ function bundleFileName(items,bundle){
 async function openBundleExportDialog(items,opts={}){
   const list=(items||[]).filter(item=>item&&item.type&&item.id);
   if(!list.length)return null;
+  if(list.length>BUNDLE_EXPORT_MAX_ITEMS){
+    toast(lfT(`一次最多导出 ${BUNDLE_EXPORT_MAX_ITEMS} 项资产，当前选择了 ${list.length} 项。请先搜索筛选后再导出。`,`At most ${BUNDLE_EXPORT_MAX_ITEMS} assets can be exported at once; ${list.length} are selected. Filter the list first, then export.`,`Mỗi lần chỉ xuất tối đa ${BUNDLE_EXPORT_MAX_ITEMS} tài sản; đang chọn ${list.length}. Hãy lọc danh sách trước rồi xuất.`),'err');
+    return null;
+  }
   const choice=await afOpenDialog(modal=>{
     $('#confirmTitle').textContent=lfT('导出资产包','Export bundle','Xuất gói tài sản');
     const head=list.slice(0,3);

@@ -172,6 +172,18 @@ const bundle = { formatVersion: 1, kind: 'loopforge.bundle', manifest: { assets:
   await env.context.exportBundle([{ type: 'workflow', id: 'wf' }], true);
   assert.equal(env.calls.api.length, 2);
 
+  // More than the server limit (bundleExportMaxItems=200): no dialog, no request, a clear message.
+  const many = Array.from({ length: 201 }, (_, i) => ({ type: 'rule', id: 'r' + i }));
+  env = setup({ lang: 'en', apiResult: bundle });
+  assert.equal(await env.context.openBundleExportDialog(many), null);
+  assert.equal(env.calls.dialogs.length, 0);
+  assert.equal(env.calls.api.length, 0);
+  assert.deepEqual(env.calls.toasts[0], ['At most 200 assets can be exported at once; 201 are selected. Filter the list first, then export.', 'err']);
+  // Exactly at the limit still exports.
+  env = setup({ apiResult: bundle });
+  await env.context.openBundleExportDialog(many.slice(0, 200));
+  assert.equal(env.calls.api[0][1].items.length, 200);
+
   assert.equal(env.context.bundleFileName([{ id: 'x', name: '  ../a b  ' }]), 'a-b.loopforge-bundle.json');
   console.log('bundles export ok');
 })().catch(err => { console.error(err); process.exit(1); });

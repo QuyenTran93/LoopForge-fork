@@ -19,7 +19,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// bundleHandlers owns catalog bundle export (and later import).
+// bundleHandlers owns catalog bundle export and import (bundles_import.go).
 type bundleHandlers struct{ *deps }
 
 // bundleExportMaxItems bounds one export request. Keep in sync with
@@ -260,7 +260,7 @@ func (h *bundleHandlers) respondBundleError(c *gin.Context, err error) {
 		status = http.StatusNotFound
 	case domain.BundleErrForbidden, domain.BundleErrMCPFilesForbidden:
 		status = http.StatusForbidden
-	case domain.BundleErrSecretDetected:
+	case domain.BundleErrSecretDetected, domain.BundleErrImportInvalid:
 		status = http.StatusUnprocessableEntity
 	case domain.BundleErrTooLarge:
 		status = http.StatusRequestEntityTooLarge

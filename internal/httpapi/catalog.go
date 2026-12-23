@@ -1433,6 +1433,24 @@ func (h *catalogHandlers) workflows(c *gin.Context) {
 	}
 }
 
+// selectWorkflowSandbox applies an explicit sandbox choice for a LOOP copied
+// into projectID (LOOP clone, bundle import): autoSelectSandbox wins, else the
+// profile must exist and be visible in projectID. chosen is false when the
+// caller chose neither; ok is false when the chosen profile is unusable.
+func selectWorkflowSandbox(st *repo.Store, projectID, profileID string, auto bool) (id string, autoSelect, chosen, ok bool) {
+	if auto {
+		return "", true, true, true
+	}
+	if profileID == "" {
+		return "", false, false, true
+	}
+	profile, found := st.Sandbox(profileID)
+	if !found || !domain.CatalogVisible(profile.ProjectID, profile.Shared, projectID) {
+		return "", false, true, false
+	}
+	return profile.ID, false, true, true
+}
+
 // requireWorkflowSandbox 校验固定沙箱：标识必填且档案必须存在。
 // 校验失败时已写好 400 响应，调用方直接返回即可。
 func (h *catalogHandlers) requireWorkflowSandbox(c *gin.Context, wf domain.WorkflowDefinition) (domain.SandboxProfile, bool) {
@@ -1681,15 +1699,11 @@ func (h *catalogHandlers) workflow(c *gin.Context) {
 		if !h.requireProjectWriter(c, req.ProjectID, taken.ProjectID) {
 			return
 		}
-		if req.AutoSelectSandbox {
-			v.AutoSelectSandbox, v.SandboxProfileID = true, ""
-		} else if req.SandboxProfileID != "" {
-			profile, ok := h.repo.Sandbox(req.SandboxProfileID)
-			if !ok || !domain.CatalogVisible(profile.ProjectID, profile.Shared, req.ProjectID) {
-				c.JSON(http.StatusBadRequest, map[string]string{"error": lang.Text("所选运行沙箱已不可用，请刷新后重新选择。", "The selected sandbox is no longer available. Refresh and pick another one.")})
-				return
-			}
-			v.AutoSelectSandbox, v.SandboxProfileID = false, profile.ID
+		if profileID, auto, chosen, ok := selectWorkflowSandbox(h.repo, req.ProjectID, req.SandboxProfileID, req.AutoSelectSandbox); !ok {
+			c.JSON(http.StatusBadRequest, map[string]string{"error": lang.Text("所选运行沙箱已不可用，请刷新后重新选择。", "The selected sandbox is no longer available. Refresh and pick another one.")})
+			return
+		} else if chosen {
+			v.AutoSelectSandbox, v.SandboxProfileID = auto, profileID
 		} else if v.Generic && !v.AutoSelectSandbox {
 			v.SandboxProfileID = h.genericTemplateSandbox(v.SandboxProfileID, req.ProjectID)
 		}

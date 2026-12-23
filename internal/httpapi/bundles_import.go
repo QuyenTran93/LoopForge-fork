@@ -1,0 +1,234 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"agentflow/internal/domain"
+	"agentflow/internal/locale"
+	"agentflow/internal/repo"
+
+	"github.com/gin-gonic/gin"
+)
+
+// bundleImportBodyLimit bounds an import request: the 64 MiB bundle plus
+// room for target, decisions and secrets.
+const bundleImportBodyLimit = domain.BundleMaxBytes + 1<<20
+
+type bundleImportBody struct {
+	Bundle    json.RawMessage                        `json:"bundle"`
+	Target    domain.BundleImportTarget              `json:"target"`
+	Decisions map[string]domain.BundleImportDecision `json:"decisions"`
+	Secrets   map[string]string                      `json:"secrets"`
+}
+
+// bundleImportBlocked is the 409 body of a commit whose plan is not OK.
+type bundleImportBlocked struct {
+	Code  string                  `json:"code"`
+	Error string                  `json:"error"`
+	Plan  domain.BundleImportPlan `json:"plan"`
+}
+
+// importPreview answers POST /api/bundles/import/preview: the import plan,
+// without writing anything.
+func (h *bundleHandlers) importPreview(c *gin.Context) {
+	_, plan, ok := h.planImport(c)
+	if !ok {
+		return
+	}
+	c.JSON(http.StatusOK, plan)
+}
+
+// importCommit answers POST /api/bundles/import. It recomputes the plan from
+// the same body and writes it in one transaction only when nothing blocks it.
+func (h *bundleHandlers) importCommit(c *gin.Context) {
+	_, plan, ok := h.planImport(c)
+	if !ok {
+		return
+	}
+	if !plan.OK {
+		c.JSON(http.StatusConflict, bundleImportBlocked{
+			Code:  domain.BundleErrImportBlocked,
+			Error: "the import has unresolved conflicts, missing dependencies or forbidden items; see plan.items",
+			Plan:  plan,
+		})
+		return
+	}
+	result, err := h.repo.ImportBundle(plan.Writes)
+	if err != nil {
+		h.respondBundleImportError(c, err)
+		return
+	}
+	result.Skipped = []domain.BundleImportResultItem{}
+	for _, item := range plan.Items {
+		if item.Status == domain.BundleImportSkip {
+			result.Skipped = append(result.Skipped, domain.BundleImportResultItem{Type: item.Type, ID: item.ID, TargetID: item.TargetID, StoredID: item.StoredID})
+		}
+	}
+	result.Requirements, result.Warnings = plan.Requirements, plan.Warnings
+	c.JSON(http.StatusOK, result)
+}
+
+// planImport decodes and verifies the request, checks access to the target
+// and builds the plan. It writes the error response and returns false on
+// failure.
+func (h *bundleHandlers) planImport(c *gin.Context) (domain.BundleImportRequest, domain.BundleImportPlan, bool) {
+	var body bundleImportBody
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, bundleImportBodyLimit)
+	if err := json.NewDecoder(c.Request.Body).Decode(&body); err != nil {
+		var limit *http.MaxBytesError
+		if errors.As(err, &limit) {
+			bundleError(c, http.StatusRequestEntityTooLarge, bundleTooLarge())
+		} else {
+			bundleError(c, http.StatusBadRequest, bundleInvalid("invalid request body: "+err.Error()))
+		}
+		return domain.BundleImportRequest{}, domain.BundleImportPlan{}, false
+	}
+	if len(body.Bundle) > domain.BundleMaxBytes {
+		bundleError(c, http.StatusRequestEntityTooLarge, bundleTooLarge())
+		return domain.BundleImportRequest{}, domain.BundleImportPlan{}, false
+	}
+	req := domain.BundleImportRequest{Target: body.Target, Decisions: body.Decisions, Secrets: body.Secrets}
+	if len(body.Bundle) == 0 || string(body.Bundle) == "null" {
+		bundleError(c, http.StatusBadRequest, bundleInvalid("bundle is required"))
+		return req, domain.BundleImportPlan{}, false
+	}
+	if err := json.Unmarshal(body.Bundle, &req.Bundle); err != nil {
+		bundleError(c, http.StatusBadRequest, bundleInvalid("invalid bundle: "+err.Error()))
+		return req, domain.BundleImportPlan{}, false
+	}
+	if err := domain.VerifyBundle(req.Bundle); err != nil {
+		h.respondBundleImportError(c, err)
+		return req, domain.BundleImportPlan{}, false
+	}
+	opts, ok := h.importTarget(c, &req)
+	if !ok {
+		return req, domain.BundleImportPlan{}, false
+	}
+	opts.MCPIDs = domain.BundleImportMCPIDs(req.Bundle, req.Decisions, opts.MCPScope, mcpOwnerKey(opts))
+	state := h.repo.BundleTargetState(domain.BundleImportCandidates(req.Bundle, req.Decisions), opts)
+	for ref, asset := range state.Existing {
+		asset.Writable = h.bundleAssetWritable(c, ref, asset)
+		state.Existing[ref] = asset
+	}
+	if len(req.Bundle.Assets.Workflows) > 0 {
+		h.bundleImportSandbox(c, req.Target, &state)
+	}
+	return req, domain.PlanBundleImport(req.Bundle, state, req.Decisions, req.Secrets), true
+}
+
+func mcpOwnerKey(opts repo.BundleTargetOptions) string {
+	if opts.MCPScope == domain.BundleMCPScopePersonal {
+		return bundleUserKey(opts.UserID)
+	}
+	return opts.ProjectID
+}
+
+func bundleUserKey(id int64) string { return strconv.FormatInt(id, 10) }
+
+// importTarget validates the target scope and the caller's write access to
+// it. A project target needs a project writer; the personal MCP scope needs a
+// signed-in user and only applies to MCP servers.
+func (h *bundleHandlers) importTarget(c *gin.Context, req *domain.BundleImportRequest) (repo.BundleTargetOptions, bool) {
+	t := &req.Target
+	t.ProjectID = strings.TrimSpace(t.ProjectID)
+	t.MCPScope = strings.TrimSpace(t.MCPScope)
+	if t.MCPScope == "" {
+		t.MCPScope = domain.BundleMCPScopeProject
+	}
+	opts := repo.BundleTargetOptions{ProjectID: t.ProjectID, Shared: t.Shared, MCPScope: t.MCPScope, UserID: h.bundleCallerID(c)}
+	switch t.MCPScope {
+	case domain.BundleMCPScopeProject:
+	case domain.BundleMCPScopePersonal:
+		if opts.UserID <= 0 {
+			bundleError(c, http.StatusBadRequest, bundleInvalid("target.mcpScope personal needs a signed-in user"))
+			return opts, false
+		}
+	default:
+		bundleError(c, http.StatusBadRequest, bundleInvalid("target.mcpScope must be project or personal"))
+		return opts, false
+	}
+	a := req.Bundle.Assets
+	onlyPersonalMCP := t.MCPScope == domain.BundleMCPScopePersonal && len(a.Agents)+len(a.Workflows)+len(a.Rules)+len(a.Skills) == 0
+	if t.ProjectID == "" {
+		if !onlyPersonalMCP {
+			bundleError(c, http.StatusBadRequest, bundleInvalid("target.projectId is required"))
+			return opts, false
+		}
+		return opts, true
+	}
+	if _, found := h.repo.Project(t.ProjectID); !found {
+		bundleError(c, http.StatusNotFound, &domain.BundleError{Code: domain.BundleErrItemNotFound, Message: projectNotFoundMessage})
+		return opts, false
+	}
+	if !h.bundleProjectWritable(c, t.ProjectID) {
+		bundleError(c, http.StatusForbidden, &domain.BundleError{Code: domain.BundleErrForbidden,
+			Message: "only project members, project owners or platform administrators can import into the project"})
+		return opts, false
+	}
+	return opts, true
+}
+
+// bundleProjectWritable is requireProjectWriter without writing a response.
+func (h *bundleHandlers) bundleProjectWritable(c *gin.Context, projectID string) bool {
+	if !authRequired() || h.isPlatformAdmin(c.Request) {
+		return true
+	}
+	user, ok := h.requestUser(c.Request, true)
+	if !ok {
+		return true
+	}
+	return h.projectWriterAllowed(c, projectID, user.ID)
+}
+
+// bundleAssetWritable reports whether the caller may overwrite an existing
+// target asset: MCP servers through the MCP edit rule, platform-wide assets
+// only by administrators, project assets by project writers.
+func (h *bundleHandlers) bundleAssetWritable(c *gin.Context, ref domain.BundleItemRef, asset domain.BundleTargetAsset) bool {
+	if ref.Type == domain.BundleAssetMCP {
+		server, _ := asset.Definition.(domain.MCPServerDefinition)
+		return h.mcpServerEditable(c, server)
+	}
+	if strings.TrimSpace(asset.ProjectID) == "" {
+		return !authRequired() || h.isPlatformAdmin(c.Request)
+	}
+	return h.bundleProjectWritable(c, asset.ProjectID)
+}
+
+// bundleImportSandbox sets the sandbox imported LOOPs use, with the LOOP
+// clone rule: autoSelectSandbox, or a profile visible in the target project.
+func (h *bundleHandlers) bundleImportSandbox(c *gin.Context, t domain.BundleImportTarget, state *domain.BundleTargetState) {
+	lang := locale.Request(c.Request)
+	id, auto, chosen, ok := selectWorkflowSandbox(h.repo, t.ProjectID, t.SandboxProfileID, t.AutoSelectSandbox)
+	switch {
+	case !ok:
+		chosenID := strings.TrimSpace(t.SandboxProfileID)
+		state.SandboxError = lang.Text("所选运行沙箱 "+chosenID+" 在目标项目中不可用", "sandbox profile "+chosenID+" is not available in the target project")
+	case !chosen:
+		state.SandboxError = lang.Text("请选择运行沙箱（target.sandboxProfileId）或自动选择（target.autoSelectSandbox）", "choose target.sandboxProfileId or target.autoSelectSandbox for the imported LOOPs")
+	default:
+		state.SandboxProfileID, state.AutoSelectSandbox = id, auto
+	}
+}
+
+func bundleInvalid(msg string) *domain.BundleError {
+	return &domain.BundleError{Code: domain.BundleErrInvalidRequest, Message: msg}
+}
+
+func (h *bundleHandlers) respondBundleImportError(c *gin.Context, err error) {
+	var be *domain.BundleError
+	if !errors.As(err, &be) {
+		log.Printf("bundle import failed: %v", err)
+		lang := locale.Request(c.Request)
+		bundleError(c, http.StatusInternalServerError, &domain.BundleError{
+			Code:    domain.BundleErrImportFailed,
+			Message: lang.Text("服务器错误，无法导入资产包。未写入任何内容。", "Could not import the bundle because of a server error. Nothing was written."),
+		})
+		return
+	}
+	h.respondBundleError(c, be)
+}

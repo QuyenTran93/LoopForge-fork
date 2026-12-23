@@ -3384,6 +3384,141 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BundleError"
+  /api/bundles/import/preview:
+    post:
+      tags: [Assets]
+      operationId: previewBundleImport
+      summary: Preview importing a loopforge.bundle (dry-run)
+      description: >-
+        Writes nothing. Verifies the bundle (format, checksum, asset and file
+        hashes), checks write access to target.projectId and classifies every
+        asset: create (not in the target), conflict (the ID, or for MCP the
+        key in the target MCP scope, already exists and no decision was
+        given), overwrite / rename / skip (decided), reserved (a generic
+        template ID; only rename or skip), missing (a role, rule, skill, MCP
+        key, nested LOOP, executor or sandbox is neither in the bundle nor in
+        the target), forbidden (no write access to the asset to overwrite, or
+        it belongs to another project), invalid (bad newId, two assets with
+        one target ID, nested LOOP cycle).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BundleImportRequest"
+      responses:
+        "200":
+          description: The import plan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleImportPlan"
+        "400":
+          description: >-
+            Invalid request (bundle_invalid_request), unsupported format
+            (bundle_format_unsupported), bundle checksum mismatch
+            (bundle_checksum_mismatch) or an asset/file hash mismatch
+            (bundle_asset_checksum_mismatch, details names the asset or file)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Not a writer of target.projectId (bundle_forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "404":
+          description: target.projectId does not exist (bundle_item_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "413":
+          description: Bundle larger than 64 MiB (bundle_too_large)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+  /api/bundles/import:
+    post:
+      tags: [Assets]
+      operationId: importBundle
+      summary: Import a loopforge.bundle in one transaction
+      description: >-
+        Same body as the preview. The plan is recomputed on the server; when
+        it is not ok nothing is written and 409 bundle_import_blocked returns
+        the plan. Writes MCP servers, rules, skills (with files), roles and
+        LOOPs (nested before parents) in one transaction: any failure writes
+        nothing. Overwrites archive the previous content as a definition
+        revision (agent and workflow revisions as usual, kind rule, skill or
+        mcp for the others). Placeholders ${bundle-secret:<ref>} are replaced
+        by secrets[ref]; without a value the header/environment key is
+        dropped and listed in requirements (kind secret).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BundleImportRequest"
+      responses:
+        "200":
+          description: What was written
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleImportResult"
+        "400":
+          description: Invalid request or bundle (same codes as the preview)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Not a writer of target.projectId (bundle_forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "404":
+          description: target.projectId does not exist (bundle_item_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "409":
+          description: >-
+            The plan is not ok (bundle_import_blocked; plan holds the preview),
+            or the target changed during the import (bundle_conflict)
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/BundleImportBlocked"
+                  - $ref: "#/components/schemas/BundleError"
+        "413":
+          description: Bundle larger than 64 MiB (bundle_too_large)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "422":
+          description: An asset failed validation while writing (bundle_import_invalid, items names it); nothing was written
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "500":
+          description: Storage failure (bundle_import_failed); nothing was written
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
   /api/mcp-servers/{id}/probe:
     post:
       tags: [Assets]
@@ -6060,11 +6195,104 @@ components:
           description: "<assetType>/<assetId>/<path> -> base64 (standard) content"
           additionalProperties: {type: string}
         checksum: {type: string, description: "sha256 of the canonical JSON of {formatVersion, kind, manifest, assets, files}"}
+    BundleImportRequest:
+      type: object
+      required: [bundle, target]
+      properties:
+        bundle: {$ref: "#/components/schemas/Bundle"}
+        target:
+          type: object
+          properties:
+            projectId: {type: string, description: Target project; required unless the bundle has only MCP servers imported with mcpScope personal}
+            shared: {type: boolean, description: Share every imported role, rule, skill and LOOP (existing sharing rules apply)}
+            mcpScope: {type: string, enum: [project, personal], default: project, description: personal applies to MCP servers only}
+            sandboxProfileId: {type: string, description: Sandbox profile visible in the target project for imported LOOPs}
+            autoSelectSandbox: {type: boolean, description: Imported LOOPs pick a sandbox per run}
+        decisions:
+          type: object
+          description: "Keyed by <type>/<bundle id> (MCP: <mcp>/<key>)"
+          additionalProperties:
+            type: object
+            required: [action]
+            properties:
+              action: {type: string, enum: [skip, rename, overwrite]}
+              newId: {type: string, description: "New ID for rename (MCP: the new key)"}
+        secrets:
+          type: object
+          description: manifest.secrets[].ref -> value
+          additionalProperties: {type: string}
+    BundleImportPlan:
+      type: object
+      required: [items, secrets, requirements, warnings, ok]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [type, id, targetId, status, reasons]
+            properties:
+              type: {type: string, enum: [agent, workflow, rule, skill, mcp]}
+              id: {type: string}
+              name: {type: string}
+              targetId: {type: string, description: "ID in the target (MCP: the key)"}
+              storedId: {type: string, description: MCP server row ID in the target}
+              status: {type: string, enum: [create, conflict, overwrite, rename, skip, reserved, missing, forbidden, invalid]}
+              reasons: {type: array, items: {type: string}}
+        secrets:
+          type: array
+          items:
+            type: object
+            required: [ref, assetType, assetId, field, name, provided]
+            properties:
+              ref: {type: string}
+              assetType: {type: string}
+              assetId: {type: string}
+              field: {type: string}
+              name: {type: string}
+              hint: {type: string}
+              provided: {type: boolean}
+        requirements:
+          type: array
+          items:
+            type: object
+            required: [kind, assetType, assetId]
+            properties:
+              kind: {type: string, enum: [sandbox, executor, projectCredential, credentialEnv, mcpCredential, approvers, knowledge, notifications, secret]}
+              assetType: {type: string}
+              assetId: {type: string}
+              detail: {type: string}
+        warnings: {type: array, items: {type: string}, description: Possible literal secrets found in free text}
+        ok: {type: boolean, description: No item is conflict, reserved, missing, forbidden or invalid}
+    BundleImportResultItem:
+      type: object
+      required: [type, id, targetId]
+      properties:
+        type: {type: string}
+        id: {type: string}
+        targetId: {type: string}
+        storedId: {type: string}
+        revisionId: {type: string, description: Definition revision holding the overwritten content}
+    BundleImportResult:
+      type: object
+      required: [created, overwritten, skipped, requirements, warnings]
+      properties:
+        created: {type: array, items: {$ref: "#/components/schemas/BundleImportResultItem"}}
+        overwritten: {type: array, items: {$ref: "#/components/schemas/BundleImportResultItem"}}
+        skipped: {type: array, items: {$ref: "#/components/schemas/BundleImportResultItem"}}
+        requirements: {type: array, items: {$ref: "#/components/schemas/OpenObject"}}
+        warnings: {type: array, items: {type: string}}
+    BundleImportBlocked:
+      type: object
+      required: [code, error, plan]
+      properties:
+        code: {type: string, enum: [bundle_import_blocked]}
+        error: {type: string}
+        plan: {$ref: "#/components/schemas/BundleImportPlan"}
     BundleError:
       type: object
       required: [code, error]
       properties:
-        code: {type: string, enum: [bundle_invalid_request, bundle_item_not_found, bundle_forbidden, bundle_mcp_files_forbidden, bundle_secret_detected, bundle_too_large, bundle_conflict, bundle_format_unsupported, bundle_checksum_mismatch, bundle_asset_checksum_mismatch, bundle_export_failed]}
+        code: {type: string, enum: [bundle_invalid_request, bundle_item_not_found, bundle_forbidden, bundle_mcp_files_forbidden, bundle_secret_detected, bundle_too_large, bundle_conflict, bundle_format_unsupported, bundle_checksum_mismatch, bundle_asset_checksum_mismatch, bundle_export_failed, bundle_import_invalid, bundle_import_failed]}
         error: {type: string}
         items:
           type: array

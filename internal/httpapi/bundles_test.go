@@ -19,6 +19,7 @@ import (
 type bundleTestEnv struct {
 	t       *testing.T
 	s       *repo.Store
+	e       *engine.Engine
 	h       http.Handler
 	cookies map[string]*http.Cookie
 }
@@ -32,7 +33,8 @@ func newBundleTestEnv(t *testing.T) *bundleTestEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	env := &bundleTestEnv{t: t, s: s, h: New(s, engine.New(s, runtime.NewManager(t.TempDir())), nil, "", ""), cookies: map[string]*http.Cookie{}}
+	e := engine.New(s, runtime.NewManager(t.TempDir()))
+	env := &bundleTestEnv{t: t, s: s, e: e, h: New(s, e, nil, "", ""), cookies: map[string]*http.Cookie{}}
 	for _, login := range []string{"admin", "owner", "viewer", "outsider"} {
 		r := httptest.NewRequest("POST", "http://localhost/api/auth/register", bytes.NewBufferString(`{"login":"`+login+`","password":"secret1"}`))
 		r.Header.Set("Content-Type", "application/json")

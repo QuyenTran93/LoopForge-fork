@@ -106,6 +106,7 @@ type Server struct {
 	botIdentities   *botIdentityHandlers
 	know            *knowledgeHandlers // knowledge.go / knowledge_proxy.go
 	evolution       *evolutionHandlers // evolution.go / evolution_jobs.go
+	bundles         *bundleHandlers    // bundles.go
 }
 
 func New(s *repo.Store, e *engine.Engine, syncSvc *tracker.Service, basicUser, basicPass string) *gin.Engine {
@@ -198,6 +199,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 		syncAPI:         &syncHandlers{deps: d},
 		know:            &knowledgeHandlers{deps: d, svc: knowledgeSvc, exec: knowledgeExec, legacy: knowledge.NewLegacyService(s, randomID), activity: &knowledgeActivityLog{}},
 		evolution:       newEvolutionHandlers(d),
+		bundles:         &bundleHandlers{deps: d},
 	}
 	e.WorkspaceActive = func(run domain.Run) bool { return api.runs.terminals.HasRunScope(run.ID) }
 	e.ResolveGitCommitIdentity = func(ctx context.Context, _ int64, cred domain.GitHTTPCredentialSecret) (string, string) {
@@ -544,6 +546,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.PUT("/api/mcp-servers", api.mcp.mcpServers)
 	g.DELETE("/api/mcp-servers", api.mcp.mcpServers)
 	g.POST("/api/mcp-servers/import", api.mcp.mcpImport)
+	g.POST("/api/bundles/export", api.bundles.export)
 	g.POST("/api/mcp-servers/:id/probe", api.mcp.probeMCPServer)
 	g.POST("/api/mcp-servers/:id/files", api.mcp.mcpFiles)
 	g.GET("/api/mcp-servers/:id/files/*path", api.mcp.mcpFile)

@@ -466,6 +466,7 @@
         <div class="fd-tools">
           <button id="discardWorkflow" class="fd-btn ghost" type="button" hidden data-tip="放弃修改，恢复到上次保存"><span data-fd-ic="rotate" data-s="15"></span><span class="lbl">取消修改</span></button>
           <button id="flowHistory" class="fd-btn ghost" type="button" data-tip="版本历史"><span data-fd-ic="history" data-s="15"></span><span class="lbl">版本历史</span></button>
+          <button id="flowExportBundle" class="fd-btn ghost" type="button" hidden data-tip="导出为资产包文件" aria-label="导出为资产包文件"><span data-fd-ic="download" data-s="15"></span><span class="lbl">导出</span></button>
           <button id="flowSettingsToggle" class="fd-btn ghost" type="button" data-tip="流程设置"><span data-fd-ic="sliders" data-s="15"></span><span class="lbl">流程设置</span></button>
         </div>
         <span class="fd-vsep"></span>
@@ -790,7 +791,7 @@
       <div id="assetListPane" class="asset-list-pane">
         <div class="page-heading asset-heading">
           <div><p id="assetPageEyebrow" class="eyebrow">运行环境</p><h1 id="assetPageTitle">沙箱管理</h1><p id="assetPageDescription">维护当前项目的运行沙箱。</p></div>
-          <div class="heading-actions"><button id="newAsset" type="button" class="button primary"><svg class="agent-icon harness-icon" data-icon="plus" width="14" height="14" aria-hidden="true" focusable="false"></svg><span id="newAssetLabel">新建配置</span></button></div>
+          <div class="heading-actions"><button id="exportAssets" type="button" class="button" hidden><svg class="agent-icon harness-icon" data-icon="download" width="14" height="14" aria-hidden="true" focusable="false"></svg><span>导出</span></button><button id="newAsset" type="button" class="button primary"><svg class="agent-icon harness-icon" data-icon="plus" width="14" height="14" aria-hidden="true" focusable="false"></svg><span id="newAssetLabel">新建配置</span></button></div>
         </div>
         <div class="asset-type-tabs" role="tablist" aria-label="能力资产类型" data-asset-type-group="capability" hidden><button type="button" role="tab" data-asset-type-tab="mcp" aria-selected="false" tabindex="-1">MCP</button><button type="button" role="tab" data-asset-type-tab="rules" aria-selected="false" tabindex="-1">规则</button><button type="button" role="tab" data-asset-type-tab="skills" aria-selected="false" tabindex="-1">技能</button></div>
         <div id="assetScopeToolbar" class="asset-toolbar">
@@ -1020,6 +1021,7 @@
       </div>
       <footer class="as-footer wizard-actions">
         <span id="agentStepHint"></span>
+        <button id="agentExport" type="button" class="button ghost" hidden>导出</button>
         <button id="agentCancel" type="button" class="button text agent-close">取消</button>
         <button id="agentPrev" type="button" class="button ghost">上一步</button>
         <button id="agentClone" type="button" class="button primary" hidden>复制到本项目</button>
@@ -1554,6 +1556,7 @@
   <script src="/app/agents.js"></script>
   <script src="/app/mcp.js"></script>
   <script src="/app/assets.js"></script>
+  <script src="/app/bundles.js"></script>
   <script src="/app/skillhub.js"></script>
   <script src="/app/runners.js"></script>
   <script src="/app/runs.js"></script>

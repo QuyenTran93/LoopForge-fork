@@ -109,7 +109,7 @@ func (e *Engine) resolveAssets(agent domain.AgentDefinition, projectID, workflow
 				continue
 			}
 			if len(v.FileRefs) > 0 {
-				if contents := e.repo.SkillFileContents(v.ID); len(contents) > 0 {
+				if contents, err := e.repo.SkillFileContents(v.ID); err == nil && len(contents) > 0 {
 					if bundle.SkillFiles == nil {
 						bundle.SkillFiles = map[string]map[string][]byte{}
 					}
@@ -641,7 +641,7 @@ func (e *Engine) loadMCPFiles(bundle *domain.AgentAssetBundle, server domain.MCP
 	if bundle == nil || len(server.FileRefs) == 0 {
 		return
 	}
-	if contents := e.repo.MCPFileContents(server.StoredMCPID()); len(contents) > 0 {
+	if contents, err := e.repo.MCPFileContents(server.StoredMCPID()); err == nil && len(contents) > 0 {
 		if bundle.MCPFiles == nil {
 			bundle.MCPFiles = map[string]map[string][]byte{}
 		}

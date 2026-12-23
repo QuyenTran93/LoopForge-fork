@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"agentflow/internal/application"
+	"agentflow/internal/domain"
 )
 
 func TestPublicOperationsAreUniqueAndExcludeInternalControlPlane(t *testing.T) {
@@ -256,5 +258,36 @@ func TestToolCallStillRejectsTopLevelBodyFields(t *testing.T) {
 	}
 	if result["isError"] != true {
 		t.Fatalf("expected tool error: %+v", result)
+	}
+}
+
+// A full-size bundles_export answer (64 MiB) passes through the remote
+// invoker intact; the old 32 MiB cap silently cut it into invalid JSON.
+func TestRemoteInvokerReturnsBundleSizedResponse(t *testing.T) {
+	if maxInvokeResponseBytes < domain.BundleMaxBytes {
+		t.Fatalf("response cap %d is below the bundle cap %d", maxInvokeResponseBytes, domain.BundleMaxBytes)
+	}
+	chunk := bytes.Repeat([]byte("a"), 1<<20)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		for written := 0; written < domain.BundleMaxBytes; written += len(chunk) {
+			_, _ = w.Write(chunk)
+		}
+	}))
+	defer backend.Close()
+	op := application.Operation{Name: "bundles_export", Method: http.MethodPost, Path: "/api/bundles/export"}
+	result, err := RemoteInvoker{BaseURL: backend.URL}.Invoke(context.Background(), op, ToolInput{Body: map[string]any{}})
+	if err != nil || len(result.Body) != domain.BundleMaxBytes {
+		t.Fatalf("body = %d bytes, %v", len(result.Body), err)
+	}
+}
+
+// A body longer than the cap is an error, never a truncated body.
+func TestReadLimitedDetectsTruncation(t *testing.T) {
+	if raw, err := readLimited(strings.NewReader("12345"), 5); err != nil || string(raw) != "12345" {
+		t.Fatalf("at the limit: %q, %v", raw, err)
+	}
+	if raw, err := readLimited(strings.NewReader("123456"), 5); !errors.Is(err, ErrResponseTooLarge) || raw != nil {
+		t.Fatalf("over the limit: %q, %v", raw, err)
 	}
 }

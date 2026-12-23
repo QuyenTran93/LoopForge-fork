@@ -83,6 +83,27 @@ func (d deps) allowMCPServerWrite(c *gin.Context, server domain.MCPServerDefinit
 	return d.requirePlatformAdmin(c)
 }
 
+// mcpServerEditable is the allowMCPServerWrite predicate without writing a
+// response: the owner of a personal server, a writer of the server's
+// project, or a platform administrator for a platform-wide server.
+func (d deps) mcpServerEditable(c *gin.Context, server domain.MCPServerDefinition) bool {
+	if server.Scope == "personal" {
+		user, ok := d.requestUser(c.Request, true)
+		return ok && user.ID > 0 && user.ID == server.OwnerUserID
+	}
+	if !authRequired() || d.isPlatformAdmin(c.Request) {
+		return true
+	}
+	user, ok := d.requestUser(c.Request, true)
+	if !ok {
+		return true
+	}
+	if project := strings.TrimSpace(server.ProjectID); project != "" {
+		return d.projectWriterAllowed(c, project, user.ID)
+	}
+	return false
+}
+
 func (h *mcpHandlers) authorizeMCPDestination(c *gin.Context, server *domain.MCPServerDefinition) bool {
 	server.Scope = strings.TrimSpace(server.Scope)
 	if server.Scope != "personal" {

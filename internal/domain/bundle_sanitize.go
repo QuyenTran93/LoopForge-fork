@@ -1,0 +1,292 @@
+package domain
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// BundleSecretPlaceholder is the value written in place of a literal MCP
+// header/environment credential.
+func BundleSecretPlaceholder(ref string) string { return "${bundle-secret:" + ref + "}" }
+
+var bundleSecretPlaceholder = regexp.MustCompile(`\$\{bundle-secret:[A-Za-z0-9_.\-]+\}`)
+
+// SanitizeWorkflowForBundle returns a copy of a LOOP without project, owner,
+// sharing, runtime and per-instance fields, plus the requirements for the
+// parts that were removed but are needed to run it.
+func SanitizeWorkflowForBundle(v WorkflowDefinition) (WorkflowDefinition, []BundleRequirement) {
+	wf := cloneBundleValue(v)
+	req := func(kind, detail string) BundleRequirement {
+		return BundleRequirement{Kind: kind, AssetType: BundleAssetWorkflow, AssetID: wf.ID, Detail: detail}
+	}
+	var reqs []BundleRequirement
+	switch {
+	case strings.TrimSpace(wf.SandboxProfileID) != "":
+		reqs = append(reqs, req(BundleRequirementSandbox, "source sandbox profile: "+strings.TrimSpace(wf.SandboxProfileID)))
+	case wf.AutoSelectSandbox:
+		reqs = append(reqs, req(BundleRequirementSandbox, "autoSelectSandbox"))
+	}
+	if n := len(wf.ProjectCredentialIDs); n > 0 {
+		reqs = append(reqs, req(BundleRequirementProjectCredential, fmt.Sprintf("%d project credential(s) bound in the source project", n)))
+	}
+	if len(wf.Notifications) > 0 {
+		reqs = append(reqs, req(BundleRequirementNotifications, "LOOP completion notifications"))
+	}
+	wf.GroupSOPHandoff, wf.GroupCompletion, wf.GroupMembers = nil, nil, nil
+	wf.SOPCheckpoint, wf.GroupHistory, wf.GroupPlan = nil, nil, nil
+	wf.CollaborationMode, wf.TaskTitle, wf.Notifications = "", "", nil
+	wf.Revision, wf.PublishedRevision = 0, 0
+	wf.ProjectID, wf.Shared, wf.Sharing, wf.Owner = "", false, nil, ""
+	wf.SandboxProfileID, wf.ProjectCredentialIDs = "", nil
+	wf.Generic = false
+	wf.SandboxSnapshot, wf.ExecutorDefaults, wf.RoutingRoleFingerprints = nil, nil, nil
+	wf.CreatedAt, wf.UpdatedAt = time.Time{}, time.Time{}
+	for i := range wf.Nodes {
+		node := &wf.Nodes[i]
+		label := node.ID
+		if id := strings.TrimSpace(node.ExecutorID); id != "" {
+			reqs = append(reqs, req(BundleRequirementExecutor, "node "+label+": executor "+id))
+		}
+		if len(node.CredentialEnv) > 0 {
+			names := make([]string, 0, len(node.CredentialEnv))
+			for env, kind := range node.CredentialEnv {
+				names = append(names, env+"="+kind)
+			}
+			sort.Strings(names)
+			reqs = append(reqs, req(BundleRequirementCredentialEnv, "node "+label+": "+strings.Join(names, ", ")))
+		}
+		if node.Approvers != nil && len(node.Approvers.UserIDs) > 0 {
+			reqs = append(reqs, req(BundleRequirementApprovers, fmt.Sprintf("node %s: %d designated approver(s) removed", label, len(node.Approvers.UserIDs))))
+			node.Approvers.UserIDs = nil
+			node.Approvers = NormalizeNodeApprovers(node.Approvers)
+		}
+		if len(node.KnowledgeRefs) > 0 {
+			reqs = append(reqs, req(BundleRequirementKnowledge, fmt.Sprintf("node %s: %d knowledge reference(s) removed", label, len(node.KnowledgeRefs))))
+		}
+		if len(node.Notifications) > 0 {
+			reqs = append(reqs, req(BundleRequirementNotifications, "node "+label+": notifications removed"))
+		}
+		node.KnowledgeRefs, node.Notifications = nil, nil
+		node.ExecutionRunnerID = ""
+		node.RequestedBy, node.RequestID, node.ClaimedFiles, node.PlanItemID = "", "", nil, ""
+	}
+	return wf, reqs
+}
+
+// SanitizeAgentForBundle returns a copy of a role without project, sharing
+// and machine binding. MCP references are rewritten to bundle MCP IDs.
+func SanitizeAgentForBundle(v AgentDefinition, mcpAliases map[string]string) (AgentDefinition, []BundleRequirement) {
+	agent := cloneBundleValue(v)
+	var reqs []BundleRequirement
+	if id := strings.TrimSpace(agent.ExecutorID); id != "" {
+		reqs = append(reqs, BundleRequirement{Kind: BundleRequirementExecutor, AssetType: BundleAssetAgent, AssetID: agent.ID, Detail: "executor " + id})
+	}
+	agent.ProjectID, agent.Shared, agent.ExecutionRunnerID = "", false, ""
+	agent.UpdatedAt = time.Time{}
+	if len(agent.MCPServers) > 0 {
+		out := make([]string, 0, len(agent.MCPServers))
+		seen := map[string]bool{}
+		for _, raw := range agent.MCPServers {
+			ref := strings.TrimSpace(raw)
+			if alias, ok := mcpAliases[ref]; ok {
+				ref = alias
+			}
+			if ref == "" || seen[ref] {
+				continue
+			}
+			seen[ref] = true
+			out = append(out, ref)
+		}
+		agent.MCPServers = out
+	}
+	return agent, reqs
+}
+
+// SanitizeRuleForBundle drops project and sharing and keeps only the global
+// LOOP bindings to LOOPs inside the bundle.
+func SanitizeRuleForBundle(v RuleDefinition, workflowInBundle func(string) bool) RuleDefinition {
+	rule := cloneBundleValue(v)
+	rule.ProjectID, rule.Shared, rule.UpdatedAt = "", false, time.Time{}
+	var ids []string
+	for _, id := range rule.WorkflowIDs {
+		if workflowInBundle != nil && workflowInBundle(id) {
+			ids = append(ids, id)
+		}
+	}
+	rule.WorkflowIDs = ids
+	return rule
+}
+
+// SanitizeSkillForBundle drops project, sharing and timestamps. File
+// contents travel in Bundle.Files.
+func SanitizeSkillForBundle(v SkillDefinition) SkillDefinition {
+	skill := cloneBundleValue(v)
+	skill.ProjectID, skill.Shared, skill.UpdatedAt = "", false, time.Time{}
+	for i := range skill.FileRefs {
+		skill.FileRefs[i].UpdatedAt = time.Time{}
+	}
+	return skill
+}
+
+// SanitizeMCPForBundle returns a copy of an MCP server keyed by its bundle ID,
+// without project/owner/scope. Literal header and environment values become
+// ${bundle-secret:<key>.<field>.<NAME>} placeholders listed as secrets;
+// ${secret:NAME} platform references stay as they are.
+func SanitizeMCPForBundle(v MCPServerDefinition) (MCPServerDefinition, []BundleSecretRef, []BundleRequirement) {
+	server := cloneBundleValue(v)
+	server.Key = MCPServerKey(v)
+	server.ID = BundleMCPID(v)
+	server.ProjectID, server.Scope, server.OwnerUserID = "", "", 0
+	server.AssetID, server.ProbedTools = "", nil
+	server.UpdatedAt = time.Time{}
+	for i := range server.FileRefs {
+		server.FileRefs[i].UpdatedAt = time.Time{}
+	}
+	var secrets []BundleSecretRef
+	replace := func(field string, values map[string]string) {
+		names := make([]string, 0, len(values))
+		for name := range values {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			value := values[name]
+			if strings.TrimSpace(value) == "" || mcpSecretReference.MatchString(value) {
+				continue
+			}
+			ref := server.ID + "." + field + "." + name
+			hint := ""
+			if strings.HasPrefix(value, "Bearer ") {
+				hint = "Bearer token"
+			}
+			values[name] = BundleSecretPlaceholder(ref)
+			secrets = append(secrets, BundleSecretRef{Ref: ref, AssetType: BundleAssetMCP, AssetID: server.ID, Field: field, Name: name, Hint: hint})
+		}
+	}
+	replace("headers", server.Headers)
+	replace("environment", server.Environment)
+	var reqs []BundleRequirement
+	if auth := strings.TrimSpace(server.AuthType); auth != "" {
+		detail := "authType " + auth
+		if kind := strings.TrimSpace(server.CredentialKind); kind != "" {
+			detail += ", credentialKind " + kind
+		}
+		reqs = append(reqs, BundleRequirement{Kind: BundleRequirementMCPCredential, AssetType: BundleAssetMCP, AssetID: server.ID, Detail: detail})
+	}
+	return server, secrets, reqs
+}
+
+// BundleSecretFinding locates a literal secret found in free text.
+type BundleSecretFinding struct {
+	AssetType string `json:"assetType"`
+	AssetID   string `json:"assetId"`
+	Field     string `json:"field"`
+	Line      int    `json:"line,omitempty"`
+	Kind      string `json:"kind"`
+}
+
+type bundleSecretPattern struct {
+	kind string
+	re   *regexp.Regexp
+}
+
+var bundleSecretPatterns = []bundleSecretPattern{
+	{"private-key", regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`)},
+	{"github-token", regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`)},
+	{"gitlab-token", regexp.MustCompile(`\bglpat-[A-Za-z0-9_\-]{20,}`)},
+	{"api-key", regexp.MustCompile(`\bsk-(?:ant-)?[A-Za-z0-9_\-]{20,}`)},
+	{"aws-access-key", regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`)},
+	{"slack-token", regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9\-]{10,}`)},
+	{"bearer-token", regexp.MustCompile(`\bBearer\s+[A-Za-z0-9\-._~+/]{20,}=*`)},
+	// A password in URL userinfo: scheme://user:password@host.
+	{"url-credentials", regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.\-]*://[^\s/:@]*:([^\s/@]{3,})@`)},
+	// Keys may carry a prefix: access_token=, --client_secret=, auth_token:,
+	// "apiKey": "...".
+	{"credential-assignment", regexp.MustCompile(`(?i)(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key)["']?\s*[=:]\s*["']?([^\s"'$<{}\[\]()&,;]{8,})`)},
+}
+
+// ScanBundleSecrets looks for literal credentials in every string of the
+// sanitized assets and in the text files. Generated ${bundle-secret:...}
+// placeholders are ignored. files are the raw file contents by asset.
+func ScanBundleSecrets(b Bundle, files map[BundleItemRef]map[string][]byte) []BundleSecretFinding {
+	var out []BundleSecretFinding
+	index := bundleAssetIndex(b.Assets)
+	for _, ref := range sortedBundleRefs(index) {
+		asset := index[ref]
+		raw, err := json.Marshal(asset)
+		if err != nil {
+			continue
+		}
+		var tree any
+		if json.Unmarshal(raw, &tree) != nil {
+			continue
+		}
+		walkBundleStrings(tree, "", func(field, value string) {
+			out = append(out, scanBundleText(ref, field, value)...)
+		})
+	}
+	for _, f := range b.Manifest.Files {
+		raw := files[BundleItemRef{f.AssetType, f.AssetID}][f.Path]
+		if !utf8.Valid(raw) {
+			continue
+		}
+		out = append(out, scanBundleText(BundleItemRef{f.AssetType, f.AssetID}, "files/"+f.Path, string(raw))...)
+	}
+	return out
+}
+
+func walkBundleStrings(node any, path string, visit func(field, value string)) {
+	switch v := node.(type) {
+	case string:
+		visit(path, v)
+	case []any:
+		for i, item := range v {
+			walkBundleStrings(item, path+"["+strconv.Itoa(i)+"]", visit)
+		}
+	case map[string]any:
+		keys := make([]string, 0, len(v))
+		for k := range v {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			next := k
+			if path != "" {
+				next = path + "." + k
+			}
+			walkBundleStrings(v[k], next, visit)
+		}
+	}
+}
+
+func scanBundleText(ref BundleItemRef, field, text string) []BundleSecretFinding {
+	text = bundleSecretPlaceholder.ReplaceAllString(text, "")
+	var out []BundleSecretFinding
+	for i, line := range strings.Split(text, "\n") {
+		for _, p := range bundleSecretPatterns {
+			m := p.re.FindStringSubmatch(line)
+			if m == nil {
+				continue
+			}
+			if p.kind == "credential-assignment" && !strings.ContainsAny(m[1], "0123456789") {
+				continue // "token: required" style prose, not a literal value
+			}
+			if p.kind == "url-credentials" && strings.HasPrefix(m[1], "${") {
+				continue // ${secret:NAME} reference
+			}
+			finding := BundleSecretFinding{AssetType: ref.Type, AssetID: ref.ID, Field: field, Kind: p.kind}
+			if strings.Contains(text, "\n") {
+				finding.Line = i + 1
+			}
+			out = append(out, finding)
+			break
+		}
+	}
+	return out
+}

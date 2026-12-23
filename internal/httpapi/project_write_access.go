@@ -410,6 +410,9 @@ func (d deps) assetWriteGuard() gin.HandlerFunc {
 
 func (d deps) allowAssetWrite(c *gin.Context, path string) bool {
 	switch path {
+	case "/api/bundles/export":
+		// Export only reads; bundleHandlers checks read access per asset.
+		return true
 	case "/api/sync/config", "/api/sync/now":
 		return d.requirePlatformAdmin(c)
 	case "/api/sync/create":

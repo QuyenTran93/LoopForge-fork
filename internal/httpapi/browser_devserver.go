@@ -353,6 +353,11 @@ func devServerBlockedXHeader(key string) bool {
 	return false
 }
 
+// devPreviewCSP sandboxes dev server pages and workspace files into an opaque
+// origin. They are always served by the platform host, so they never keep
+// their origin.
+var devPreviewCSP = preview.SandboxCSP(false)
+
 // Response headers that would reach beyond the preview: framing and CSP that
 // block the side panel, HSTS and Clear-Site-Data for the platform origin, and
 // Service-Worker-Allowed, which would let a worker control the platform.
@@ -391,7 +396,9 @@ func writeDevServerResponse(c *gin.Context, res *domain.BrowserHTTPResponse, pre
 	}
 	// Root-path requests find their way back by Referer.
 	header.Set("Referrer-Policy", "same-origin")
-	header.Set("X-Content-Type-Options", "nosniff")
+	// The dev server runs workspace code; it must not run with the platform
+	// origin and the viewer's session. Upstream CSP was dropped above.
+	preview.SetIsolationHeaders(header, devPreviewCSP)
 	body := res.Body
 	if header.Get("Content-Encoding") == "" {
 		mediaType := strings.ToLower(strings.TrimSpace(strings.Split(header.Get("Content-Type"), ";")[0]))
@@ -472,6 +479,7 @@ func devServerFail(c *gin.Context, status int, message string, retry bool) {
 	message = devServerErrorMessage(lang, message, status)
 	c.Header("Content-Language", lang.Text("zh-CN", "en"))
 	c.Header("Cache-Control", "no-store")
+	preview.SetIsolationHeaders(c.Writer.Header(), devPreviewCSP)
 	if !devServerNavigation(c.Request) {
 		c.Data(status, "text/plain; charset=utf-8", []byte(message))
 		return
@@ -544,7 +552,9 @@ func (h *browserHandlers) serveDevFile(c *gin.Context, runID, file string) {
 	// The Agent keeps editing these files; always revalidate.
 	header.Set("Cache-Control", "no-cache")
 	header.Set("Referrer-Policy", "same-origin")
-	header.Set("X-Content-Type-Options", "nosniff")
+	// Workspace files are written by any project member; an HTML file opened
+	// by an administrator must not run with the platform origin.
+	preview.SetIsolationHeaders(header, devPreviewCSP)
 	status := res.Status
 	if status < 100 || status > 999 {
 		status = http.StatusBadGateway

@@ -25,9 +25,12 @@ const (
 // Config is the control-plane preview policy. Defaults are conservative and
 // every field is overridable; the UI must not hard-code TTLs or size caps.
 type Config struct {
-	PublicHost          string
-	PublicScheme        string
-	PublicURL           string
+	PublicHost   string
+	PublicScheme string
+	PublicURL    string
+	// PlatformHost is the platform's own host (AGENTFLOW_PUBLIC_URL). A
+	// preview keeps its origin only on a PublicHost different from it.
+	PlatformHost        string
 	FrameAncestors      string
 	MaxFiles            int
 	MaxCompressed       int64
@@ -70,6 +73,9 @@ func LoadConfig() Config {
 	if scheme, host, ok := SplitPublicURL(cfg.PublicURL); ok {
 		cfg.PublicScheme = scheme
 		cfg.PublicHost = host
+	}
+	if _, host, ok := SplitPublicURL(os.Getenv("AGENTFLOW_PUBLIC_URL")); ok {
+		cfg.PlatformHost = host
 	}
 	return cfg
 }

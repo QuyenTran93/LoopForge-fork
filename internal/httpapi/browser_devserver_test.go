@@ -106,6 +106,9 @@ func TestDevServerPreviewProxiesTheSandboxPort(t *testing.T) {
 	if rec.Header().Get("X-Frame-Options") != "" || rec.Header().Get("Referrer-Policy") != "same-origin" {
 		t.Fatalf("headers: %v", rec.Header())
 	}
+	// The dev server page runs workspace code: it must be sandboxed into an
+	// opaque origin, never the platform's.
+	assertOpaqueSandbox(t, "dev server page", rec.Header())
 	if cookie := rec.Header().Get("Set-Cookie"); cookie != "af_devpreview_shared-run_"+devPort+"_sid=1; Path="+prefix+"/" {
 		t.Fatalf("cookie: %q", cookie)
 	}
@@ -274,6 +277,14 @@ func TestDevServerPreviewServesWorkspaceFiles(t *testing.T) {
 	if rec.Header().Get("Cache-Control") != "no-cache" || rec.Header().Get("Referrer-Policy") != "same-origin" {
 		t.Fatalf("headers: %v", rec.Header())
 	}
+	// A member's evil.html opened by an administrator runs without the
+	// platform origin.
+	assertOpaqueSandbox(t, "workspace file", rec.Header())
+	if rec := serve("GET", prefix+"/missing.html"); rec.Code < 400 {
+		t.Fatalf("missing file: %d", rec.Code)
+	} else {
+		assertOpaqueSandbox(t, "workspace file error", rec.Header())
+	}
 	if rec := serve("GET", prefix+"/style.css"); rec.Code != 200 || rec.Header().Get("Content-Type") != "text/css; charset=utf-8" {
 		t.Fatalf("stylesheet: %d %v", rec.Code, rec.Header())
 	}
@@ -329,5 +340,16 @@ func TestParseDevFilePath(t *testing.T) {
 		if run != tc.run || file != tc.file || ok != tc.ok {
 			t.Fatalf("%s: %q %q %v", tc.path, run, file, ok)
 		}
+	}
+}
+
+func assertOpaqueSandbox(t *testing.T, what string, h http.Header) {
+	t.Helper()
+	csp := h.Get("Content-Security-Policy")
+	if !strings.HasPrefix(csp, "sandbox allow-scripts") || strings.Contains(csp, "allow-same-origin") {
+		t.Fatalf("%s CSP = %q, want an opaque-origin sandbox", what, csp)
+	}
+	if h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Permissions-Policy") == "" {
+		t.Fatalf("%s isolation headers: %v", what, h)
 	}
 }

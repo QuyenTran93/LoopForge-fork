@@ -134,8 +134,13 @@ func TestPreviewAPIAndPathGateway(t *testing.T) {
 	if routeRec.Code != 200 || !strings.Contains(routeRec.Body.String(), "hello") || !strings.Contains(routeRec.Body.String(), `data-af-preview-history`) {
 		t.Fatalf("refreshing a client route must serve the entry with the history shim: %d %s", routeRec.Code, routeRec.Body.String())
 	}
-	if csp := pageRec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") || !strings.Contains(csp, "allow-same-origin") || !strings.Contains(csp, "frame-ancestors") || !strings.Contains(csp, "connect-src 'none'") {
+	if csp := pageRec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") || strings.Contains(csp, "allow-same-origin") || !strings.Contains(csp, "frame-ancestors") || !strings.Contains(csp, "connect-src 'none'") {
 		t.Fatalf("csp %q", csp)
+	}
+	// Served on the platform host, the archive runs in an opaque origin; its
+	// module scripts and fonts are then cross-origin and need CORS.
+	if got := pageRec.Header().Get("Access-Control-Allow-Origin"); got != "*" {
+		t.Fatalf("opaque preview must allow CORS reads of its own files: %q", got)
 	}
 	if got := pageRec.Header().Get("Referrer-Policy"); got != "same-origin" {
 		t.Fatalf("referrer %q", got)

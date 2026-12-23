@@ -110,7 +110,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else if ext == ".js" || ext == ".mjs" || ext == ".cjs" {
 		body = []byte(rewriteJSRootURLs(string(body), prefix))
 	}
-	s.writePreviewHeaders(w, name, backend)
+	s.writePreviewHeaders(w, r, name, backend)
 	http.ServeContent(w, r, name, modified, bytes.NewReader(body))
 }
 
@@ -246,24 +246,34 @@ func (s *Service) readMember(ctx context.Context, preview domain.RunPreview, nam
 	return body, err
 }
 
-func (s *Service) writePreviewHeaders(w http.ResponseWriter, name, backend string) {
+func (s *Service) writePreviewHeaders(w http.ResponseWriter, r *http.Request, name, backend string) {
 	ext := strings.ToLower(path.Ext(name))
 	ctype := mime.TypeByExtension(ext)
 	if ctype == "" {
 		ctype = "application/octet-stream"
 	}
-	w.Header().Set("Content-Type", ctype)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Referrer-Policy", "same-origin")
-	w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), clipboard-read=(), clipboard-write=()")
-	w.Header().Set("Content-Security-Policy", s.previewCSP(backend))
-	w.Header().Set("Cache-Control", "no-cache")
+	h := w.Header()
+	h.Set("Content-Type", ctype)
+	h.Set("Referrer-Policy", "same-origin")
+	sameOrigin := s.cfg.separateOrigin(r)
+	SetIsolationHeaders(h, s.previewCSP(backend, sameOrigin))
+	if !sameOrigin {
+		// The sandboxed page has an opaque origin, so its module scripts,
+		// fonts and fetches of its own files are cross-origin requests. The
+		// session token in the path is the only credential; no cookie is
+		// read here, so any origin may read what the token already grants.
+		h.Set("Access-Control-Allow-Origin", "*")
+	}
+	h.Set("Cache-Control", "no-cache")
 	if ext != ".html" && ext != ".htm" && strings.Contains(name, ".") {
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		h.Set("Cache-Control", "public, max-age=31536000, immutable")
 	}
 }
 
-func (s *Service) previewCSP(backend string) string {
+// previewCSP keeps the page's origin (allow-same-origin) only when it is not
+// the platform's; otherwise the archive's scripts would run with the
+// viewer's platform session.
+func (s *Service) previewCSP(backend string, sameOrigin bool) string {
 	ancestors := strings.TrimSpace(s.cfg.FrameAncestors)
 	if ancestors == "" {
 		ancestors = "'self'"
@@ -274,7 +284,7 @@ func (s *Service) previewCSP(backend string) string {
 	if origin := backendOrigin(backend); origin != "" {
 		connect = "'self' " + origin
 	}
-	return "sandbox allow-scripts allow-forms allow-modals allow-downloads allow-same-origin; frame-ancestors " + ancestors + "; base-uri 'self'; connect-src " + connect + "; form-action 'self'"
+	return SandboxCSP(sameOrigin, "frame-ancestors "+ancestors, "base-uri 'self'", "connect-src "+connect, "form-action 'self'")
 }
 
 func backendOrigin(raw string) string {

@@ -1,0 +1,803 @@
+package domain
+
+import (
+	"encoding/base64"
+	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// Import statuses of one bundle asset in a preview.
+const (
+	// BundleImportCreate: the target has no asset with this ID/MCP key.
+	BundleImportCreate = "create"
+	// BundleImportConflict: the ID/MCP key already exists in the target scope
+	// and no decision was given.
+	BundleImportConflict  = "conflict"
+	BundleImportOverwrite = "overwrite"
+	BundleImportRename    = "rename"
+	BundleImportSkip      = "skip"
+	// BundleImportReserved: the ID belongs to a generic template; only
+	// rename or skip are allowed.
+	BundleImportReserved = "reserved"
+	// BundleImportMissing: a dependency is neither in the bundle nor in the
+	// target (roles, rules, skills, MCP servers, nested LOOPs, executors,
+	// sandbox).
+	BundleImportMissing = "missing"
+	// BundleImportForbidden: the caller may not write or overwrite the
+	// existing asset.
+	BundleImportForbidden = "forbidden"
+	// BundleImportInvalid: the decision or the asset itself cannot be
+	// imported (bad new ID, two assets with one target ID, nested LOOP cycle).
+	BundleImportInvalid = "invalid"
+)
+
+// Import decision actions.
+const (
+	BundleActionSkip      = "skip"
+	BundleActionRename    = "rename"
+	BundleActionOverwrite = "overwrite"
+)
+
+// Import error codes.
+const (
+	// BundleErrImportBlocked: commit while the plan still has conflict,
+	// reserved, missing, forbidden or invalid items (409, body is the plan).
+	BundleErrImportBlocked = "bundle_import_blocked"
+	// BundleErrImportInvalid: an asset failed validation while writing; no
+	// asset was written.
+	BundleErrImportInvalid = "bundle_import_invalid"
+	// BundleErrImportFailed: a storage failure on the server.
+	BundleErrImportFailed = "bundle_import_failed"
+)
+
+// BundleRequirementSecret: a bundle secret was not provided, so the MCP
+// header/environment key was dropped and must be configured again.
+const BundleRequirementSecret = "secret"
+
+// MCP scopes of an import target.
+const (
+	BundleMCPScopeProject  = "project"
+	BundleMCPScopePersonal = "personal"
+)
+
+// BundleImportTarget is where an import writes.
+type BundleImportTarget struct {
+	ProjectID string `json:"projectId"`
+	// Shared marks every imported agent, rule, skill and LOOP as shared,
+	// through the existing sharing rules.
+	Shared bool `json:"shared,omitempty"`
+	// MCPScope is "project" (default) or "personal" (MCP servers only).
+	MCPScope          string `json:"mcpScope,omitempty"`
+	SandboxProfileID  string `json:"sandboxProfileId,omitempty"`
+	AutoSelectSandbox bool   `json:"autoSelectSandbox,omitempty"`
+}
+
+// BundleImportDecision resolves one conflict. NewID is the new ID (MCP: the
+// new key) for rename.
+type BundleImportDecision struct {
+	Action string `json:"action"`
+	NewID  string `json:"newId,omitempty"`
+}
+
+// BundleImportRequest is the body of both import endpoints. Decisions are
+// keyed by "<type>/<bundle id>"; Secrets by manifest secret ref.
+type BundleImportRequest struct {
+	Bundle    Bundle                          `json:"bundle"`
+	Target    BundleImportTarget              `json:"target"`
+	Decisions map[string]BundleImportDecision `json:"decisions,omitempty"`
+	Secrets   map[string]string               `json:"secrets,omitempty"`
+}
+
+// BundleImportItem is the preview line of one bundle asset.
+type BundleImportItem struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+	// TargetID is the ID the asset gets (or is mapped to) in the target. MCP
+	// servers use their key; StoredID is then the MCP server row ID.
+	TargetID string   `json:"targetId"`
+	StoredID string   `json:"storedId,omitempty"`
+	Status   string   `json:"status"`
+	Reasons  []string `json:"reasons"`
+}
+
+// BundleImportSecret reports whether a bundle secret was provided.
+type BundleImportSecret struct {
+	BundleSecretRef
+	Provided bool `json:"provided"`
+}
+
+// BundleImportPlan is the preview result. Writes holds what a commit writes;
+// it is never serialized.
+type BundleImportPlan struct {
+	Items        []BundleImportItem   `json:"items"`
+	Secrets      []BundleImportSecret `json:"secrets"`
+	Requirements []BundleRequirement  `json:"requirements"`
+	Warnings     []string             `json:"warnings"`
+	OK           bool                 `json:"ok"`
+	Writes       BundleImportWrites   `json:"-"`
+}
+
+// BundleImportResultItem is one asset written or skipped by a commit.
+type BundleImportResultItem struct {
+	Type     string `json:"type"`
+	ID       string `json:"id"`
+	TargetID string `json:"targetId"`
+	StoredID string `json:"storedId,omitempty"`
+	// RevisionID is the definition revision holding the overwritten content.
+	RevisionID string `json:"revisionId,omitempty"`
+}
+
+// BundleImportResult is the commit response.
+type BundleImportResult struct {
+	Created      []BundleImportResultItem `json:"created"`
+	Overwritten  []BundleImportResultItem `json:"overwritten"`
+	Skipped      []BundleImportResultItem `json:"skipped"`
+	Requirements []BundleRequirement      `json:"requirements"`
+	Warnings     []string                 `json:"warnings"`
+}
+
+// BundleImportFile is one binary file to write for a skill or MCP server.
+type BundleImportFile struct {
+	Path    string
+	Content []byte
+	Mode    uint32
+}
+
+// BundleImportWrite is one asset to write. Ref is the bundle asset;
+// Overwrite marks an existing target asset (Previous) that gets replaced.
+type BundleImportWrite[T any] struct {
+	Ref       BundleItemRef
+	Def       T
+	Overwrite bool
+	Previous  T
+	Files     []BundleImportFile
+}
+
+// BundleImportWrites lists the writes in commit order: MCP servers, rules,
+// skills, agents, then LOOPs with nested LOOPs before their parents.
+type BundleImportWrites struct {
+	MCPServers []BundleImportWrite[MCPServerDefinition]
+	Rules      []BundleImportWrite[RuleDefinition]
+	Skills     []BundleImportWrite[SkillDefinition]
+	Agents     []BundleImportWrite[AgentDefinition]
+	Workflows  []BundleImportWrite[WorkflowDefinition]
+}
+
+// BundleTargetAsset is an asset that already exists in the target. For MCP
+// servers it is the server with the key in the target MCP scope.
+type BundleTargetAsset struct {
+	ID        string // stored ID
+	ProjectID string
+	// Writable: the caller may overwrite it.
+	Writable bool
+	// Definition is the stored definition (the *Definition type of the
+	// asset), used as Previous of an overwrite.
+	Definition any
+}
+
+// BundleTargetState is what PlanBundleImport needs to know about the target.
+// All maps are keyed by bundle asset type and target ID (MCP: key).
+type BundleTargetState struct {
+	ProjectID string
+	Shared    bool
+	// MCPScope is project or personal; MCPOwner is the project ID or the
+	// user ID (decimal) the MCP install IDs are computed for.
+	MCPScope       string
+	MCPOwner       string
+	MCPOwnerUserID int64
+	// Existing holds assets that collide with an ID (agents, rules, skills,
+	// LOOPs: any stored row with the ID; MCP: the key in the target scope).
+	Existing map[BundleItemRef]BundleTargetAsset
+	// Reserved holds IDs of generic template LOOPs, roles, rules and skills.
+	Reserved map[BundleItemRef]bool
+	// Available holds references that resolve from the target project:
+	// visible stored assets, template assets and MCP keys bound at run time.
+	Available map[BundleItemRef]bool
+	// MCPIDTaken holds MCP server IDs used by a server outside the target
+	// scope, so a computed install ID cannot be used.
+	MCPIDTaken map[string]bool
+	// Executors holds the executor IDs that exist in the target.
+	Executors map[string]bool
+	// SandboxProfileID / AutoSelectSandbox is the sandbox imported LOOPs use;
+	// SandboxError is set when none is usable.
+	SandboxProfileID  string
+	AutoSelectSandbox bool
+	SandboxError      string
+}
+
+var bundleImportIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$`)
+
+// BundleDecisionKey is the Decisions key of a bundle asset.
+func BundleDecisionKey(ref BundleItemRef) string { return ref.Type + "/" + ref.ID }
+
+// BundleImportCandidates lists every target ID the plan may look up: each
+// bundle asset, each rename target and each reference to an asset outside
+// the bundle. Callers read the target state for exactly these refs.
+func BundleImportCandidates(b Bundle, decisions map[string]BundleImportDecision) []BundleItemRef {
+	seen := map[BundleItemRef]bool{}
+	var out []BundleItemRef
+	add := func(ref BundleItemRef) {
+		ref.ID = strings.TrimSpace(ref.ID)
+		if ref.ID == "" || seen[ref] {
+			return
+		}
+		seen[ref] = true
+		out = append(out, ref)
+	}
+	index := bundleAssetIndex(b.Assets)
+	for _, ref := range sortedBundleRefs(index) {
+		add(ref)
+		if d, ok := decisions[BundleDecisionKey(ref)]; ok && d.Action == BundleActionRename {
+			add(BundleItemRef{ref.Type, bundleRenameID(ref.Type, d.NewID)})
+		}
+		for _, dep := range bundleAssetRefs(index[ref]) {
+			if _, in := index[dep]; !in {
+				add(dep)
+			}
+		}
+	}
+	return out
+}
+
+func bundleRenameID(assetType, id string) string {
+	id = strings.TrimSpace(id)
+	if assetType == BundleAssetMCP {
+		return NormalizeMCPKey(id)
+	}
+	return id
+}
+
+// bundleAssetRefs lists the catalog references of one bundle asset: node
+// roles and nested LOOPs, role rules/skills/MCP keys, rule LOOP bindings.
+func bundleAssetRefs(asset any) []BundleItemRef {
+	var out []BundleItemRef
+	switch v := asset.(type) {
+	case WorkflowDefinition:
+		for _, node := range v.Nodes {
+			if ref, ok := bundleNodeRef(node); ok {
+				out = append(out, ref)
+			}
+		}
+	case AgentDefinition:
+		for _, id := range v.Rules {
+			out = append(out, BundleItemRef{BundleAssetRule, strings.TrimSpace(id)})
+		}
+		for _, id := range v.Skills {
+			out = append(out, BundleItemRef{BundleAssetSkill, strings.TrimSpace(id)})
+		}
+		for _, key := range v.MCPServers {
+			out = append(out, BundleItemRef{BundleAssetMCP, strings.TrimSpace(key)})
+		}
+	case RuleDefinition:
+		for _, id := range v.WorkflowIDs {
+			out = append(out, BundleItemRef{BundleAssetWorkflow, strings.TrimSpace(id)})
+		}
+	}
+	return out
+}
+
+func bundleNodeRef(node WorkflowNode) (BundleItemRef, bool) {
+	switch {
+	case node.Type == "sop" && strings.TrimSpace(node.SOPWorkflowID) != "":
+		return BundleItemRef{BundleAssetWorkflow, strings.TrimSpace(node.SOPWorkflowID)}, true
+	case strings.TrimSpace(node.AgentID) != "" && !IsPreviewBuildAgent(node.AgentID):
+		return BundleItemRef{BundleAssetAgent, strings.TrimSpace(node.AgentID)}, true
+	}
+	return BundleItemRef{}, false
+}
+
+// RemapBundleIDs rewrites every catalog reference inside the bundle assets
+// with ids (bundle ref -> target ID). References to assets not in ids stay
+// as they are. Fields covered: WorkflowNode.AgentID, WorkflowNode.SOPWorkflowID,
+// AgentDefinition.Rules/Skills/MCPServers and RuleDefinition.WorkflowIDs.
+// Keep this list in sync when the domain gains a new reference field.
+func RemapBundleIDs(a BundleAssets, ids map[BundleItemRef]string) BundleAssets {
+	out := cloneBundleValue(a)
+	remap := func(t, id string) string {
+		if to, ok := ids[BundleItemRef{t, strings.TrimSpace(id)}]; ok {
+			return to
+		}
+		return id
+	}
+	list := func(t string, values []string) []string {
+		if values == nil {
+			return nil
+		}
+		res := make([]string, 0, len(values))
+		seen := map[string]bool{}
+		for _, v := range values {
+			v = remap(t, v)
+			if !seen[v] {
+				seen[v] = true
+				res = append(res, v)
+			}
+		}
+		return res
+	}
+	for i := range out.Workflows {
+		wf := &out.Workflows[i]
+		wf.ID = remap(BundleAssetWorkflow, wf.ID)
+		for j := range wf.Nodes {
+			node := &wf.Nodes[j]
+			if ref, ok := bundleNodeRef(*node); ok {
+				if ref.Type == BundleAssetWorkflow {
+					node.SOPWorkflowID = remap(ref.Type, ref.ID)
+				} else {
+					node.AgentID = remap(ref.Type, ref.ID)
+				}
+			}
+		}
+	}
+	for i := range out.Agents {
+		agent := &out.Agents[i]
+		agent.ID = remap(BundleAssetAgent, agent.ID)
+		agent.Rules = list(BundleAssetRule, agent.Rules)
+		agent.Skills = list(BundleAssetSkill, agent.Skills)
+		agent.MCPServers = list(BundleAssetMCP, agent.MCPServers)
+	}
+	for i := range out.Rules {
+		out.Rules[i].ID = remap(BundleAssetRule, out.Rules[i].ID)
+		out.Rules[i].WorkflowIDs = list(BundleAssetWorkflow, out.Rules[i].WorkflowIDs)
+	}
+	for i := range out.Skills {
+		out.Skills[i].ID = remap(BundleAssetSkill, out.Skills[i].ID)
+	}
+	for i := range out.MCPServers {
+		key := remap(BundleAssetMCP, out.MCPServers[i].ID)
+		out.MCPServers[i].ID, out.MCPServers[i].Key = key, key
+	}
+	return out
+}
+
+// ResolveBundleSecrets replaces ${bundle-secret:<ref>} placeholders in the
+// MCP headers and environment with the provided secrets. A value whose
+// secret is missing is dropped and reported in missing (by ref), so no
+// placeholder is ever stored.
+func ResolveBundleSecrets(server *MCPServerDefinition, secrets map[string]string) (missing []string) {
+	resolve := func(values map[string]string) {
+		for name, value := range values {
+			unresolved := false
+			out := bundleSecretPlaceholder.ReplaceAllStringFunc(value, func(m string) string {
+				ref := strings.TrimSuffix(strings.TrimPrefix(m, "${bundle-secret:"), "}")
+				if v, ok := secrets[ref]; ok && v != "" {
+					return v
+				}
+				unresolved = true
+				missing = append(missing, ref)
+				return ""
+			})
+			if unresolved || strings.Contains(out, "${bundle-secret:") {
+				delete(values, name)
+				continue
+			}
+			values[name] = out
+		}
+	}
+	resolve(server.Headers)
+	resolve(server.Environment)
+	sort.Strings(missing)
+	return missing
+}
+
+type bundlePlanner struct {
+	b         Bundle
+	state     BundleTargetState
+	decisions map[string]BundleImportDecision
+	index     map[BundleItemRef]any
+	items     map[BundleItemRef]*BundleImportItem
+	targets   map[BundleItemRef]string
+}
+
+// PlanBundleImport classifies every asset of a verified bundle against the
+// target, applies the decisions, remaps references, resolves secrets and
+// lists what a commit writes. It does no I/O.
+func PlanBundleImport(b Bundle, state BundleTargetState, decisions map[string]BundleImportDecision, secrets map[string]string) BundleImportPlan {
+	p := &bundlePlanner{b: b, state: state, decisions: decisions, index: bundleAssetIndex(b.Assets),
+		items: map[BundleItemRef]*BundleImportItem{}, targets: map[BundleItemRef]string{}}
+	refs := sortedBundleRefs(p.index)
+	for _, ref := range refs {
+		p.classify(ref)
+	}
+	p.checkTargetIDs(refs)
+	for _, ref := range refs {
+		p.checkDependencies(ref)
+	}
+	p.checkWorkflowCycles(refs)
+
+	plan := BundleImportPlan{Items: []BundleImportItem{}, Secrets: []BundleImportSecret{}, Requirements: []BundleRequirement{}, Warnings: []string{}, OK: true}
+	for _, ref := range refs {
+		item := p.items[ref]
+		if item.Reasons == nil {
+			item.Reasons = []string{}
+		}
+		plan.Items = append(plan.Items, *item)
+		switch item.Status {
+		case BundleImportConflict, BundleImportReserved, BundleImportMissing, BundleImportForbidden, BundleImportInvalid:
+			plan.OK = false
+		}
+	}
+	for _, s := range b.Manifest.Secrets {
+		plan.Secrets = append(plan.Secrets, BundleImportSecret{BundleSecretRef: s, Provided: secrets[s.Ref] != ""})
+	}
+	for _, req := range b.Manifest.Requirements {
+		ref := BundleItemRef{req.AssetType, req.AssetID}
+		if !p.written(ref) || (req.Kind == BundleRequirementSandbox && state.SandboxError == "") {
+			continue
+		}
+		req.AssetID = p.targets[ref]
+		plan.Requirements = append(plan.Requirements, req)
+	}
+	plan.Writes, plan.Requirements = p.writes(refs, secrets, plan.Requirements)
+	plan.Warnings = p.warnings()
+	return plan
+}
+
+func (p *bundlePlanner) written(ref BundleItemRef) bool {
+	item := p.items[ref]
+	return item != nil && item.Status != BundleImportSkip
+}
+
+func (p *bundlePlanner) classify(ref BundleItemRef) {
+	item := &BundleImportItem{Type: ref.Type, ID: ref.ID, Name: bundleAssetName(p.index[ref]), TargetID: ref.ID}
+	p.items[ref] = item
+	existing, exists := p.state.Existing[ref]
+	reserved := p.state.Reserved[ref]
+	d, decided := p.decisions[BundleDecisionKey(ref)]
+	reason := func(format string, args ...any) { item.Reasons = append(item.Reasons, fmt.Sprintf(format, args...)) }
+	switch {
+	case !decided || d.Action == "":
+		switch {
+		case reserved:
+			item.Status = BundleImportReserved
+			reason("the ID belongs to a generic template; choose rename or skip")
+		case exists:
+			item.Status = BundleImportConflict
+			reason("%s %s already exists in the target; choose skip, rename or overwrite", ref.Type, ref.ID)
+		default:
+			item.Status = BundleImportCreate
+		}
+	case d.Action == BundleActionSkip:
+		item.Status = BundleImportSkip
+		if !exists && !reserved {
+			item.Status = BundleImportMissing
+			reason("skip needs an existing %s %s in the target", ref.Type, ref.ID)
+		}
+	case d.Action == BundleActionRename:
+		item.Status = BundleImportRename
+		newID := bundleRenameID(ref.Type, d.NewID)
+		item.TargetID = newID
+		to := BundleItemRef{ref.Type, newID}
+		switch {
+		case newID == "" || !bundleImportIDPattern.MatchString(newID) || (ref.Type == BundleAssetMCP && newID != strings.TrimSpace(d.NewID)):
+			item.Status = BundleImportInvalid
+			reason("newId %q is not a valid ID", d.NewID)
+		case newID == ref.ID:
+			item.Status = BundleImportInvalid
+			reason("newId must differ from the bundle ID")
+		case p.state.Reserved[to]:
+			item.Status = BundleImportReserved
+			reason("newId %s belongs to a generic template", newID)
+		default:
+			if _, taken := p.state.Existing[to]; taken {
+				item.Status = BundleImportConflict
+				reason("newId %s already exists in the target", newID)
+			}
+		}
+	case d.Action == BundleActionOverwrite:
+		switch {
+		case reserved:
+			item.Status = BundleImportReserved
+			reason("a generic template cannot be overwritten; choose rename or skip")
+		case !exists:
+			item.Status = BundleImportCreate
+		case !existing.Writable:
+			item.Status = BundleImportForbidden
+			reason("no write access to the existing %s %s", ref.Type, ref.ID)
+		case ref.Type != BundleAssetMCP && strings.TrimSpace(existing.ProjectID) != strings.TrimSpace(p.state.ProjectID):
+			item.Status = BundleImportForbidden
+			reason("the existing %s %s belongs to another project; rename it instead", ref.Type, ref.ID)
+		default:
+			item.Status = BundleImportOverwrite
+		}
+	default:
+		item.Status = BundleImportInvalid
+		reason("unknown action %q (use skip, rename or overwrite)", d.Action)
+	}
+	p.targets[ref] = item.TargetID
+	if ref.Type == BundleAssetMCP {
+		p.setMCPStoredID(ref, item, existing, exists)
+	}
+}
+
+// setMCPStoredID computes the MCP row ID before any write: the existing row
+// for an overwrite, else the install ID of the target scope.
+func (p *bundlePlanner) setMCPStoredID(ref BundleItemRef, item *BundleImportItem, existing BundleTargetAsset, exists bool) {
+	switch item.Status {
+	case BundleImportOverwrite:
+		item.StoredID = existing.ID
+		return
+	case BundleImportSkip:
+		item.StoredID = existing.ID
+		return
+	case BundleImportCreate, BundleImportRename:
+	default:
+		return
+	}
+	server := p.index[ref].(MCPServerDefinition)
+	item.StoredID = bundleMCPInstallID(server, item.TargetID, item.Status == BundleImportRename, p.state.MCPScope, p.state.MCPOwner)
+	if p.state.MCPIDTaken[item.StoredID] {
+		item.Status = BundleImportForbidden
+		item.Reasons = append(item.Reasons, fmt.Sprintf("MCP ID %s is used outside the target scope; rename the MCP key", item.StoredID))
+	}
+}
+
+// bundleMCPInstallID is the row ID a new MCP server gets in the target
+// scope: the market install ID for an unrenamed market server, else the
+// custom-install ID of its key.
+func bundleMCPInstallID(server MCPServerDefinition, key string, renamed bool, scope, owner string) string {
+	base := "custom-" + key
+	if market := strings.TrimSpace(server.MarketID); market != "" && !renamed {
+		base = market
+	}
+	return MCPInstallID(base, scope, owner)
+}
+
+// BundleImportMCPIDs lists the row IDs new MCP servers of the bundle can get
+// in the target scope, so the caller can report which are already taken.
+func BundleImportMCPIDs(b Bundle, decisions map[string]BundleImportDecision, scope, owner string) []string {
+	var out []string
+	for _, server := range b.Assets.MCPServers {
+		ref := BundleItemRef{BundleAssetMCP, server.ID}
+		out = append(out, bundleMCPInstallID(server, server.ID, false, scope, owner))
+		if d, ok := decisions[BundleDecisionKey(ref)]; ok && d.Action == BundleActionRename {
+			out = append(out, bundleMCPInstallID(server, bundleRenameID(BundleAssetMCP, d.NewID), true, scope, owner))
+		}
+	}
+	return out
+}
+
+// checkTargetIDs rejects two bundle assets that end up with one target ID.
+func (p *bundlePlanner) checkTargetIDs(refs []BundleItemRef) {
+	owner := map[BundleItemRef]BundleItemRef{}
+	for _, ref := range refs {
+		if !p.written(ref) {
+			continue
+		}
+		to := BundleItemRef{ref.Type, p.targets[ref]}
+		if other, dup := owner[to]; dup {
+			for _, r := range []BundleItemRef{other, ref} {
+				item := p.items[r]
+				item.Status = BundleImportInvalid
+				item.Reasons = append(item.Reasons, fmt.Sprintf("%s and %s would both be imported as %s", other.ID, ref.ID, to.ID))
+			}
+			continue
+		}
+		owner[to] = ref
+	}
+}
+
+// resolvable reports whether a reference of a written asset resolves after
+// the import: to a bundle asset (written or skipped) or to the target.
+func (p *bundlePlanner) resolvable(ref BundleItemRef) bool {
+	if _, in := p.index[ref]; in {
+		return true
+	}
+	return p.state.Available[ref] || p.state.Reserved[ref]
+}
+
+func (p *bundlePlanner) checkDependencies(ref BundleItemRef) {
+	item := p.items[ref]
+	if !p.written(ref) {
+		return
+	}
+	missing := func(format string, args ...any) {
+		if item.Status == BundleImportCreate || item.Status == BundleImportOverwrite || item.Status == BundleImportRename {
+			item.Status = BundleImportMissing
+		}
+		item.Reasons = append(item.Reasons, fmt.Sprintf(format, args...))
+	}
+	for _, dep := range bundleAssetRefs(p.index[ref]) {
+		if dep.ID != "" && !p.resolvable(dep) {
+			missing("%s %s is neither in the bundle nor in the target", dep.Type, dep.ID)
+		}
+	}
+	executor := func(where, id string) {
+		if id = strings.TrimSpace(id); id != "" && !p.state.Executors[id] {
+			missing("%sexecutor %s does not exist in the target", where, id)
+		}
+	}
+	switch v := p.index[ref].(type) {
+	case AgentDefinition:
+		executor("", v.ExecutorID)
+	case WorkflowDefinition:
+		for _, node := range v.Nodes {
+			executor("node "+node.ID+": ", node.ExecutorID)
+		}
+		if p.state.SandboxError != "" {
+			missing("%s", p.state.SandboxError)
+		}
+	}
+}
+
+// checkWorkflowCycles marks nested LOOP cycles among the written LOOPs.
+func (p *bundlePlanner) checkWorkflowCycles(refs []BundleItemRef) {
+	if _, err := p.workflowOrder(refs); err != nil {
+		for _, ref := range err.cycle {
+			item := p.items[ref]
+			item.Status = BundleImportInvalid
+			item.Reasons = append(item.Reasons, "nested LOOP cycle: "+err.path)
+		}
+	}
+}
+
+type bundleCycleError struct {
+	cycle []BundleItemRef
+	path  string
+}
+
+// workflowOrder sorts the written LOOPs so nested LOOPs come before their
+// parents.
+func (p *bundlePlanner) workflowOrder(refs []BundleItemRef) ([]BundleItemRef, *bundleCycleError) {
+	var out []BundleItemRef
+	state := map[BundleItemRef]int{} // 1 visiting, 2 done
+	var stack []BundleItemRef
+	var visit func(ref BundleItemRef) *bundleCycleError
+	visit = func(ref BundleItemRef) *bundleCycleError {
+		switch state[ref] {
+		case 2:
+			return nil
+		case 1:
+			start := 0
+			for i, r := range stack {
+				if r == ref {
+					start = i
+				}
+			}
+			cycle := append([]BundleItemRef{}, stack[start:]...)
+			names := make([]string, 0, len(cycle)+1)
+			for _, r := range cycle {
+				names = append(names, r.ID)
+			}
+			names = append(names, ref.ID)
+			return &bundleCycleError{cycle: cycle, path: strings.Join(names, " -> ")}
+		}
+		state[ref] = 1
+		stack = append(stack, ref)
+		for _, dep := range bundleAssetRefs(p.index[ref]) {
+			if dep.Type != BundleAssetWorkflow || !p.written(dep) {
+				continue
+			}
+			if err := visit(dep); err != nil {
+				return err
+			}
+		}
+		stack = stack[:len(stack)-1]
+		state[ref] = 2
+		out = append(out, ref)
+		return nil
+	}
+	for _, ref := range refs {
+		if ref.Type != BundleAssetWorkflow || !p.written(ref) {
+			continue
+		}
+		if err := visit(ref); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// writes builds the remapped definitions of every written asset. It appends
+// a secret requirement for every placeholder whose secret is missing.
+func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, reqs []BundleRequirement) (BundleImportWrites, []BundleRequirement) {
+	var w BundleImportWrites
+	ids := map[BundleItemRef]string{}
+	for ref, to := range p.targets {
+		ids[ref] = to
+	}
+	remapped := bundleAssetIndex(RemapBundleIDs(p.b.Assets, ids))
+	target := strings.TrimSpace(p.state.ProjectID)
+	files := func(ref BundleItemRef) []BundleImportFile {
+		var out []BundleImportFile
+		for _, f := range p.b.Manifest.Files {
+			if f.AssetType != ref.Type || f.AssetID != ref.ID {
+				continue
+			}
+			raw, err := base64.StdEncoding.DecodeString(p.b.Files[BundleFileKey(f.AssetType, f.AssetID, f.Path)])
+			if err != nil {
+				continue // VerifyBundle rejects undecodable files first
+			}
+			out = append(out, BundleImportFile{Path: f.Path, Content: raw, Mode: f.Mode})
+		}
+		return out
+	}
+	previous := func(ref BundleItemRef) (any, bool) {
+		if p.items[ref].Status != BundleImportOverwrite {
+			return nil, false
+		}
+		return p.state.Existing[ref].Definition, true
+	}
+	for _, ref := range refs {
+		if !p.written(ref) {
+			continue
+		}
+		to := BundleItemRef{ref.Type, p.targets[ref]}
+		def := remapped[to]
+		prev, overwrite := previous(ref)
+		switch v := def.(type) {
+		case MCPServerDefinition:
+			item := p.items[ref]
+			v.ID = item.StoredID
+			if item.Status != BundleImportCreate {
+				v.MarketID = ""
+			}
+			v.Scope, v.ProjectID, v.OwnerUserID = p.state.MCPScope, "", 0
+			if v.Scope == BundleMCPScopePersonal {
+				v.OwnerUserID = p.state.MCPOwnerUserID
+			} else {
+				v.ProjectID = target
+			}
+			for _, ref := range ResolveBundleSecrets(&v, secrets) {
+				reqs = append(reqs, BundleRequirement{Kind: BundleRequirementSecret, AssetType: BundleAssetMCP, AssetID: to.ID,
+					Detail: "secret " + ref + " was not provided; configure it again"})
+			}
+			old, _ := prev.(MCPServerDefinition)
+			w.MCPServers = append(w.MCPServers, BundleImportWrite[MCPServerDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old, Files: files(ref)})
+		case RuleDefinition:
+			v.ProjectID, v.Shared = target, p.state.Shared
+			old, _ := prev.(RuleDefinition)
+			w.Rules = append(w.Rules, BundleImportWrite[RuleDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old})
+		case SkillDefinition:
+			v.ProjectID, v.Shared = target, p.state.Shared
+			v.FileRefs = nil
+			old, _ := prev.(SkillDefinition)
+			w.Skills = append(w.Skills, BundleImportWrite[SkillDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old, Files: files(ref)})
+		case AgentDefinition:
+			v.ProjectID, v.Shared = target, p.state.Shared
+			old, _ := prev.(AgentDefinition)
+			w.Agents = append(w.Agents, BundleImportWrite[AgentDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old})
+		}
+	}
+	order, _ := p.workflowOrder(refs)
+	for _, ref := range order {
+		v := remapped[BundleItemRef{ref.Type, p.targets[ref]}].(WorkflowDefinition)
+		v.ProjectID, v.Shared = target, p.state.Shared
+		v.SandboxProfileID, v.AutoSelectSandbox = p.state.SandboxProfileID, p.state.AutoSelectSandbox
+		if v.AutoSelectSandbox {
+			v.SandboxProfileID = ""
+		}
+		prev, overwrite := previous(ref)
+		old, _ := prev.(WorkflowDefinition)
+		w.Workflows = append(w.Workflows, BundleImportWrite[WorkflowDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old})
+	}
+	return w, reqs
+}
+
+// warnings re-runs the export secret scan on the bundle (import only warns).
+func (p *bundlePlanner) warnings() []string {
+	files := map[BundleItemRef]map[string][]byte{}
+	for _, f := range p.b.Manifest.Files {
+		raw, err := base64.StdEncoding.DecodeString(p.b.Files[BundleFileKey(f.AssetType, f.AssetID, f.Path)])
+		if err != nil {
+			continue
+		}
+		ref := BundleItemRef{f.AssetType, f.AssetID}
+		if files[ref] == nil {
+			files[ref] = map[string][]byte{}
+		}
+		files[ref][f.Path] = raw
+	}
+	out := []string{}
+	for _, f := range ScanBundleSecrets(p.b, files) {
+		where := f.Field
+		if f.Line > 0 {
+			where += " line " + strconv.Itoa(f.Line)
+		}
+		out = append(out, fmt.Sprintf("possible %s in %s/%s %s", f.Kind, f.AssetType, f.AssetID, where))
+	}
+	return out
+}

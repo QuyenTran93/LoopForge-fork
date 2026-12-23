@@ -3377,11 +3377,13 @@ paths:
         "500":
           description: >-
             Reading the stored skill/MCP files (or checking MCP program files)
-            failed; the export is aborted and no partial bundle is returned
+            failed (code bundle_export_failed); the export is aborted and no
+            partial bundle is returned. The message is generic; the storage
+            error is only logged on the server
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                $ref: "#/components/schemas/BundleError"
   /api/mcp-servers/{id}/probe:
     post:
       tags: [Assets]
@@ -6062,7 +6064,7 @@ components:
       type: object
       required: [code, error]
       properties:
-        code: {type: string, enum: [bundle_invalid_request, bundle_item_not_found, bundle_forbidden, bundle_mcp_files_forbidden, bundle_secret_detected, bundle_too_large, bundle_conflict, bundle_format_unsupported, bundle_checksum_mismatch, bundle_asset_checksum_mismatch]}
+        code: {type: string, enum: [bundle_invalid_request, bundle_item_not_found, bundle_forbidden, bundle_mcp_files_forbidden, bundle_secret_detected, bundle_too_large, bundle_conflict, bundle_format_unsupported, bundle_checksum_mismatch, bundle_asset_checksum_mismatch, bundle_export_failed]}
         error: {type: string}
         items:
           type: array

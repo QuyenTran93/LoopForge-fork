@@ -48,6 +48,9 @@ const (
 	BundleErrFormatUnsupported     = "bundle_format_unsupported"
 	BundleErrChecksumMismatch      = "bundle_checksum_mismatch"
 	BundleErrAssetChecksumMismatch = "bundle_asset_checksum_mismatch"
+	// BundleErrExportFailed: a storage or encoding failure on the server;
+	// the details are logged, never returned.
+	BundleErrExportFailed = "bundle_export_failed"
 )
 
 // Requirement kinds: what an importer must configure before the assets run.

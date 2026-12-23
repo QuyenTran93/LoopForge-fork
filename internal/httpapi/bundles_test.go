@@ -410,6 +410,7 @@ func TestBundleExportFailsClosedOnFileLookupError(t *testing.T) {
 		if strings.Contains(w.Body.String(), `"formatVersion"`) {
 			t.Fatalf("%s: got a bundle on a failing lookup", login)
 		}
+		assertBundleExportFailedBody(t, w)
 	}
 }
 
@@ -423,5 +424,24 @@ func TestBundleExportAbortsOnSkillFileReadError(t *testing.T) {
 	w := env.export("owner", `{"items":[{"type":"skill","id":"skill-tool"}]}`)
 	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), `"formatVersion"`) {
 		t.Fatalf("skill read error: %d %s", w.Code, w.Body.String())
+	}
+	assertBundleExportFailedBody(t, w)
+}
+
+// A server-side failure returns a stable code and a generic message; the raw
+// storage error (SQL, table names) stays in the server log.
+func assertBundleExportFailedBody(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	var body domain.BundleError
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("500 body: %v %s", err, w.Body.String())
+	}
+	if body.Code != domain.BundleErrExportFailed || (!strings.Contains(body.Message, "server error") && !strings.Contains(body.Message, "服务器错误")) {
+		t.Fatalf("500 body: %s", w.Body.String())
+	}
+	for _, leak := range []string{"_files", "SQL", "table", "no such"} {
+		if strings.Contains(w.Body.String(), leak) {
+			t.Fatalf("500 body leaks %q: %s", leak, w.Body.String())
+		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"mime"
 	"net/http"
 	"regexp"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 
 	"github.com/gin-gonic/gin"
@@ -242,7 +244,13 @@ func (h *bundleHandlers) respondBundleError(c *gin.Context, err error) {
 	if !errors.As(err, &be) {
 		// Anything that is not a bundle error is a storage or encoding
 		// failure on our side, never a reason to hand out a partial bundle.
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		// The raw error can name tables or paths, so it stays in the log.
+		log.Printf("bundle export failed: %v", err)
+		lang := locale.Request(c.Request)
+		bundleError(c, http.StatusInternalServerError, &domain.BundleError{
+			Code:    domain.BundleErrExportFailed,
+			Message: lang.Text("服务器错误，无法导出资产包。请稍后重试或联系管理员。", "Could not export the bundle because of a server error. Try again later or contact an administrator."),
+		})
 		return
 	}
 	status := http.StatusBadRequest

@@ -106,9 +106,25 @@ const bundle = { formatVersion: 1, kind: 'loopforge.bundle', manifest: { assets:
   assert.equal(env.calls.downloads.length, 0);
 
   // Other errors surface as a toast.
-  env = setup({ apiResult: Object.assign(new Error('boom'), { code: 'other', status: 500 }) });
+  env = setup({ apiResult: Object.assign(new Error('boom'), { code: 'other', status: 400 }) });
   await env.context.openBundleExportDialog([{ type: 'workflow', id: 'wf' }]);
   assert.deepEqual(env.calls.toasts[1], ['boom', 'err']);
+
+  // 5xx never shows the raw server text (SQL, table names): a translated
+  // message with a next step, for bundle_export_failed and any other 5xx.
+  const sqlText = "Error 1146 (42S02): Table 'lf.mcp_files' doesn't exist";
+  for (const [lang, expected] of [
+    ['vi', 'Không xuất được gói do lỗi máy chủ. Hãy thử lại sau hoặc báo quản trị viên.'],
+    ['en', 'Could not export the bundle because of a server error. Try again later or contact an administrator.'],
+    ['zh', '服务器错误，无法导出资产包。请稍后重试或联系管理员。'],
+  ]) {
+    for (const code of ['bundle_export_failed', undefined]) {
+      env = setup({ lang, apiResult: Object.assign(new Error(sqlText), { code, status: code ? 500 : 502 }) });
+      await env.context.openBundleExportDialog([{ type: 'workflow', id: 'wf' }]);
+      assert.deepEqual(env.calls.toasts[1], [expected, 'err'], `${lang} ${code}`);
+      assert.doesNotMatch(env.calls.toasts[1][0], /mcp_files|Table|1146/);
+    }
+  }
 
   // Known codes are worded in the page language (Vietnamese by default), listing the assets.
   env = setup({ lang: 'vi', apiResult: Object.assign(new Error('no read access to: agent/x'), { code: 'bundle_forbidden', status: 403, body: { items: [{ type: 'agent', id: 'x' }] } }) });

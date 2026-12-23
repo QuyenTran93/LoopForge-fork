@@ -90,8 +90,16 @@ function bundleExportErrorMessage(err){
       :lfT('资产不存在','Asset not found','Không tìm thấy tài sản');
     case 'bundle_conflict':return lfT(`不同定义使用了同一资产 ID：${refs}，请分开导出`,`Different definitions share one bundle ID: ${refs}. Export them separately.`,`Các định nghĩa khác nhau dùng chung một ID trong gói: ${refs}. Hãy xuất riêng.`);
     case 'bundle_too_large':return lfT('资产包超过 64 MiB 上限','The bundle exceeds the 64 MiB limit','Gói vượt quá giới hạn 64 MiB');
-    default:return err.message||lfT('导出失败','Export failed','Xuất thất bại');
+    // The server only logs the storage error; never show raw 5xx text
+    // (it can carry SQL or table names) and say what to do next.
+    case 'bundle_export_failed':return bundleExportServerErrorMessage();
+    default:return err.status>=500
+      ?bundleExportServerErrorMessage()
+      :err.message||lfT('导出失败','Export failed','Xuất thất bại');
   }
+}
+function bundleExportServerErrorMessage(){
+  return lfT('服务器错误，无法导出资产包。请稍后重试或联系管理员。','Could not export the bundle because of a server error. Try again later or contact an administrator.','Không xuất được gói do lỗi máy chủ. Hãy thử lại sau hoặc báo quản trị viên.');
 }
 function downloadBundleFile(bundle,name){
   const blob=new Blob([JSON.stringify(bundle,null,2)],{type:'application/json'});

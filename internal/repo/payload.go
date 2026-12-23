@@ -2,6 +2,7 @@ package repo
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -65,6 +66,23 @@ func upsert(db *gorm.DB, table string, values map[string]any) error {
 	sort.Strings(cols)
 	cl := clause.OnConflict{DoUpdates: clause.AssignmentColumns(cols)}
 	if err := db.Table(table).Clauses(cl).Create(values).Error; err != nil {
+		return fmt.Errorf("%s write: %w", table, err)
+	}
+	return nil
+}
+
+// errCatalogRowExists is returned by insertCatalogRow when the primary key is
+// already taken.
+var errCatalogRowExists = errors.New("the ID already exists")
+
+// insertCatalogRow inserts a new row with a plain INSERT: unlike upsert, a row
+// created concurrently with the same primary key is never replaced.
+func insertCatalogRow(db *gorm.DB, table string, values map[string]any) error {
+	err := db.Table(table).Create(values).Error
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return errCatalogRowExists
+	}
+	if err != nil {
 		return fmt.Errorf("%s write: %w", table, err)
 	}
 	return nil

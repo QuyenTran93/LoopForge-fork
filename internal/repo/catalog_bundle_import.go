@@ -1,10 +1,13 @@
 package repo
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"agentflow/internal/domain"
 
@@ -43,6 +46,7 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 		state.MCPOwnerUserID = opts.UserID
 	}
 	var servers []domain.MCPServerDefinition
+	templates := r.bundleTemplateIDs(refs)
 	for _, ref := range refs {
 		switch ref.Type {
 		case domain.BundleAssetWorkflow:
@@ -60,7 +64,7 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 				state.Existing[ref] = domain.BundleTargetAsset{ID: v.ID, ProjectID: v.ProjectID, Shared: v.Shared, Definition: v}
 				state.Available[ref] = domain.CatalogVisible(v.ProjectID, v.Shared, project)
 			}
-			if _, ok := r.GenericAgentByID(ref.ID); ok {
+			if templates[ref] {
 				state.Reserved[ref] = true
 			}
 		case domain.BundleAssetRule:
@@ -68,7 +72,7 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 				state.Existing[ref] = domain.BundleTargetAsset{ID: v.ID, ProjectID: v.ProjectID, Shared: v.Shared, Definition: v}
 				state.Available[ref] = domain.CatalogVisible(v.ProjectID, v.Shared, project)
 			}
-			if _, ok := r.GenericRuleByID(ref.ID); ok {
+			if templates[ref] {
 				state.Reserved[ref] = true
 			}
 		case domain.BundleAssetSkill:
@@ -77,7 +81,7 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 					FileBytes: r.SkillFileTotalBytes(v.ID)}
 				state.Available[ref] = domain.CatalogVisible(v.ProjectID, v.Shared, project)
 			}
-			if _, ok := r.GenericSkillByID(ref.ID); ok {
+			if templates[ref] {
 				state.Reserved[ref] = true
 			}
 		case domain.BundleAssetMCP:
@@ -139,6 +143,34 @@ func (r *CatalogRepo) bundleTargetMCP(state *domain.BundleTargetState, servers [
 	}
 }
 
+// bundleTemplateIDs reads the generic templates once and lists the template
+// roles, rules and skills among refs.
+func (r *CatalogRepo) bundleTemplateIDs(refs []domain.BundleItemRef) map[domain.BundleItemRef]bool {
+	out := map[domain.BundleItemRef]bool{}
+	need := false
+	for _, ref := range refs {
+		switch ref.Type {
+		case domain.BundleAssetAgent, domain.BundleAssetRule, domain.BundleAssetSkill:
+			need = true
+		}
+	}
+	if !need {
+		return out
+	}
+	for _, template := range r.GenericTemplates() {
+		for _, v := range template.Agents {
+			out[domain.BundleItemRef{Type: domain.BundleAssetAgent, ID: v.ID}] = true
+		}
+		for _, v := range template.Rules {
+			out[domain.BundleItemRef{Type: domain.BundleAssetRule, ID: v.ID}] = true
+		}
+		for _, v := range template.Skills {
+			out[domain.BundleItemRef{Type: domain.BundleAssetSkill, ID: v.ID}] = true
+		}
+	}
+	return out
+}
+
 func bundleMCPInScope(s domain.MCPServerDefinition, state domain.BundleTargetState) bool {
 	switch strings.TrimSpace(s.Scope) {
 	case domain.BundleMCPScopeProject:
@@ -198,18 +230,22 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 			}
 		}
 		for _, item := range w.Rules {
-			if err := bundleImportFresh(item.Ref, item.Overwrite, catalog.ruleExists(item.Def.ID)); err != nil {
+			previous, err := lockBundleTarget(&catalog, item.Ref, "rules", item.Def.ID, item.Overwrite, item.Previous)
+			if err != nil {
 				return err
 			}
 			revisionID := ""
 			if item.Overwrite {
-				id, err := catalog.snapshotRevisionKeep("rule", item.Previous.ID, item.Previous.Name, 0, 0, item.Previous, maxRevisionsPerEntity)
+				id, err := catalog.snapshotRevisionKeep("rule", previous.ID, previous.Name, 0, 0, previous, maxRevisionsPerEntity)
 				if err != nil {
 					return err
 				}
 				revisionID = id
+				err = catalog.PutRule(item.Def)
+			} else {
+				err = catalog.insertRule(item.Def)
 			}
-			if err := catalog.PutRule(item.Def); err != nil {
+			if err != nil {
 				return bundleImportError(item.Ref, err)
 			}
 			if err := record(item.Ref, item.Def.ID, "", "rule", item.Overwrite, revisionID); err != nil {
@@ -217,9 +253,11 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 			}
 		}
 		for _, item := range w.Skills {
-			if err := bundleImportFresh(item.Ref, item.Overwrite, catalog.skillExists(item.Def.ID)); err != nil {
+			previous, err := lockBundleTarget(&catalog, item.Ref, "skills", item.Def.ID, item.Overwrite, item.Previous)
+			if err != nil {
 				return err
 			}
+			item.Previous = previous
 			if err := ValidateBundleFiles(item.Files, domain.SkillFileMaxBytes); err != nil {
 				return bundleInvalidWrite(item.Ref, err)
 			}
@@ -232,7 +270,7 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 			}
 		}
 		for _, item := range w.Agents {
-			if err := bundleImportFresh(item.Ref, item.Overwrite, catalog.agentExists(item.Def.ID)); err != nil {
+			if _, err := lockBundleTarget(&catalog, item.Ref, "agents", item.Def.ID, item.Overwrite, item.Previous); err != nil {
 				return err
 			}
 			if err := domain.ValidateVerificationGates(item.Def.Verification); err != nil {
@@ -241,7 +279,7 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 			if err := ValidateAgentDefinition(item.Def); err != nil {
 				return bundleInvalidWrite(item.Ref, err)
 			}
-			if err := catalog.PutAgentWithSharing(item.Def); err != nil {
+			if err := catalog.importBundleAgent(item); err != nil {
 				return bundleImportError(item.Ref, err)
 			}
 			if err := record(item.Ref, item.Def.ID, "", "agent", item.Overwrite, ""); err != nil {
@@ -270,9 +308,53 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 	return result, nil
 }
 
-func (r *CatalogRepo) ruleExists(id string) bool  { _, ok := r.Rule(id); return ok }
-func (r *CatalogRepo) skillExists(id string) bool { _, ok := r.Skill(id); return ok }
-func (r *CatalogRepo) agentExists(id string) bool { _, ok := r.Agent(id); return ok }
+// lockBundleTarget locks the row an import writes (FOR UPDATE on MySQL) and
+// checks it is still what the plan saw: absent for a create, present and
+// unchanged for an overwrite. It returns the locked definition, which the
+// overwrite archives. Creates then use a plain insert, so a row created
+// concurrently is never replaced.
+func lockBundleTarget[T any](r *CatalogRepo, ref domain.BundleItemRef, table, id string, overwrite bool, planned T) (T, error) {
+	var zero T
+	var row payloadRow
+	err := r.locking(r.DB.Table(table)).Where("id = ?", id).Take(&row).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return zero, err
+	}
+	if err := bundleImportFresh(ref, overwrite, err == nil); err != nil || !overwrite {
+		return zero, err
+	}
+	var stored T
+	if json.Unmarshal(row.Payload, &stored) != nil || !bytes.Equal(mustJSON(stored), mustJSON(planned)) {
+		return zero, bundleTargetChanged(ref)
+	}
+	return stored, nil
+}
+
+// insertRule creates a rule with a plain insert (see insertCatalogRow).
+func (r *CatalogRepo) insertRule(v domain.RuleDefinition) error {
+	v.UpdatedAt = time.Now().UTC()
+	return insertCatalogRow(r.DB, "rules", map[string]any{
+		"id": v.ID, "name": v.Name, "payload": mustJSON(v), "updated_at": timePtr(v.UpdatedAt),
+	})
+}
+
+// importBundleAgent writes a role as a role save does (sharing its rules and
+// skills when shared); a create is a plain insert.
+func (r *CatalogRepo) importBundleAgent(item domain.BundleImportWrite[domain.AgentDefinition]) error {
+	if item.Overwrite {
+		return r.PutAgentWithSharing(item.Def)
+	}
+	if item.Def.Shared {
+		if err := r.ShareAgentAssets(item.Def); err != nil {
+			return err
+		}
+	}
+	return r.putAgent(item.Def, true)
+}
+
+func bundleTargetChanged(ref domain.BundleItemRef) error {
+	return &domain.BundleError{Code: domain.BundleErrConflict, Message: ref.String() + ": the target changed during the import; preview again", Items: []domain.BundleItemRef{ref}}
+}
 
 // bundleImportFresh rejects a write whose target changed after the plan: a
 // create whose ID now exists, or an overwrite whose asset is gone.
@@ -280,7 +362,7 @@ func bundleImportFresh(ref domain.BundleItemRef, overwrite, exists bool) error {
 	if overwrite == exists {
 		return nil
 	}
-	return &domain.BundleError{Code: domain.BundleErrConflict, Message: ref.String() + ": the target changed during the import; preview again", Items: []domain.BundleItemRef{ref}}
+	return bundleTargetChanged(ref)
 }
 
 // bundleImportError maps a write failure: BundleErrors pass through, a target
@@ -290,6 +372,9 @@ func bundleImportError(ref domain.BundleItemRef, err error) error {
 	var be *domain.BundleError
 	if errors.As(err, &be) {
 		return err
+	}
+	if errors.Is(err, errCatalogRowExists) || errors.Is(err, ErrSkillExists) {
+		return bundleTargetChanged(ref)
 	}
 	if errors.Is(err, ErrMCPServerChanged) || errors.Is(err, ErrMCPImportDuplicateID) {
 		return &domain.BundleError{Code: domain.BundleErrConflict, Message: ref.String() + ": " + err.Error(), Items: []domain.BundleItemRef{ref}}
@@ -456,8 +541,15 @@ func (r *CatalogRepo) importBundleSkill(item domain.BundleImportWrite[domain.Ski
 	}
 	def := item.Def
 	def.FileRefs = nil
-	if err := r.PutSkill(def); err != nil {
-		return "", err
+	if item.Overwrite {
+		if err := r.PutSkill(def); err != nil {
+			return "", err
+		}
+	} else {
+		def.UpdatedAt = time.Now().UTC()
+		if err := insertSkill(r.DB, def); err != nil {
+			return "", err
+		}
 	}
 	if len(item.Files) > 0 {
 		return revisionID, r.PutSkillFiles(def.ID, bundleFileInputs(item.Files))
@@ -467,9 +559,18 @@ func (r *CatalogRepo) importBundleSkill(item domain.BundleImportWrite[domain.Ski
 
 func (r *CatalogRepo) importBundleWorkflow(item domain.BundleImportWrite[domain.WorkflowDefinition]) error {
 	def := item.Def
-	old, exists := r.storedWorkflow(def.ID)
+	var row workflowRow
+	err := r.locking(r.DB.Model(&workflowRow{})).Where("id = ?", def.ID).Take(&row).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	exists := err == nil
 	if err := bundleImportFresh(item.Ref, item.Overwrite, exists); err != nil {
 		return err
+	}
+	old, _ := r.storedWorkflow(def.ID)
+	if exists && old.Revision != item.Previous.Revision {
+		return bundleTargetChanged(item.Ref) // saved since the plan
 	}
 	if exists {
 		def.Revision = old.Revision
@@ -484,12 +585,12 @@ func (r *CatalogRepo) importBundleWorkflow(item domain.BundleImportWrite[domain.
 			def.PublishedRevision = old.PublishedRevision
 			def.Version = nextWorkflowVersion(old)
 		}
-		return r.putWorkflow(def, true)
+		return r.putWorkflowRow(def, true, !exists)
 	}
 	if exists {
 		def.Version = 0 // keep the stored release number of a draft
 	}
-	return r.putWorkflow(def, false)
+	return r.putWorkflowRow(def, false, !exists)
 }
 
 // validateBundleWorkflow runs the repo-side checks of a LOOP save on an

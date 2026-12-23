@@ -101,21 +101,32 @@ func (r *CatalogRepo) Agent(id string) (domain.AgentDefinition, bool) {
 }
 
 func (r *CatalogRepo) PutAgent(v domain.AgentDefinition) error {
+	return r.putAgent(v, false)
+}
+
+// putAgent stores a role. insertOnly creates it with a plain insert, so an
+// existing row with the ID fails with errCatalogRowExists instead of being
+// replaced.
+func (r *CatalogRepo) putAgent(v domain.AgentDefinition, insertOnly bool) error {
 	if err := normalizeAgentDefinition(&v); err != nil {
 		return err
 	}
 	v.UpdatedAt = time.Now().UTC()
 	v.Rules = normalizeRefs(v.Rules, "rules/")
 	v.Skills = normalizeRefs(v.Skills, "skills/")
+	values := func() map[string]any {
+		return map[string]any{"id": v.ID, "name": v.Name, "payload": mustJSON(v), "updated_at": timePtr(v.UpdatedAt)}
+	}
+	if insertOnly {
+		return insertCatalogRow(r.DB, "agents", values())
+	}
 	if old, ok := r.Agent(v.ID); ok {
 		v.ProjectID = domain.KeepCatalogProjectID(v.ProjectID, old.ProjectID)
 		if err := r.snapshotRevision("agent", old.ID, old.Name, old.Version, 0, old); err != nil {
 			return err
 		}
 	}
-	return upsert(r.DB, "agents", map[string]any{
-		"id": v.ID, "name": v.Name, "payload": mustJSON(v), "updated_at": timePtr(v.UpdatedAt),
-	})
+	return upsert(r.DB, "agents", values())
 }
 
 // normalizeAgentDefinition validates a role definition before it is stored
@@ -757,6 +768,12 @@ func (r *CatalogRepo) publishStoredWorkflow(id string) (domain.WorkflowDefinitio
 }
 
 func (r *CatalogRepo) putWorkflow(v domain.WorkflowDefinition, publishing bool) error {
+	return r.putWorkflowRow(v, publishing, false)
+}
+
+// putWorkflowRow is putWorkflow; insertOnly creates the LOOP with a plain
+// insert (errCatalogRowExists when the ID is taken).
+func (r *CatalogRepo) putWorkflowRow(v domain.WorkflowDefinition, publishing, insertOnly bool) error {
 	if err := r.ValidateWorkflowWrite(v, publishing); err != nil {
 		return err
 	}
@@ -826,10 +843,17 @@ func (r *CatalogRepo) putWorkflow(v domain.WorkflowDefinition, publishing bool) 
 			return err
 		}
 	}
-	return upsert(r.DB, "workflows", map[string]any{
+	values := map[string]any{
 		"id": v.ID, "name": v.Name, "version": v.Version, "revision": v.Revision, "status": v.Status,
 		"payload": mustJSON(v), "created_at": timePtr(v.CreatedAt), "updated_at": timePtr(v.UpdatedAt),
-	})
+	}
+	if insertOnly {
+		if ok {
+			return errCatalogRowExists
+		}
+		return insertCatalogRow(r.DB, "workflows", values)
+	}
+	return upsert(r.DB, "workflows", values)
 }
 
 // DeleteWorkflow removes a LOOP definition. Historical runs keep their own

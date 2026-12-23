@@ -259,10 +259,34 @@ func BundleLimitError(b Bundle) string {
 	case len(a.Workflows)+len(a.Agents)+len(a.Rules)+len(a.Skills)+len(a.MCPServers) > BundleImportMaxAssets,
 		len(b.Manifest.Assets) > BundleImportMaxAssets:
 		return fmt.Sprintf("the bundle has more than %d assets", BundleImportMaxAssets)
-	case len(b.Files) > BundleImportMaxFiles, len(b.Manifest.Files) > BundleImportMaxFiles:
+	case len(b.Files)+bundleInlineSkillFiles(a) > BundleImportMaxFiles, len(b.Manifest.Files) > BundleImportMaxFiles:
 		return fmt.Sprintf("the bundle has more than %d files", BundleImportMaxFiles)
 	}
 	return ""
+}
+
+func bundleInlineSkillFiles(a BundleAssets) int {
+	n := 0
+	for _, skill := range a.Skills {
+		n += len(skill.Files)
+	}
+	return n
+}
+
+// BundleIDError rejects asset IDs with surrounding whitespace: references
+// are matched after trimming, so such an asset could never be found again.
+func BundleIDError(b Bundle) string {
+	var bad []string
+	for ref := range bundleAssetIndex(b.Assets) {
+		if ref.ID != strings.TrimSpace(ref.ID) {
+			bad = append(bad, fmt.Sprintf("%s %q", ref.Type, ref.ID))
+		}
+	}
+	if len(bad) == 0 {
+		return ""
+	}
+	sort.Strings(bad)
+	return "asset IDs must not start or end with spaces: " + strings.Join(bad, ", ")
 }
 
 // BundleDecisionKey is the Decisions key of a bundle asset.
@@ -520,6 +544,7 @@ func PlanBundleImport(b Bundle, state BundleTargetState, decisions map[string]Bu
 		p.classify(ref)
 	}
 	p.checkTargetIDs(refs)
+	p.checkTemplateRoleSkips(refs)
 	for _, ref := range refs {
 		p.checkDependencies(ref)
 		p.validate(ref)
@@ -579,6 +604,10 @@ func (p *bundlePlanner) classify(ref BundleItemRef) {
 	d, decided := p.decisions[BundleDecisionKey(ref)]
 	reason := func(format string, args ...any) { item.Reasons = append(item.Reasons, fmt.Sprintf(format, args...)) }
 	switch {
+	case ref.ID != strings.TrimSpace(ref.ID):
+		// References match trimmed IDs, so this asset could not be found.
+		item.Status = BundleImportInvalid
+		reason("ID %q starts or ends with spaces", ref.ID)
 	case !decided || d.Action == "":
 		switch {
 		case reserved:
@@ -813,6 +842,14 @@ func (p *bundlePlanner) validate(ref BundleItemRef) {
 			invalid("%s, which the manifest does not declare for this MCP server, field and name", u)
 		}
 	}
+	if v, ok := p.index[ref].(SkillDefinition); ok {
+		if msg := p.inlineSkillFilesError(ref, v); msg != "" {
+			invalid("%s", msg)
+		}
+	}
+	if item.Status == BundleImportOverwrite {
+		p.checkOverwriteSource(ref, item)
+	}
 	if item.Status == BundleImportOverwrite && p.state.Existing[ref].FileBytes > BundleImportMaxArchivedFileBytes {
 		invalid("the existing %s %s has %d bytes of files, more than the %d an overwrite can keep in its revision; rename it instead",
 			ref.Type, ref.ID, p.state.Existing[ref].FileBytes, BundleImportMaxArchivedFileBytes)
@@ -823,6 +860,119 @@ func (p *bundlePlanner) validate(ref BundleItemRef) {
 	if existing := p.state.Existing[ref]; existing.Shared && existing.UnshareBlocker != "" {
 		item.Status = BundleImportForbidden
 		item.Reasons = append(item.Reasons, fmt.Sprintf("overwriting would unshare %s %s: %s; import with target.shared or rename it", ref.Type, ref.ID, existing.UnshareBlocker))
+	}
+}
+
+// checkOverwriteSource refuses an overwrite of a read-only installed asset:
+// a skill installed from a market source, or a market MCP server replaced by
+// a server that is not the same market item.
+func (p *bundlePlanner) checkOverwriteSource(ref BundleItemRef, item *BundleImportItem) {
+	forbid := func(format string, args ...any) {
+		item.Status = BundleImportForbidden
+		item.Reasons = append(item.Reasons, fmt.Sprintf(format, args...))
+	}
+	switch old := p.state.Existing[ref].Definition.(type) {
+	case SkillDefinition:
+		if old.Source != nil {
+			forbid("the existing skill %s was installed from %s and is read-only; choose skip or rename", ref.ID, old.Source.Provider)
+		}
+	case MCPServerDefinition:
+		v, _ := p.index[ref].(MCPServerDefinition)
+		if strings.TrimSpace(old.MarketID) != "" && !p.sameMCPMarketItem(old, v) {
+			forbid("the existing MCP server %s is the market install %s; only the same market server can overwrite it, so choose skip or rename", ref.ID, old.MarketID)
+		}
+	}
+}
+
+// sameMCPMarketItem reports whether a bundle server (whose marketId the
+// caller verified against the market catalog) is the market item an existing
+// project server was installed from.
+func (p *bundlePlanner) sameMCPMarketItem(old, v MCPServerDefinition) bool {
+	market := strings.TrimSpace(v.MarketID)
+	return market != "" && market == strings.TrimSpace(old.MarketID) && p.state.MCPScope != BundleMCPScopePersonal
+}
+
+// keepMCPMarketID reports whether a written MCP server keeps its marketId: a
+// project create under the market install ID, or an overwrite of the same
+// market install (which keeps its market row ID). A personal or renamed
+// server is a custom one.
+func (p *bundlePlanner) keepMCPMarketID(ref BundleItemRef, v MCPServerDefinition) bool {
+	if p.state.MCPScope == BundleMCPScopePersonal {
+		return false
+	}
+	switch p.items[ref].Status {
+	case BundleImportCreate:
+		return true
+	case BundleImportOverwrite:
+		old, _ := p.state.Existing[ref].Definition.(MCPServerDefinition)
+		return p.sameMCPMarketItem(old, v)
+	}
+	return false
+}
+
+// inlineSkillFilesError applies the checks of the skill file writers to the
+// inline files of a bundle skill: relative paths, per-file and total size and
+// the file count (inline and binary files together, no path twice).
+func (p *bundlePlanner) inlineSkillFilesError(ref BundleItemRef, v SkillDefinition) string {
+	if len(v.Files) == 0 {
+		return ""
+	}
+	paths := map[string]bool{}
+	var total int64
+	count := 0
+	for _, f := range p.b.Manifest.Files {
+		if f.AssetType == ref.Type && f.AssetID == ref.ID {
+			paths[f.Path] = true
+			total += f.Size
+			count++
+		}
+	}
+	names := make([]string, 0, len(v.Files))
+	for name := range v.Files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if err := ValidateRelativeFilePath(name); err != nil {
+			return "inline file: " + err.Error()
+		}
+		if paths[name] {
+			return fmt.Sprintf("inline file %s is also a binary file of the skill", name)
+		}
+		size := int64(len(v.Files[name]))
+		if size > SkillFileMaxBytes {
+			return fmt.Sprintf("inline file %s exceeds the %d byte limit", name, SkillFileMaxBytes)
+		}
+		total += size
+		count++
+	}
+	switch {
+	case count > SkillMaxFileCount:
+		return fmt.Sprintf("the skill has more than %d files", SkillMaxFileCount)
+	case total > SkillTotalMaxBytes:
+		return fmt.Sprintf("the skill files exceed %d bytes in total", SkillTotalMaxBytes)
+	}
+	return ""
+}
+
+// checkTemplateRoleSkips refuses skip for a role that exists only as a
+// generic template when a written LOOP of the import uses it: a LOOP save
+// accepts stored roles only, so the LOOP could never be written.
+func (p *bundlePlanner) checkTemplateRoleSkips(refs []BundleItemRef) {
+	for _, ref := range refs {
+		if ref.Type != BundleAssetWorkflow || !p.written(ref) {
+			continue
+		}
+		for _, dep := range bundleAssetRefs(p.index[ref]) {
+			item := p.items[dep]
+			if dep.Type != BundleAssetAgent || item == nil || item.Status != BundleImportSkip ||
+				!p.state.Reserved[dep] || p.state.Available[dep] {
+				continue
+			}
+			item.Status = BundleImportInvalid
+			item.Reasons = append(item.Reasons, fmt.Sprintf(
+				"role %s exists only as a generic template, which LOOP %s cannot use; choose rename to import the role", dep.ID, ref.ID))
+		}
 	}
 }
 
@@ -935,7 +1085,7 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 		case MCPServerDefinition:
 			item := p.items[ref]
 			v.ID = item.StoredID
-			if item.Status != BundleImportCreate || p.state.MCPScope == BundleMCPScopePersonal {
+			if !p.keepMCPMarketID(ref, v) {
 				v.MarketID = "" // the row ID is then a custom-install one
 			}
 			v.AssetID, v.ProbedTools = "", nil // per-instance, as on export
@@ -958,7 +1108,9 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 			w.Rules = append(w.Rules, BundleImportWrite[RuleDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old})
 		case SkillDefinition:
 			v.ProjectID, v.Shared = target, p.state.Shared
-			v.FileRefs = nil
+			// As on a skill create: the file manifest is rebuilt from the
+			// written files, and only the market update flow sets a source.
+			v.FileRefs, v.Source = nil, nil
 			old, _ := prev.(SkillDefinition)
 			w.Skills = append(w.Skills, BundleImportWrite[SkillDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old, Files: files(ref)})
 		case AgentDefinition:
@@ -970,7 +1122,10 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 	}
 	order, _ := p.workflowOrder(refs)
 	for _, ref := range order {
-		v := remapped[BundleItemRef{ref.Type, p.targets[ref]}].(WorkflowDefinition)
+		v, ok := remapped[BundleItemRef{ref.Type, p.targets[ref]}].(WorkflowDefinition)
+		if !ok {
+			continue // classify marks an asset whose ID does not remap invalid
+		}
 		v.ProjectID, v.Shared = target, p.state.Shared
 		v.Nodes = slices.Clone(v.Nodes)
 		for i := range v.Nodes {
@@ -1048,14 +1203,23 @@ func sanitizeImportedBundle(b Bundle) (Bundle, []BundleRequirement) {
 		assets.Agents[i] = agent
 		reqs = append(reqs, r...)
 	}
-	for _, v := range b.Assets.MCPServers {
+	assets.MCPServers = make([]MCPServerDefinition, len(b.Assets.MCPServers))
+	for i, v := range b.Assets.MCPServers {
+		if strings.TrimSpace(v.Transport) != "http" {
+			// The runtime starts a stdio server from its command; a URL
+			// would only mislead the preview about where secrets go.
+			v.URL = ""
+		}
+		assets.MCPServers[i] = v
 		reqs = append(reqs, bundleMCPCredentialRequirements(v)...)
 	}
 	b.Assets = assets
 	return b, reqs
 }
 
-var bundlePlatformSecretRef = regexp.MustCompile(`\$\{secret:([A-Za-z0-9_]+)\}`)
+// bundlePlatformSecretRef matches ${secret:NAME} as the runtime resolves it
+// (any name up to the closing brace).
+var bundlePlatformSecretRef = regexp.MustCompile(`\$\{secret:([^}]+)\}`)
 
 // bundleMCPCredentialRequirements derives what an imported MCP server takes
 // from the target at run time: the saved credential of its authType and the
@@ -1064,13 +1228,7 @@ var bundlePlatformSecretRef = regexp.MustCompile(`\$\{secret:([A-Za-z0-9_]+)\}`)
 // receive a saved credential. They replace the manifest's MCP credential
 // lines, which are not trusted.
 func bundleMCPCredentialRequirements(v MCPServerDefinition) []BundleRequirement {
-	dest := strings.TrimSpace(v.URL)
-	if dest == "" {
-		dest = strings.TrimSpace(strings.Join(append([]string{v.Command}, v.Args...), " "))
-	}
-	if dest == "" {
-		dest = "(no destination)"
-	}
+	dest := BundleMCPDestination(v)
 	req := func(detail string) BundleRequirement {
 		return BundleRequirement{Kind: BundleRequirementMCPCredential, AssetType: BundleAssetMCP, AssetID: v.ID, Detail: detail}
 	}
@@ -1098,6 +1256,25 @@ func bundleMCPCredentialRequirements(v MCPServerDefinition) []BundleRequirement 
 		}
 	}
 	return out
+}
+
+// BundleMCPDestination is where the runtime sends an MCP server's headers,
+// environment and credential: the URL of an http server, else the command
+// and arguments a stdio server is started with.
+func BundleMCPDestination(v MCPServerDefinition) string {
+	var dest string
+	if strings.TrimSpace(v.Transport) == "http" {
+		dest = strings.TrimSpace(v.URL)
+	} else {
+		dest = strings.TrimSpace(strings.Join(append([]string{v.Command}, v.Args...), " "))
+		if dest != "" {
+			dest = "the command " + dest
+		}
+	}
+	if dest == "" {
+		return "(no destination)"
+	}
+	return dest
 }
 
 // mergeBundleRequirements lists the manifest requirements, then the derived

@@ -22,6 +22,23 @@ import (
 // room for target, decisions and secrets.
 const bundleImportBodyLimit = domain.BundleMaxBytes + 1<<20
 
+// bundleImportConcurrency bounds the imports planned at once: each holds a
+// bundle of up to domain.BundleMaxBytes and its decoded definitions.
+const bundleImportConcurrency = 2
+
+var bundleImportSlots = make(chan struct{}, bundleImportConcurrency)
+
+// acquireBundleImport waits for an import slot before the body is read. It
+// returns false when the client went away while waiting.
+func acquireBundleImport(c *gin.Context) (release func(), ok bool) {
+	select {
+	case bundleImportSlots <- struct{}{}:
+		return func() { <-bundleImportSlots }, true
+	case <-c.Request.Context().Done():
+		return nil, false
+	}
+}
+
 type bundleImportBody struct {
 	Bundle    json.RawMessage                        `json:"bundle"`
 	Target    domain.BundleImportTarget              `json:"target"`
@@ -39,6 +56,11 @@ type bundleImportBlocked struct {
 // importPreview answers POST /api/bundles/import/preview: the import plan,
 // without writing anything.
 func (h *bundleHandlers) importPreview(c *gin.Context) {
+	release, ok := acquireBundleImport(c)
+	if !ok {
+		return
+	}
+	defer release()
 	_, plan, ok := h.planImport(c)
 	if !ok {
 		return
@@ -49,6 +71,11 @@ func (h *bundleHandlers) importPreview(c *gin.Context) {
 // importCommit answers POST /api/bundles/import. It recomputes the plan from
 // the same body and writes it in one transaction only when nothing blocks it.
 func (h *bundleHandlers) importCommit(c *gin.Context) {
+	release, ok := acquireBundleImport(c)
+	if !ok {
+		return
+	}
+	defer release()
 	_, plan, ok := h.planImport(c)
 	if !ok {
 		return
@@ -73,12 +100,17 @@ func (h *bundleHandlers) importCommit(c *gin.Context) {
 		}
 	}
 	result.Requirements, result.Warnings = plan.Requirements, plan.Warnings
+	if len(plan.Writes.MCPServers) > 0 {
+		// As after an MCP save or install: tracker sync uses MCP servers.
+		h.configureSync(h.repo.SyncConfig())
+	}
 	c.JSON(http.StatusOK, result)
 }
 
 // planImport decodes and verifies the request, checks access to the target
 // and builds the plan. It writes the error response and returns false on
-// failure.
+// failure. Access and item limits are checked on the raw bundle (a streaming
+// count), before the bundle is decoded into definitions or hashed.
 func (h *bundleHandlers) planImport(c *gin.Context) (domain.BundleImportRequest, domain.BundleImportPlan, bool) {
 	var body bundleImportBody
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, bundleImportBodyLimit)
@@ -100,23 +132,35 @@ func (h *bundleHandlers) planImport(c *gin.Context) (domain.BundleImportRequest,
 		bundleError(c, http.StatusBadRequest, bundleInvalid("bundle is required"))
 		return req, domain.BundleImportPlan{}, false
 	}
+	shape, err := domain.ScanBundleShape(body.Bundle)
+	if err != nil {
+		bundleError(c, http.StatusBadRequest, bundleInvalid("invalid bundle: "+err.Error()))
+		return req, domain.BundleImportPlan{}, false
+	}
+	opts, ok := h.importTarget(c, &req, shape.NonMCPAssets())
+	if !ok {
+		return req, domain.BundleImportPlan{}, false
+	}
+	if msg := bundleImportBounds(shape, req); msg != "" {
+		bundleError(c, http.StatusBadRequest, bundleInvalid(msg))
+		return req, domain.BundleImportPlan{}, false
+	}
 	if err := json.Unmarshal(body.Bundle, &req.Bundle); err != nil {
 		bundleError(c, http.StatusBadRequest, bundleInvalid("invalid bundle: "+err.Error()))
 		return req, domain.BundleImportPlan{}, false
 	}
-	if msg := bundleImportBounds(req); msg != "" {
-		bundleError(c, http.StatusBadRequest, bundleInvalid(msg))
-		return req, domain.BundleImportPlan{}, false
+	body.Bundle = nil // the decoded bundle replaces the raw bytes
+	for _, msg := range []string{domain.BundleLimitError(req.Bundle), domain.BundleIDError(req.Bundle)} {
+		if msg != "" {
+			bundleError(c, http.StatusBadRequest, bundleInvalid(msg))
+			return req, domain.BundleImportPlan{}, false
+		}
 	}
 	if err := domain.VerifyBundle(req.Bundle); err != nil {
 		h.respondBundleImportError(c, err)
 		return req, domain.BundleImportPlan{}, false
 	}
 	verifyBundleMarketIDs(&req.Bundle)
-	opts, ok := h.importTarget(c, &req)
-	if !ok {
-		return req, domain.BundleImportPlan{}, false
-	}
 	opts.MCPIDs = domain.BundleImportMCPIDs(req.Bundle, req.Decisions, opts.MCPScope, mcpOwnerKey(opts))
 	refs := domain.BundleImportCandidates(req.Bundle, req.Decisions)
 	if len(refs) > domain.BundleImportMaxReferences {
@@ -242,6 +286,9 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 		}
 	}
 	for _, item := range w.MCPServers {
+		if item.Def.ID == "" {
+			continue // an undecided conflict: no row ID until skip, rename or overwrite
+		}
 		if err := repo.ValidateBundleMCPWrite(item); err != nil {
 			invalid[item.Ref] = err.Error()
 		}
@@ -359,10 +406,10 @@ func (h *bundleHandlers) bundleUnshareBlocker(ref domain.BundleItemRef) (string,
 	return "it is still used by a shared task", nil
 }
 
-// bundleImportBounds caps the request size in items right after decoding,
-// before any per-reference lookup.
-func bundleImportBounds(req domain.BundleImportRequest) string {
-	if msg := domain.BundleLimitError(req.Bundle); msg != "" {
+// bundleImportBounds caps the request size in items from the streaming count
+// of the raw bundle, before it is decoded and before any per-reference lookup.
+func bundleImportBounds(shape domain.BundleShape, req domain.BundleImportRequest) string {
+	if msg := shape.LimitError(); msg != "" {
 		return msg
 	}
 	switch {
@@ -384,7 +431,7 @@ func bundleUserKey(id int64) string { return strconv.FormatInt(id, 10) }
 // importTarget validates the target scope and the caller's write access to
 // it. A project target needs a project writer; the personal MCP scope needs a
 // signed-in user and only applies to MCP servers.
-func (h *bundleHandlers) importTarget(c *gin.Context, req *domain.BundleImportRequest) (repo.BundleTargetOptions, bool) {
+func (h *bundleHandlers) importTarget(c *gin.Context, req *domain.BundleImportRequest, nonMCPAssets int) (repo.BundleTargetOptions, bool) {
 	t := &req.Target
 	t.ProjectID = strings.TrimSpace(t.ProjectID)
 	t.MCPScope = strings.TrimSpace(t.MCPScope)
@@ -403,8 +450,7 @@ func (h *bundleHandlers) importTarget(c *gin.Context, req *domain.BundleImportRe
 		bundleError(c, http.StatusBadRequest, bundleInvalid("target.mcpScope must be project or personal"))
 		return opts, false
 	}
-	a := req.Bundle.Assets
-	onlyPersonalMCP := t.MCPScope == domain.BundleMCPScopePersonal && len(a.Agents)+len(a.Workflows)+len(a.Rules)+len(a.Skills) == 0
+	onlyPersonalMCP := t.MCPScope == domain.BundleMCPScopePersonal && nonMCPAssets == 0
 	if t.ProjectID == "" {
 		if !onlyPersonalMCP {
 			bundleError(c, http.StatusBadRequest, bundleInvalid("target.projectId is required"))

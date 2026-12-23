@@ -3392,9 +3392,10 @@ paths:
       operationId: previewBundleImport
       summary: Preview importing a loopforge.bundle (dry-run)
       description: >-
-        Writes nothing. Verifies the bundle (format, checksum, asset and file
-        hashes), checks write access to target.projectId and classifies every
-        asset: create (not in the target), conflict (the ID, or for MCP the
+        Writes nothing. Checks write access to target.projectId (403) and the
+        item limits on the raw bundle first, then verifies the bundle (format,
+        checksum, asset and file hashes; asset IDs must not start or end with
+        spaces) and classifies every asset: create (not in the target), conflict (the ID, or for MCP the
         key in the target MCP scope, already exists and no decision was
         given), overwrite / rename / skip (decided), reserved (a generic
         template ID; only rename or skip), missing (a role, rule, skill, MCP
@@ -3409,17 +3410,25 @@ paths:
         MCP row ID, nested LOOP cycle, a save check of the asset fails:
         role definition, LOOP routing/sandbox/archive guard, rule LOOP
         bindings, MCP definition, an MCP header/environment holding the
-        ****** mask, or more than 8 MiB of existing skill/MCP files to
-        archive on overwrite). LOOPs and roles are sanitized again like on
+        ****** mask, skill inline file paths, sizes and count, skip of a role
+        that exists only as a generic template while an imported LOOP uses
+        it, or more than 8 MiB of existing skill/MCP files to archive on
+        overwrite). Overwriting a skill installed from a market source, or a
+        market MCP install with a server that is not the same market item, is
+        forbidden (skip or rename); an overwrite by the same market item keeps
+        its marketId. A skill's source is never imported. LOOPs and roles are sanitized again like on
         export (project credentials, approvers, notifications, runner
         bindings are dropped and listed in requirements). A bundle has at
-        most 1000 assets and 2000 files; decisions and secrets at most 1000
-        entries each (400 bundle_invalid_request). An MCP marketId is kept
+        most 1000 assets and 2000 files (binary and skill inline files), and
+        declares at most 1000 secrets and 1000 requirements; decisions and
+        secrets at most 1000 entries each (400 bundle_invalid_request). At
+        most two imports are planned at once; further requests wait. An MCP marketId is kept
         only when the market catalog has the item and the server's transport,
         URL and auth match it; otherwise the server is imported as a custom
         one. requirements list, per MCP server, the saved credentials it
-        receives (authType, ${secret:NAME}) and the URL or command they are
-        sent to. Over the MCP endpoint a
+        receives (authType, ${secret:NAME}) and where they are sent: the URL
+        of an http server, the command and arguments of a stdio server (whose
+        URL is dropped). Over the MCP endpoint a
         request is limited to 4 MiB; use this REST route for larger bundles.
       requestBody:
         required: true

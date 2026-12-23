@@ -88,7 +88,7 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 		}
 	}
 	for id, key := range opts.MCPIDs {
-		if v, ok := r.MCPServer(id); ok && (!bundleMCPInScope(v, state) || domain.MCPServerKey(v) != key) {
+		if v, ok := r.MCPServer(id); ok && (!bundleMCPInScope(v, state) || domain.MCPServerKey(v) != domain.NormalizeMCPKey(key)) {
 			state.MCPIDTaken[id] = true
 		}
 	}
@@ -105,9 +105,11 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 // (lowest ID) and whether a role in the target project resolves the key at
 // run time (project, the caller's personal or a platform-wide server).
 func (r *CatalogRepo) bundleTargetMCP(state *domain.BundleTargetState, servers []domain.MCPServerDefinition, ref domain.BundleItemRef, userID int64) {
+	// Keys compare normalized, as a role resolves them at run time.
+	key := domain.NormalizeMCPKey(ref.ID)
 	var found domain.MCPServerDefinition
 	for _, s := range servers {
-		if domain.MCPServerKey(s) != ref.ID {
+		if key == "" || domain.MCPServerKey(s) != key {
 			continue
 		}
 		if bundleMCPInScope(s, *state) && (found.ID == "" || s.ID < found.ID) {
@@ -162,40 +164,57 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 		catalog := *r
 		catalog.deps = &deps{DB: tx}
 		result = domain.BundleImportResult{Created: []domain.BundleImportResultItem{}, Overwritten: []domain.BundleImportResultItem{}}
-		record := func(ref domain.BundleItemRef, targetID, storedID, kind string, overwrite bool) {
+		// record lists a written asset; revisionID is the revision an
+		// overwrite archived (empty: look up the newest one, written by
+		// PutAgent/putWorkflow).
+		record := func(ref domain.BundleItemRef, targetID, storedID, kind string, overwrite bool, revisionID string) error {
 			item := domain.BundleImportResultItem{Type: ref.Type, ID: ref.ID, TargetID: targetID, StoredID: storedID}
 			if !overwrite {
 				result.Created = append(result.Created, item)
-				return
+				return nil
 			}
-			if revs := catalog.Revisions(kind, bundleFirstNonEmpty(storedID, targetID)); len(revs) > 0 {
-				item.RevisionID = revs[0].ID
+			if revisionID == "" {
+				id, err := catalog.latestRevisionID(kind, bundleFirstNonEmpty(storedID, targetID))
+				if err != nil {
+					return err
+				}
+				revisionID = id
 			}
+			item.RevisionID = revisionID
 			result.Overwritten = append(result.Overwritten, item)
+			return nil
 		}
 		written := map[string]struct{}{}
 		for _, item := range w.MCPServers {
 			if err := ValidateBundleMCPWrite(item); err != nil {
 				return bundleInvalidWrite(item.Ref, err)
 			}
-			if err := catalog.importBundleMCP(item, written); err != nil {
+			revisionID, err := catalog.importBundleMCP(item, written)
+			if err != nil {
 				return bundleImportError(item.Ref, err)
 			}
-			record(item.Ref, item.Def.Key, item.Def.ID, "mcp", item.Overwrite)
+			if err := record(item.Ref, item.Def.Key, item.Def.ID, "mcp", item.Overwrite, revisionID); err != nil {
+				return err
+			}
 		}
 		for _, item := range w.Rules {
 			if err := bundleImportFresh(item.Ref, item.Overwrite, catalog.ruleExists(item.Def.ID)); err != nil {
 				return err
 			}
+			revisionID := ""
 			if item.Overwrite {
-				if err := catalog.snapshotRevision("rule", item.Previous.ID, item.Previous.Name, 0, 0, item.Previous); err != nil {
+				id, err := catalog.snapshotRevisionKeep("rule", item.Previous.ID, item.Previous.Name, 0, 0, item.Previous, maxRevisionsPerEntity)
+				if err != nil {
 					return err
 				}
+				revisionID = id
 			}
 			if err := catalog.PutRule(item.Def); err != nil {
 				return bundleImportError(item.Ref, err)
 			}
-			record(item.Ref, item.Def.ID, "", "rule", item.Overwrite)
+			if err := record(item.Ref, item.Def.ID, "", "rule", item.Overwrite, revisionID); err != nil {
+				return err
+			}
 		}
 		for _, item := range w.Skills {
 			if err := bundleImportFresh(item.Ref, item.Overwrite, catalog.skillExists(item.Def.ID)); err != nil {
@@ -204,10 +223,13 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 			if err := ValidateBundleFiles(item.Files, domain.SkillFileMaxBytes); err != nil {
 				return bundleInvalidWrite(item.Ref, err)
 			}
-			if err := catalog.importBundleSkill(item); err != nil {
+			revisionID, err := catalog.importBundleSkill(item)
+			if err != nil {
 				return bundleImportError(item.Ref, err)
 			}
-			record(item.Ref, item.Def.ID, "", "skill", item.Overwrite)
+			if err := record(item.Ref, item.Def.ID, "", "skill", item.Overwrite, revisionID); err != nil {
+				return err
+			}
 		}
 		for _, item := range w.Agents {
 			if err := bundleImportFresh(item.Ref, item.Overwrite, catalog.agentExists(item.Def.ID)); err != nil {
@@ -222,13 +244,17 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 			if err := catalog.PutAgentWithSharing(item.Def); err != nil {
 				return bundleImportError(item.Ref, err)
 			}
-			record(item.Ref, item.Def.ID, "", "agent", item.Overwrite)
+			if err := record(item.Ref, item.Def.ID, "", "agent", item.Overwrite, ""); err != nil {
+				return err
+			}
 		}
 		for _, item := range w.Workflows {
 			if err := catalog.importBundleWorkflow(item); err != nil {
 				return bundleImportError(item.Ref, err)
 			}
-			record(item.Ref, item.Def.ID, "", "workflow", item.Overwrite)
+			if err := record(item.Ref, item.Def.ID, "", "workflow", item.Overwrite, ""); err != nil {
+				return err
+			}
 		}
 		// Rule LOOP bindings resolve once every LOOP of the bundle is written.
 		for _, item := range w.Rules {
@@ -382,59 +408,61 @@ func (r *CatalogRepo) ValidateRuleWorkflowBindings(v domain.RuleDefinition) erro
 	return nil
 }
 
-func (r *CatalogRepo) importBundleMCP(item domain.BundleImportWrite[domain.MCPServerDefinition], written map[string]struct{}) error {
+func (r *CatalogRepo) importBundleMCP(item domain.BundleImportWrite[domain.MCPServerDefinition], written map[string]struct{}) (string, error) {
 	def := item.Def
 	def.FileRefs = []domain.MCPFileRef{}
 	change := MCPServerChange{Definition: def}
+	revisionID := ""
 	if item.Overwrite {
 		change.Previous = item.Previous
 		files, err := r.archivedMCPFiles(item.Previous.ID)
 		if err != nil {
-			return err
+			return "", err
 		}
 		// Secrets are masked: a revision is readable by catalog viewers.
 		snapshot := struct {
 			domain.MCPServerDefinition
 			ArchivedFiles []bundleRevisionFile `json:"archivedFiles"`
 		}{domain.PublicMCPServer(item.Previous), files}
-		if err := r.snapshotRevision("mcp", item.Previous.ID, item.Previous.Name, 0, 0, snapshot); err != nil {
-			return err
+		if revisionID, err = r.snapshotRevisionKeep("mcp", item.Previous.ID, item.Previous.Name, 0, 0, snapshot, maxFileRevisionsPerEntity); err != nil {
+			return "", err
 		}
 	}
 	saved, err := r.saveMCPServer(r.DB, change, written)
 	if err != nil {
-		return err
+		return "", err
 	}
 	written[saved.ID] = struct{}{}
 	if len(item.Files) > 0 {
-		return r.PutMCPFiles(saved.ID, bundleFileInputs(item.Files))
+		return revisionID, r.PutMCPFiles(saved.ID, bundleFileInputs(item.Files))
 	}
-	return r.DB.Where("mcp_id = ?", saved.ID).Delete(&mcpFileRow{}).Error
+	return revisionID, r.DB.Where("mcp_id = ?", saved.ID).Delete(&mcpFileRow{}).Error
 }
 
-func (r *CatalogRepo) importBundleSkill(item domain.BundleImportWrite[domain.SkillDefinition]) error {
+func (r *CatalogRepo) importBundleSkill(item domain.BundleImportWrite[domain.SkillDefinition]) (string, error) {
+	revisionID := ""
 	if item.Overwrite {
 		files, err := r.archivedSkillFiles(item.Previous.ID)
 		if err != nil {
-			return err
+			return "", err
 		}
 		snapshot := struct {
 			domain.SkillDefinition
 			ArchivedFiles []bundleRevisionFile `json:"archivedFiles"`
 		}{item.Previous, files}
-		if err := r.snapshotRevision("skill", item.Previous.ID, item.Previous.Name, 0, 0, snapshot); err != nil {
-			return err
+		if revisionID, err = r.snapshotRevisionKeep("skill", item.Previous.ID, item.Previous.Name, 0, 0, snapshot, maxFileRevisionsPerEntity); err != nil {
+			return "", err
 		}
 	}
 	def := item.Def
 	def.FileRefs = nil
 	if err := r.PutSkill(def); err != nil {
-		return err
+		return "", err
 	}
 	if len(item.Files) > 0 {
-		return r.PutSkillFiles(def.ID, bundleFileInputs(item.Files))
+		return revisionID, r.PutSkillFiles(def.ID, bundleFileInputs(item.Files))
 	}
-	return r.DeleteSkillFiles(def.ID)
+	return revisionID, r.DeleteSkillFiles(def.ID)
 }
 
 func (r *CatalogRepo) importBundleWorkflow(item domain.BundleImportWrite[domain.WorkflowDefinition]) error {

@@ -158,9 +158,11 @@ func TestImportBundleOverwriteSnapshotsEveryKind(t *testing.T) {
 	if len(result.Overwritten) != 5 || len(result.Created) != 1 {
 		t.Fatalf("result = %+v", result)
 	}
+	ids := map[string]string{"rule": "r1", "skill": "s1", "mcp": mcpID, "agent": "a1", "workflow": "wf"}
 	for _, item := range result.Overwritten {
-		if item.RevisionID == "" {
-			t.Errorf("%s/%s has no revision id", item.Type, item.ID)
+		// F18: the ID of the revision the overwrite archived.
+		if revs := s.Revisions(item.Type, ids[item.Type]); item.RevisionID == "" || len(revs) == 0 || item.RevisionID != revs[0].ID {
+			t.Errorf("%s/%s revision id = %q", item.Type, item.ID, item.RevisionID)
 		}
 	}
 	oldNames := map[string]string{"rule": "Rule v1", "skill": "Skill v1", "mcp": "GH v1", "agent": "Dev v1", "workflow": "Main v1"}
@@ -402,5 +404,47 @@ func TestImportBundleInvalidMCPIsAValidationError(t *testing.T) {
 		if after[table] != n {
 			t.Errorf("%s rows %d -> %d after a failed import", table, n, after[table])
 		}
+	}
+}
+
+// F18: skill and MCP revisions carry file contents, so fewer are kept.
+func TestImportBundleCapsFileRevisions(t *testing.T) {
+	s := importTestStore(t)
+	if err := s.PutSkill(domain.SkillDefinition{ID: "s1", Name: "Skill v1", ProjectID: "pB"}); err != nil {
+		t.Fatal(err)
+	}
+	b := importTestBundle(t, func(src *domain.BundleSources) {
+		src.Roots = []domain.BundleItemRef{{Type: domain.BundleAssetSkill, ID: "s1"}}
+		src.Workflows, src.Agents, src.Rules, src.MCPServers = nil, nil, nil, nil
+	})
+	decisions := map[string]domain.BundleImportDecision{"skill/s1": {Action: domain.BundleActionOverwrite}}
+	for i := 0; i < maxFileRevisionsPerEntity+2; i++ {
+		plan := planImport(t, s, b, decisions, nil)
+		if !plan.OK {
+			t.Fatalf("plan = %+v", plan.Items)
+		}
+		if _, err := s.ImportBundle(plan.Writes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(s.Revisions("skill", "s1")); n != maxFileRevisionsPerEntity {
+		t.Fatalf("skill revisions = %d, want %d", n, maxFileRevisionsPerEntity)
+	}
+}
+
+// F11: the target MCP is found by normalized key, as a role resolves it.
+func TestBundleTargetStateMatchesMCPKeysNormalized(t *testing.T) {
+	s := importTestStore(t)
+	if err := s.PutMCPServer(domain.MCPServerDefinition{ID: "mcp-custom-tracker-project-pB", Key: "tracker", Name: "T", Scope: "project", ProjectID: "pB", Transport: "http", URL: "https://t"}); err != nil {
+		t.Fatal(err)
+	}
+	ref := domain.BundleItemRef{Type: domain.BundleAssetMCP, ID: "Tracker"}
+	state := s.BundleTargetState([]domain.BundleItemRef{ref}, BundleTargetOptions{ProjectID: "pB", MCPScope: domain.BundleMCPScopeProject,
+		MCPIDs: map[string]string{"mcp-custom-tracker-project-pB": "Tracker"}})
+	if state.Existing[ref].ID != "mcp-custom-tracker-project-pB" || !state.Available[ref] {
+		t.Fatalf("existing = %+v available = %v", state.Existing[ref], state.Available[ref])
+	}
+	if state.MCPIDTaken["mcp-custom-tracker-project-pB"] {
+		t.Fatal("the row of the same normalized key is not taken by another key")
 	}
 }

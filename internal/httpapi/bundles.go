@@ -99,6 +99,12 @@ func (h *bundleHandlers) export(c *gin.Context) {
 		h.respondBundleError(c, err)
 		return
 	}
+	// The import limits apply here too, so an export is always importable.
+	if msg := domain.BundleLimitError(bundle); msg != "" {
+		bundleError(c, http.StatusRequestEntityTooLarge, &domain.BundleError{Code: domain.BundleErrTooLarge,
+			Message: msg + ", more than an import accepts; export fewer items in several bundles"})
+		return
+	}
 	raw, err := json.Marshal(bundle)
 	if err != nil {
 		h.respondBundleError(c, err)

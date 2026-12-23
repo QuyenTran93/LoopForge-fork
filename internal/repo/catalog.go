@@ -1065,12 +1065,25 @@ func (r *CatalogRepo) DeleteScheduleJob(id string) error {
 
 const maxRevisionsPerEntity = 20
 
+// maxFileRevisionsPerEntity caps the skill and MCP revisions an import
+// overwrite writes: they carry the replaced file contents (up to
+// domain.BundleImportMaxArchivedFileBytes each). They are an audit copy only;
+// there is no restore route for skill or MCP revisions.
+const maxFileRevisionsPerEntity = 5
+
 // snapshotRevision archives the previous version of a definition before it is
 // overwritten.
 func (r *CatalogRepo) snapshotRevision(kind, entityID, name string, version, revision int, payload any) error {
+	_, err := r.snapshotRevisionKeep(kind, entityID, name, version, revision, payload, maxRevisionsPerEntity)
+	return err
+}
+
+// snapshotRevisionKeep archives payload like snapshotRevision, keeps the
+// newest keep revisions of the entity and returns the new revision ID.
+func (r *CatalogRepo) snapshotRevisionKeep(kind, entityID, name string, version, revision int, payload any, keep int) (string, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return "", err
 	}
 	item := domain.DefinitionRevision{
 		ID:        fmt.Sprintf("%s-%s-%d-%d-%d", kind, entityID, version, revision, time.Now().UTC().UnixNano()),
@@ -1087,7 +1100,7 @@ func (r *CatalogRepo) snapshotRevision(kind, entityID, name string, version, rev
 		"id": item.ID, "kind": item.Kind, "entity_id": item.EntityID, "version": item.Version,
 		"revision": item.Revision, "name": item.Name, "payload": mustJSON(item), "created_at": timePtr(item.CreatedAt),
 	}); err != nil {
-		return err
+		return "", err
 	}
 	var dropped []string
 	// MySQL requires OFFSET with LIMIT (master originally used
@@ -1098,24 +1111,37 @@ func (r *CatalogRepo) snapshotRevision(kind, entityID, name string, version, rev
 		if err := r.DB.Raw(
 			"SELECT id FROM definition_revisions WHERE kind = ? AND entity_id = ? "+
 				"ORDER BY created_at DESC LIMIT 18446744073709551615 OFFSET ?",
-			kind, entityID, maxRevisionsPerEntity).Scan(&dropped).Error; err != nil {
-			return err
+			kind, entityID, keep).Scan(&dropped).Error; err != nil {
+			return "", err
 		}
 	} else {
 		if err := r.DB.Table("definition_revisions").Select("id").
 			Where("kind = ? AND entity_id = ?", kind, entityID).
 			Order("created_at DESC").
-			Limit(math.MaxInt64).Offset(maxRevisionsPerEntity).
+			Limit(math.MaxInt64).Offset(keep).
 			Scan(&dropped).Error; err != nil {
-			return err
+			return "", err
 		}
 	}
 	for _, id := range dropped {
 		if err := r.DB.Table("definition_revisions").Where("id = ?", id).Delete(nil).Error; err != nil {
-			return err
+			return "", err
 		}
 	}
-	return nil
+	return item.ID, nil
+}
+
+// latestRevisionID returns the ID of the newest revision of an entity without
+// loading the payloads.
+func (r *CatalogRepo) latestRevisionID(kind, entityID string) (string, error) {
+	var ids []string
+	err := r.DB.Table("definition_revisions").Select("id").
+		Where("kind = ? AND entity_id = ?", kind, entityID).
+		Order("created_at DESC").Limit(1).Scan(&ids).Error
+	if err != nil || len(ids) == 0 {
+		return "", err
+	}
+	return ids[0], nil
 }
 
 func (r *CatalogRepo) Revisions(kind, entityID string) []domain.DefinitionRevision {

@@ -112,6 +112,7 @@ func (h *bundleHandlers) planImport(c *gin.Context) (domain.BundleImportRequest,
 		h.respondBundleImportError(c, err)
 		return req, domain.BundleImportPlan{}, false
 	}
+	verifyBundleMarketIDs(&req.Bundle)
 	opts, ok := h.importTarget(c, &req)
 	if !ok {
 		return req, domain.BundleImportPlan{}, false
@@ -191,22 +192,48 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 	for _, wf := range w.Workflows {
 		loops[wf.Def.ID] = true
 	}
+	// The archive guard of a LOOP save sees the LOOPs as they will be after
+	// the import: the planned LOOPs replace the stored ones with their IDs.
+	lang := locale.Request(c.Request)
+	catalog := &catalogHandlers{deps: h.deps}
+	var guard *workflowArchiveGuard
+	afterImport := func() []domain.WorkflowDefinition {
+		out := bundlePlannedWorkflows(w)
+		for _, wf := range h.repo.Workflows() {
+			if !loops[wf.ID] {
+				out = append(out, wf)
+			}
+		}
+		return out
+	}
 	for _, item := range w.Workflows {
 		if err := h.bundleWorkflowCheck(item.Def, agents, state.SandboxError == ""); err != nil {
 			invalid[item.Ref] = err.Error()
 			continue
 		}
-		// The archive guard of a LOOP save: an overwrite must not archive a
-		// LOOP that projects, playbooks, open requirements or LOOPs still use.
-		if item.Overwrite && item.Def.Status == "archived" && item.Previous.Status != "archived" {
-			catalog := &catalogHandlers{deps: h.deps}
-			reason, err := catalog.workflowArchiveBlocker(item.Previous.ID, locale.Request(c.Request))
+		if item.Def.Status != "archived" {
+			continue
+		}
+		if guard == nil {
+			g := catalog.loadWorkflowArchiveGuard(afterImport())
+			guard = &g
+		}
+		var reason string
+		if item.Overwrite && item.Previous.Status != "archived" {
+			// An overwrite must not archive a LOOP that projects, playbooks,
+			// open requirements, triggers or (planned) LOOPs still use.
+			r, err := guard.blocker(catalog, item.Def.ID, lang)
 			if err != nil {
 				return nil, err
 			}
-			if reason != "" {
-				invalid[item.Ref] = reason
-			}
+			reason = r
+		} else {
+			// Created or already archived: only an active LOOP of this import
+			// may not start using it.
+			reason = workflowNestedReferenceBlocker(bundlePlannedWorkflows(w), item.Def.ID, lang)
+		}
+		if reason != "" {
+			invalid[item.Ref] = reason
 		}
 	}
 	for _, item := range w.Rules {
@@ -225,6 +252,14 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 		}
 	}
 	return invalid, nil
+}
+
+func bundlePlannedWorkflows(w domain.BundleImportWrites) []domain.WorkflowDefinition {
+	out := make([]domain.WorkflowDefinition, 0, len(w.Workflows))
+	for _, item := range w.Workflows {
+		out = append(out, item.Def)
+	}
+	return out
 }
 
 func (h *bundleHandlers) bundleWorkflowCheck(def domain.WorkflowDefinition, agents map[string]domain.AgentDefinition, sandboxChosen bool) error {
@@ -327,13 +362,10 @@ func (h *bundleHandlers) bundleUnshareBlocker(ref domain.BundleItemRef) (string,
 // bundleImportBounds caps the request size in items right after decoding,
 // before any per-reference lookup.
 func bundleImportBounds(req domain.BundleImportRequest) string {
-	a := req.Bundle.Assets
+	if msg := domain.BundleLimitError(req.Bundle); msg != "" {
+		return msg
+	}
 	switch {
-	case len(a.Workflows)+len(a.Agents)+len(a.Rules)+len(a.Skills)+len(a.MCPServers) > domain.BundleImportMaxAssets,
-		len(req.Bundle.Manifest.Assets) > domain.BundleImportMaxAssets:
-		return fmt.Sprintf("the bundle has more than %d assets", domain.BundleImportMaxAssets)
-	case len(req.Bundle.Files) > domain.BundleImportMaxFiles, len(req.Bundle.Manifest.Files) > domain.BundleImportMaxFiles:
-		return fmt.Sprintf("the bundle has more than %d files", domain.BundleImportMaxFiles)
 	case len(req.Decisions) > domain.BundleImportMaxEntries, len(req.Secrets) > domain.BundleImportMaxEntries:
 		return fmt.Sprintf("decisions and secrets are limited to %d entries each", domain.BundleImportMaxEntries)
 	}
@@ -450,4 +482,27 @@ func (h *bundleHandlers) respondBundleImportError(c *gin.Context, err error) {
 		return
 	}
 	h.respondBundleError(c, be)
+}
+
+// verifyBundleMarketIDs keeps an MCP server's marketId only when the market
+// catalog has that item and the server matches it (transport, URL, auth and
+// credential kind). Otherwise the server is a custom one: it must not take the
+// row ID of a market install with its own URL or command.
+func verifyBundleMarketIDs(b *domain.Bundle) {
+	servers := slices.Clone(b.Assets.MCPServers)
+	for i, s := range servers {
+		if strings.TrimSpace(s.MarketID) == "" {
+			continue
+		}
+		item, ok := marketItem(s.MarketID)
+		if !ok || strings.TrimSpace(s.Transport) != item.Transport || strings.TrimSpace(s.URL) != item.URL ||
+			strings.TrimSpace(s.AuthType) != item.AuthType || strings.TrimSpace(s.CredentialKind) != item.CredentialKind ||
+			strings.TrimSpace(s.Command) != "" {
+			if strings.TrimSpace(s.Key) == "" {
+				servers[i].Key = domain.MCPServerKey(s) // keep the key the market ID gave
+			}
+			servers[i].MarketID = ""
+		}
+	}
+	b.Assets.MCPServers = servers
 }

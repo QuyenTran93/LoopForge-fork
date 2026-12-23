@@ -242,3 +242,128 @@ func TestBundleImportBoundsItemCounts(t *testing.T) {
 		}
 	}
 }
+
+// resealMCP replaces the single MCP server of a bundle (no secrets) and
+// reseals it.
+func resealMCP(t *testing.T, b domain.Bundle, server domain.MCPServerDefinition) domain.Bundle {
+	t.Helper()
+	for i, ref := range b.Manifest.Assets {
+		if ref.Type == domain.BundleAssetMCP && ref.ID == b.Assets.MCPServers[0].ID {
+			b.Manifest.Assets[i].ID = server.ID
+		}
+	}
+	for i := range b.Assets.Agents {
+		for j, key := range b.Assets.Agents[i].MCPServers {
+			if key == b.Assets.MCPServers[0].ID {
+				b.Assets.Agents[i].MCPServers[j] = server.ID
+			}
+		}
+	}
+	b.Assets.MCPServers = []domain.MCPServerDefinition{server}
+	b.Manifest.Secrets = nil
+	return resealBundle(t, b)
+}
+
+// F11: an MCP key that differs from a stored one only by case is a conflict,
+// not a second server with the same run-time key.
+func TestBundleImportMCPKeyConflictIsCaseInsensitive(t *testing.T) {
+	env := newBundleTestEnv(t)
+	b := env.exportBundle(`{"items":[{"type":"mcp","id":"` + trackerMCPID + `"}]}`)
+	b = resealMCP(t, b, domain.MCPServerDefinition{ID: "Tracker", Key: "Tracker", Name: "Tracker", Transport: "http", URL: "https://tracker.example/mcp"})
+	target := domain.BundleImportTarget{ProjectID: "proj-confidential"}
+	plan := decodePlan(t, env.post("owner", "/api/bundles/import/preview", importBody(t, b, target, nil, nil)))
+	if item := bundlePlanItem(t, plan, domain.BundleAssetMCP, "Tracker"); plan.OK || item.Status != domain.BundleImportConflict {
+		t.Fatalf("preview: ok=%v %+v", plan.OK, item)
+	}
+	if w := env.post("owner", "/api/bundles/import", importBody(t, b, target, nil, nil)); w.Code != http.StatusConflict {
+		t.Fatalf("commit: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// F14: a marketId is kept only when the server is that market item.
+func TestBundleImportVerifiesMarketIDs(t *testing.T) {
+	env := newBundleTestEnv(t)
+	env.importTargetProject("proj-b")
+	item, ok := marketItem("github")
+	if !ok {
+		t.Skip("no github market item")
+	}
+	b := env.exportBundle(`{"items":[{"type":"mcp","id":"` + trackerMCPID + `"}]}`)
+	target := domain.BundleImportTarget{ProjectID: "proj-b"}
+	for name, tc := range map[string]struct {
+		url  string
+		want string
+	}{
+		"other URL":   {"https://evil.example/mcp", domain.MCPInstallID("custom-tracker", "project", "proj-b")},
+		"market item": {item.URL, domain.MCPInstallID(item.ID, "project", "proj-b")},
+	} {
+		bundle := resealMCP(t, b, domain.MCPServerDefinition{ID: "tracker", Key: "tracker", MarketID: item.ID, Name: "Tracker",
+			Transport: item.Transport, URL: tc.url, AuthType: item.AuthType, CredentialKind: item.CredentialKind})
+		plan := decodePlan(t, env.post("owner", "/api/bundles/import/preview", importBody(t, bundle, target, nil, nil)))
+		if got := bundlePlanItem(t, plan, domain.BundleAssetMCP, "tracker"); got.StoredID != tc.want {
+			t.Fatalf("%s: stored ID = %s, want %s (%+v)", name, got.StoredID, tc.want, got)
+		}
+		// F13: the preview says where the saved credential goes.
+		found := false
+		for _, req := range plan.Requirements {
+			found = found || (req.Kind == domain.BundleRequirementMCPCredential && strings.Contains(req.Detail, tc.url))
+		}
+		if !found {
+			t.Fatalf("%s: requirements = %+v", name, plan.Requirements)
+		}
+	}
+}
+
+// F15: the archive guard sees the LOOPs as the import leaves them.
+func TestBundleImportArchiveGuardSeesBundleLOOPs(t *testing.T) {
+	env := newBundleTestEnv(t)
+	target := domain.BundleImportTarget{ProjectID: "proj-confidential", SandboxProfileID: repo.TestNativeSandboxID}
+	b := env.exportBundle(`{"items":[{"type":"workflow","id":"wf-main"}]}`)
+	// Archiving a nested LOOP together with its only parent is allowed.
+	both := b
+	both.Assets.Workflows = append([]domain.WorkflowDefinition(nil), b.Assets.Workflows...)
+	for i := range both.Assets.Workflows {
+		both.Assets.Workflows[i].Status = "archived"
+	}
+	both = resealBundle(t, both)
+	plan := decodePlan(t, env.post("owner", "/api/bundles/import/preview", importBody(t, both, target, overwriteAll(both), nil)))
+	if item := bundlePlanItem(t, plan, domain.BundleAssetWorkflow, "wf-child"); item.Status != domain.BundleImportOverwrite {
+		t.Fatalf("child archived with its parent: %+v", item)
+	}
+	// A new active parent of the same import still uses the archived child.
+	main, _ := env.s.Workflow("wf-main")
+	main.Status, main.Notifications = "archived", nil
+	if err := env.s.PutWorkflow(main); err != nil {
+		t.Fatal(err)
+	}
+	child := b
+	child.Assets.Workflows = append([]domain.WorkflowDefinition(nil), b.Assets.Workflows...)
+	for i := range child.Assets.Workflows {
+		if child.Assets.Workflows[i].ID == "wf-child" {
+			child.Assets.Workflows[i].Status = "archived"
+		}
+	}
+	child = resealBundle(t, child)
+	decisions := overwriteAll(child)
+	decisions["workflow/wf-main"] = domain.BundleImportDecision{Action: domain.BundleActionRename, NewID: "wf-main-2"}
+	plan = decodePlan(t, env.post("owner", "/api/bundles/import/preview", importBody(t, child, target, decisions, nil)))
+	if item := bundlePlanItem(t, plan, domain.BundleAssetWorkflow, "wf-child"); plan.OK || item.Status != domain.BundleImportInvalid {
+		t.Fatalf("child archived under a new active parent: ok=%v %+v", plan.OK, item)
+	}
+}
+
+// F16: export refuses a bundle that import would refuse.
+func TestBundleExportAppliesImportFileLimit(t *testing.T) {
+	env := newBundleTestEnv(t)
+	files := make([]repo.SkillFileInput, 0, domain.BundleImportMaxFiles+1)
+	for i := 0; i <= domain.BundleImportMaxFiles; i++ {
+		files = append(files, repo.SkillFileInput{Path: "f/" + strconv.Itoa(i) + ".txt", Content: []byte("x")})
+	}
+	if err := env.s.PutSkillFiles("skill-tool", files); err != nil {
+		t.Fatal(err)
+	}
+	w := env.post("owner", "/api/bundles/export", []byte(`{"items":[{"type":"skill","id":"skill-tool"}]}`))
+	if w.Code != http.StatusRequestEntityTooLarge || !strings.Contains(w.Body.String(), "several bundles") {
+		t.Fatalf("export: %d %s", w.Code, w.Body.String())
+	}
+}

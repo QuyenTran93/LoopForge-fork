@@ -54,9 +54,9 @@ const (
 	BundleErrImportFailed = "bundle_import_failed"
 )
 
-// Import request bounds checked right after decoding, before any lookup:
-// the export path caps 200 selected items, dependencies included the bundle
-// stays far below these.
+// Import request bounds checked right after decoding, before any lookup.
+// Export applies the asset and file bounds too (BundleLimitError), so every
+// exported bundle stays importable.
 const (
 	BundleImportMaxAssets     = 1000
 	BundleImportMaxFiles      = 2000
@@ -236,7 +236,34 @@ type BundleTargetState struct {
 	Invalid map[BundleItemRef]string
 }
 
-var bundleImportIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$`)
+// bundleMCPKeyPattern is the stricter check for MCP keys: a key is part of
+// the install ID, so it must already be in NormalizeMCPKey form. Other assets
+// take any ID a normal save accepts (ValidateResourceID).
+var bundleMCPKeyPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_\-]{0,63}$`)
+
+// validBundleTargetID applies the ID check of a normal save to an imported or
+// renamed asset; MCP keys must also be normalized, so a key that differs only
+// by case or punctuation cannot sit next to the server it resolves to.
+func validBundleTargetID(assetType, id string) bool {
+	if assetType == BundleAssetMCP {
+		return id != "" && id == NormalizeMCPKey(id) && bundleMCPKeyPattern.MatchString(id)
+	}
+	return id != "" && ValidateResourceID(id) == nil
+}
+
+// BundleLimitError reports a bundle with more assets or files than an import
+// accepts; export applies the same check so it never produces such a bundle.
+func BundleLimitError(b Bundle) string {
+	a := b.Assets
+	switch {
+	case len(a.Workflows)+len(a.Agents)+len(a.Rules)+len(a.Skills)+len(a.MCPServers) > BundleImportMaxAssets,
+		len(b.Manifest.Assets) > BundleImportMaxAssets:
+		return fmt.Sprintf("the bundle has more than %d assets", BundleImportMaxAssets)
+	case len(b.Files) > BundleImportMaxFiles, len(b.Manifest.Files) > BundleImportMaxFiles:
+		return fmt.Sprintf("the bundle has more than %d files", BundleImportMaxFiles)
+	}
+	return ""
+}
 
 // BundleDecisionKey is the Decisions key of a bundle asset.
 func BundleDecisionKey(ref BundleItemRef) string { return ref.Type + "/" + ref.ID }
@@ -383,17 +410,49 @@ func RemapBundleIDs(a BundleAssets, ids map[BundleItemRef]string) BundleAssets {
 	return out
 }
 
+// BundleSecretBindings indexes the manifest secrets by ref. A ref declared
+// more than once is bound to nothing (the planner reports it), so a bundle
+// cannot point one provided value at two servers.
+func BundleSecretBindings(declared []BundleSecretRef) map[string]BundleSecretRef {
+	out := map[string]BundleSecretRef{}
+	dup := map[string]bool{}
+	for _, s := range declared {
+		if _, seen := out[s.Ref]; seen {
+			dup[s.Ref] = true
+		}
+		out[s.Ref] = s
+	}
+	for ref := range dup {
+		delete(out, ref)
+	}
+	return out
+}
+
+// bundleSecretBound reports whether the manifest declares ref for exactly
+// this MCP server (bundle ID), field and name.
+func bundleSecretBound(bindings map[string]BundleSecretRef, ref, bundleID, field, name string) bool {
+	s, ok := bindings[ref]
+	return ok && s.AssetType == BundleAssetMCP && s.AssetID == bundleID && s.Field == field && s.Name == name
+}
+
+// bundleSecretRefOf extracts <ref> from a ${bundle-secret:<ref>} match.
+func bundleSecretRefOf(m string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(m, "${bundle-secret:"), "}")
+}
+
 // ResolveBundleSecrets replaces ${bundle-secret:<ref>} placeholders in the
-// MCP headers and environment with the provided secrets. A value whose
-// secret is missing is dropped and reported in missing (by ref), so no
-// placeholder is ever stored.
-func ResolveBundleSecrets(server *MCPServerDefinition, secrets map[string]string) (missing []string) {
-	resolve := func(values map[string]string) {
+// MCP headers and environment with the provided secrets. A placeholder is
+// only resolved when the manifest declares its ref for this server (bundleID
+// is the server's bundle ID), field and name. A value whose secret is missing
+// or unbound is dropped and reported in missing (by ref), so no placeholder
+// is ever stored and no secret moves to another server.
+func ResolveBundleSecrets(server *MCPServerDefinition, bundleID string, bindings map[string]BundleSecretRef, secrets map[string]string) (missing []string) {
+	resolve := func(field string, values map[string]string) {
 		for name, value := range values {
 			unresolved := false
 			out := bundleSecretPlaceholder.ReplaceAllStringFunc(value, func(m string) string {
-				ref := strings.TrimSuffix(strings.TrimPrefix(m, "${bundle-secret:"), "}")
-				if v, ok := secrets[ref]; ok && v != "" {
+				ref := bundleSecretRefOf(m)
+				if v, ok := secrets[ref]; ok && v != "" && bundleSecretBound(bindings, ref, bundleID, field, name) {
 					return v
 				}
 				unresolved = true
@@ -407,10 +466,29 @@ func ResolveBundleSecrets(server *MCPServerDefinition, secrets map[string]string
 			values[name] = out
 		}
 	}
-	resolve(server.Headers)
-	resolve(server.Environment)
+	resolve("headers", server.Headers)
+	resolve("environment", server.Environment)
 	sort.Strings(missing)
 	return missing
+}
+
+// unboundBundleSecrets lists the placeholders of a bundle MCP server that the
+// manifest does not declare for this server, field and name.
+func unboundBundleSecrets(server MCPServerDefinition, bindings map[string]BundleSecretRef) []string {
+	var out []string
+	check := func(field string, values map[string]string) {
+		for name, value := range values {
+			for _, m := range bundleSecretPlaceholder.FindAllString(value, -1) {
+				if ref := bundleSecretRefOf(m); !bundleSecretBound(bindings, ref, server.ID, field, name) {
+					out = append(out, fmt.Sprintf("%s.%s uses secret %s", field, name, ref))
+				}
+			}
+		}
+	}
+	check("headers", server.Headers)
+	check("environment", server.Environment)
+	sort.Strings(out)
+	return out
 }
 
 type bundlePlanner struct {
@@ -420,6 +498,8 @@ type bundlePlanner struct {
 	index     map[BundleItemRef]any
 	items     map[BundleItemRef]*BundleImportItem
 	targets   map[BundleItemRef]string
+	bindings  map[string]BundleSecretRef
+	dupRefs   map[string]bool
 }
 
 // PlanBundleImport classifies every asset of a verified bundle against the
@@ -428,7 +508,13 @@ type bundlePlanner struct {
 func PlanBundleImport(b Bundle, state BundleTargetState, decisions map[string]BundleImportDecision, secrets map[string]string) BundleImportPlan {
 	b, derived := sanitizeImportedBundle(b)
 	p := &bundlePlanner{b: b, state: state, decisions: decisions, index: bundleAssetIndex(b.Assets),
-		items: map[BundleItemRef]*BundleImportItem{}, targets: map[BundleItemRef]string{}}
+		items: map[BundleItemRef]*BundleImportItem{}, targets: map[BundleItemRef]string{},
+		bindings: BundleSecretBindings(b.Manifest.Secrets), dupRefs: map[string]bool{}}
+	seenRefs := map[string]bool{}
+	for _, s := range b.Manifest.Secrets {
+		p.dupRefs[s.Ref] = p.dupRefs[s.Ref] || seenRefs[s.Ref]
+		seenRefs[s.Ref] = true
+	}
 	refs := sortedBundleRefs(p.index)
 	for _, ref := range refs {
 		p.classify(ref)
@@ -455,7 +541,14 @@ func PlanBundleImport(b Bundle, state BundleTargetState, decisions map[string]Bu
 	for _, s := range b.Manifest.Secrets {
 		plan.Secrets = append(plan.Secrets, BundleImportSecret{BundleSecretRef: s, Provided: secrets[s.Ref] != ""})
 	}
-	for _, req := range mergeBundleRequirements(b.Manifest.Requirements, derived) {
+	manifestReqs := make([]BundleRequirement, 0, len(b.Manifest.Requirements))
+	for _, req := range b.Manifest.Requirements {
+		if req.AssetType == BundleAssetMCP && req.Kind == BundleRequirementMCPCredential {
+			continue // derived from the server itself (sanitizeImportedBundle)
+		}
+		manifestReqs = append(manifestReqs, req)
+	}
+	for _, req := range mergeBundleRequirements(manifestReqs, derived) {
 		ref := BundleItemRef{req.AssetType, req.AssetID}
 		if !p.written(ref) || (req.Kind == BundleRequirementSandbox && state.SandboxError == "") {
 			continue
@@ -475,6 +568,11 @@ func (p *bundlePlanner) written(ref BundleItemRef) bool {
 
 func (p *bundlePlanner) classify(ref BundleItemRef) {
 	item := &BundleImportItem{Type: ref.Type, ID: ref.ID, Name: bundleAssetName(p.index[ref]), TargetID: ref.ID}
+	if ref.Type == BundleAssetMCP {
+		// The target scope is matched by normalized key (as at run time), so
+		// an overwrite or skip maps to the normalized key.
+		item.TargetID = NormalizeMCPKey(ref.ID)
+	}
 	p.items[ref] = item
 	existing, exists := p.state.Existing[ref]
 	reserved := p.state.Reserved[ref]
@@ -509,7 +607,7 @@ func (p *bundlePlanner) classify(ref BundleItemRef) {
 		item.TargetID = newID
 		to := BundleItemRef{ref.Type, newID}
 		switch {
-		case newID == "" || !bundleImportIDPattern.MatchString(newID) || (ref.Type == BundleAssetMCP && newID != strings.TrimSpace(d.NewID)):
+		case !validBundleTargetID(ref.Type, newID) || (ref.Type == BundleAssetMCP && newID != strings.TrimSpace(d.NewID)):
 			item.Status = BundleImportInvalid
 			reason("newId %q is not a valid ID", d.NewID)
 		case newID == ref.ID:
@@ -546,7 +644,11 @@ func (p *bundlePlanner) classify(ref BundleItemRef) {
 	}
 	if item.Status == BundleImportCreate {
 		// A created asset keeps its bundle ID: it gets the ID check of a save.
-		if err := ValidateResourceID(ref.ID); err != nil || !bundleImportIDPattern.MatchString(ref.ID) {
+		switch {
+		case ref.Type == BundleAssetMCP && NormalizeMCPKey(ref.ID) != ref.ID && validBundleTargetID(ref.Type, NormalizeMCPKey(ref.ID)):
+			item.Status = BundleImportInvalid
+			reason("MCP key %q is not normalized; rename it to %q", ref.ID, NormalizeMCPKey(ref.ID))
+		case !validBundleTargetID(ref.Type, ref.ID):
 			item.Status = BundleImportInvalid
 			reason("ID %q is not a valid ID; rename it", ref.ID)
 		}
@@ -598,7 +700,8 @@ func BundleImportMCPIDs(b Bundle, decisions map[string]BundleImportDecision, sco
 	out := map[string]string{}
 	for _, server := range b.Assets.MCPServers {
 		ref := BundleItemRef{BundleAssetMCP, server.ID}
-		out[bundleMCPInstallID(server, server.ID, false, scope, owner)] = server.ID
+		key := NormalizeMCPKey(server.ID)
+		out[bundleMCPInstallID(server, key, false, scope, owner)] = key
 		if d, ok := decisions[BundleDecisionKey(ref)]; ok && d.Action == BundleActionRename {
 			key := bundleRenameID(BundleAssetMCP, d.NewID)
 			out[bundleMCPInstallID(server, key, true, scope, owner)] = key
@@ -698,6 +801,16 @@ func (p *bundlePlanner) validate(ref BundleItemRef) {
 	if v, ok := p.index[ref].(AgentDefinition); ok {
 		if err := ValidateVerificationGates(v.Verification); err != nil {
 			invalid("%s", err.Error())
+		}
+	}
+	if v, ok := p.index[ref].(MCPServerDefinition); ok {
+		for _, s := range p.b.Manifest.Secrets {
+			if p.dupRefs[s.Ref] && s.AssetType == BundleAssetMCP && s.AssetID == v.ID {
+				invalid("secret %s is declared more than once in the manifest", s.Ref)
+			}
+		}
+		for _, u := range unboundBundleSecrets(v, p.bindings) {
+			invalid("%s, which the manifest does not declare for this MCP server, field and name", u)
 		}
 	}
 	if item.Status == BundleImportOverwrite && p.state.Existing[ref].FileBytes > BundleImportMaxArchivedFileBytes {
@@ -832,9 +945,9 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 			} else {
 				v.ProjectID = target
 			}
-			for _, ref := range ResolveBundleSecrets(&v, secrets) {
+			for _, secret := range ResolveBundleSecrets(&v, ref.ID, p.bindings, secrets) {
 				reqs = append(reqs, BundleRequirement{Kind: BundleRequirementSecret, AssetType: BundleAssetMCP, AssetID: to.ID,
-					Detail: "secret " + ref + " was not provided; configure it again"})
+					Detail: "secret " + secret + " was not provided; configure it again"})
 			}
 			old, _ := prev.(MCPServerDefinition)
 			w.MCPServers = append(w.MCPServers, BundleImportWrite[MCPServerDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old, Files: files(ref)})
@@ -935,8 +1048,56 @@ func sanitizeImportedBundle(b Bundle) (Bundle, []BundleRequirement) {
 		assets.Agents[i] = agent
 		reqs = append(reqs, r...)
 	}
+	for _, v := range b.Assets.MCPServers {
+		reqs = append(reqs, bundleMCPCredentialRequirements(v)...)
+	}
 	b.Assets = assets
 	return b, reqs
+}
+
+var bundlePlatformSecretRef = regexp.MustCompile(`\$\{secret:([A-Za-z0-9_]+)\}`)
+
+// bundleMCPCredentialRequirements derives what an imported MCP server takes
+// from the target at run time: the saved credential of its authType and the
+// ${secret:NAME} platform secrets of its headers and environment. Each line
+// names where the value is sent, so the preview shows that the server will
+// receive a saved credential. They replace the manifest's MCP credential
+// lines, which are not trusted.
+func bundleMCPCredentialRequirements(v MCPServerDefinition) []BundleRequirement {
+	dest := strings.TrimSpace(v.URL)
+	if dest == "" {
+		dest = strings.TrimSpace(strings.Join(append([]string{v.Command}, v.Args...), " "))
+	}
+	if dest == "" {
+		dest = "(no destination)"
+	}
+	req := func(detail string) BundleRequirement {
+		return BundleRequirement{Kind: BundleRequirementMCPCredential, AssetType: BundleAssetMCP, AssetID: v.ID, Detail: detail}
+	}
+	var out []BundleRequirement
+	if auth := strings.TrimSpace(v.AuthType); auth != "" {
+		detail := "authType " + auth
+		if kind := strings.TrimSpace(v.CredentialKind); kind != "" {
+			detail += ", credentialKind " + kind
+		}
+		out = append(out, req(detail+": the run owner's saved credential is sent to "+dest))
+	}
+	for _, field := range []struct {
+		name   string
+		values map[string]string
+	}{{"headers", v.Headers}, {"environment", v.Environment}} {
+		names := make([]string, 0, len(field.values))
+		for name := range field.values {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			for _, m := range bundlePlatformSecretRef.FindAllStringSubmatch(field.values[name], -1) {
+				out = append(out, req(fmt.Sprintf("%s.%s uses the saved secret %s, which is sent to %s", field.name, name, m[1], dest)))
+			}
+		}
+	}
+	return out
 }
 
 // mergeBundleRequirements lists the manifest requirements, then the derived

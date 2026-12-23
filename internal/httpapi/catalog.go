@@ -1187,7 +1187,27 @@ func (h *catalogHandlers) workflowArchiveBlocker(id string, languages ...locale.
 	if len(languages) > 0 {
 		lang = languages[0]
 	}
-	for _, project := range h.repo.Projects() {
+	return h.loadWorkflowArchiveGuard(h.repo.Workflows()).blocker(h, id, lang)
+}
+
+// workflowArchiveGuard holds what the archive guard reads, loaded once so a
+// caller checking several LOOPs (a bundle import) does not reload it per LOOP.
+// workflows may hold planned writes overlaid on the stored LOOPs.
+type workflowArchiveGuard struct {
+	projects  []domain.Project
+	issues    []domain.Issue
+	workflows []domain.WorkflowDefinition
+	jobs      []domain.ScheduleJob
+}
+
+func (h *catalogHandlers) loadWorkflowArchiveGuard(workflows []domain.WorkflowDefinition) workflowArchiveGuard {
+	return workflowArchiveGuard{projects: h.repo.Projects(), issues: h.repo.Issues(), workflows: workflows, jobs: h.repo.ScheduleJobs()}
+}
+
+// blocker reports why the LOOP id cannot be archived, or "" when nothing
+// still uses it.
+func (g workflowArchiveGuard) blocker(h *catalogHandlers, id string, lang locale.Language) (string, error) {
+	for _, project := range g.projects {
 		if project.WorkflowID == id {
 			return lang.Text("该 LOOP 仍是项目默认流程，请先修改默认 LOOP", "This LOOP is still a project's default workflow. Change the default LOOP first."), nil
 		}
@@ -1199,7 +1219,7 @@ func (h *catalogHandlers) workflowArchiveBlocker(id string, languages ...locale.
 			}
 		}
 	}
-	for _, issue := range h.repo.Issues() {
+	for _, issue := range g.issues {
 		if issue.Status == "closed" {
 			continue
 		}
@@ -1212,17 +1232,10 @@ func (h *catalogHandlers) workflowArchiveBlocker(id string, languages ...locale.
 			}
 		}
 	}
-	for _, workflow := range h.repo.Workflows() {
-		if workflow.ID == id || workflow.Status == "archived" {
-			continue
-		}
-		for _, node := range workflow.Nodes {
-			if node.Type == "sop" && node.SOPWorkflowID == id {
-				return lang.Text("该 LOOP 仍被其他 LOOP 的节点引用，请先解除引用", "This LOOP is still referenced by a step in another LOOP. Remove that reference first."), nil
-			}
-		}
+	if reason := workflowNestedReferenceBlocker(g.workflows, id, lang); reason != "" {
+		return reason, nil
 	}
-	for _, job := range h.repo.ScheduleJobs() {
+	for _, job := range g.jobs {
 		if job.Enabled && job.WorkflowID == id {
 			return lang.Text("该 LOOP 仍有启用的自动派发，请先更新触发配置", "This LOOP still has an enabled automatic dispatch trigger. Update the trigger settings first."), nil
 		}
@@ -1235,6 +1248,22 @@ func (h *catalogHandlers) workflowArchiveBlocker(id string, languages ...locale.
 		return lang.Text("该 LOOP 仍被共享任务引用", "This LOOP is still referenced by a shared task."), nil
 	}
 	return "", nil
+}
+
+// workflowNestedReferenceBlocker reports an active LOOP among workflows with a
+// nested-LOOP step that runs id.
+func workflowNestedReferenceBlocker(workflows []domain.WorkflowDefinition, id string, lang locale.Language) string {
+	for _, workflow := range workflows {
+		if workflow.ID == id || workflow.Status == "archived" {
+			continue
+		}
+		for _, node := range workflow.Nodes {
+			if node.Type == "sop" && node.SOPWorkflowID == id {
+				return lang.Text("该 LOOP 仍被其他 LOOP 的节点引用，请先解除引用", "This LOOP is still referenced by a step in another LOOP. Remove that reference first.")
+			}
+		}
+	}
+	return ""
 }
 
 func (h *catalogHandlers) workflows(c *gin.Context) {

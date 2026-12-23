@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"mime"
 	"net/http"
 	"regexp"
@@ -64,7 +65,14 @@ func (h *bundleHandlers) export(c *gin.Context) {
 	}
 	// MCP program files are only served to callers who can edit the server
 	// (see editableMCP); a read-only caller must not get them via a bundle.
-	if denied := h.mcpProgramFilesDenied(c, src); len(denied) > 0 {
+	// A failed file lookup fails closed: the export stops instead of
+	// treating the server as having no program files.
+	denied, err := h.mcpProgramFilesDenied(c, src)
+	if err != nil {
+		h.respondBundleError(c, err)
+		return
+	}
+	if len(denied) > 0 {
 		bundleError(c, http.StatusForbidden, mcpFilesForbidden(denied, src.Roots))
 		return
 	}
@@ -72,7 +80,7 @@ func (h *bundleHandlers) export(c *gin.Context) {
 	// comes from the stored file rows, not the client-writable fileRefs.
 	fileBytes, err := h.repo.BundleFileBytes(src)
 	if err != nil {
-		respond(c, err)
+		h.respondBundleError(c, err)
 		return
 	}
 	if fileBytes > domain.BundleMaxBytes {
@@ -90,7 +98,7 @@ func (h *bundleHandlers) export(c *gin.Context) {
 	}
 	raw, err := json.Marshal(bundle)
 	if err != nil {
-		respond(c, err)
+		h.respondBundleError(c, err)
 		return
 	}
 	if len(raw) > domain.BundleMaxBytes {
@@ -186,16 +194,24 @@ func (h *bundleHandlers) unreadableBundleAssets(c *gin.Context, src domain.Bundl
 }
 
 // mcpProgramFilesDenied lists the MCP servers of the closure that carry
-// uploaded program files the caller may not edit.
-func (h *bundleHandlers) mcpProgramFilesDenied(c *gin.Context, src domain.BundleSources) []domain.BundleItemRef {
+// uploaded program files the caller may not edit. It counts the file rows
+// without reading their content and returns the first lookup error.
+func (h *bundleHandlers) mcpProgramFilesDenied(c *gin.Context, src domain.BundleSources) ([]domain.BundleItemRef, error) {
 	var out []domain.BundleItemRef
 	for _, server := range src.MCPServers {
-		if len(h.repo.MCPFileRefs(server.ID)) == 0 || h.mcpServerEditable(c, server) {
+		if h.mcpServerEditable(c, server) {
+			continue
+		}
+		count, err := h.repo.MCPFileCount(server.ID)
+		if err != nil {
+			return nil, fmt.Errorf("check program files of MCP server %s: %w", domain.BundleMCPID(server), err)
+		}
+		if count == 0 {
 			continue
 		}
 		out = append(out, domain.BundleItemRef{Type: domain.BundleAssetMCP, ID: domain.BundleMCPID(server)})
 	}
-	return out
+	return out, nil
 }
 
 // mcpFilesForbidden builds the 403 for MCP program files the caller cannot
@@ -224,7 +240,9 @@ func mcpFilesForbidden(denied, roots []domain.BundleItemRef) *domain.BundleError
 func (h *bundleHandlers) respondBundleError(c *gin.Context, err error) {
 	var be *domain.BundleError
 	if !errors.As(err, &be) {
-		respond(c, err)
+		// Anything that is not a bundle error is a storage or encoding
+		// failure on our side, never a reason to hand out a partial bundle.
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 	status := http.StatusBadRequest

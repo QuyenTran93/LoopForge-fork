@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"fmt"
 	"strings"
 
 	"agentflow/internal/domain"
@@ -333,6 +334,7 @@ func (r *CatalogRepo) BundleFileBytes(src domain.BundleSources) (int64, error) {
 // from the file tables whatever the payload fileRefs say, one asset at a
 // time; once the encoded total passes limit it stops with
 // BundleErrTooLarge (files can change between the size check and the read).
+// A failed read aborts the export: a bundle never silently drops files.
 func (r *CatalogRepo) LoadBundleFiles(src *domain.BundleSources, limit int64) error {
 	if src.Files == nil {
 		src.Files = map[domain.BundleItemRef]map[string][]byte{}
@@ -355,12 +357,20 @@ func (r *CatalogRepo) LoadBundleFiles(src *domain.BundleSources, limit int64) er
 		if src.TemplateSkills[skill.ID] {
 			continue // a template skill carries its files inline
 		}
-		if err := add(domain.BundleItemRef{Type: domain.BundleAssetSkill, ID: skill.ID}, r.SkillFileContents(skill.ID)); err != nil {
+		files, err := r.SkillFileContents(skill.ID)
+		if err != nil {
+			return fmt.Errorf("read files of skill %s: %w", skill.ID, err)
+		}
+		if err := add(domain.BundleItemRef{Type: domain.BundleAssetSkill, ID: skill.ID}, files); err != nil {
 			return err
 		}
 	}
 	for _, server := range src.MCPServers {
-		if err := add(domain.BundleItemRef{Type: domain.BundleAssetMCP, ID: domain.BundleMCPID(server)}, r.MCPFileContents(server.ID)); err != nil {
+		files, err := r.MCPFileContents(server.ID)
+		if err != nil {
+			return fmt.Errorf("read files of MCP server %s: %w", domain.BundleMCPID(server), err)
+		}
+		if err := add(domain.BundleItemRef{Type: domain.BundleAssetMCP, ID: domain.BundleMCPID(server)}, files); err != nil {
 			return err
 		}
 	}

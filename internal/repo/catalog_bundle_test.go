@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"agentflow/internal/domain"
+	"gorm.io/gorm"
 )
 
 func bundleTestStore(t *testing.T) *Store {
@@ -505,5 +506,92 @@ func TestBundleTemplateSkillExportsNoStoredFiles(t *testing.T) {
 	}
 	if err := s.LoadBundleFiles(&src, domain.BundleMaxBytes); err != nil || len(src.Files[domain.BundleItemRef{Type: "skill", ID: id}]) != 1 {
 		t.Fatalf("stored skill files = %v, %v", src.Files, err)
+	}
+}
+
+// breakTable renames a table so every query on it fails like a DB outage.
+func breakTable(t *testing.T, s *Store, table string) {
+	t.Helper()
+	if err := s.DB.Migrator().RenameTable(table, table+"_gone"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A failed file read must surface as an error, never as "no files".
+func TestBundleFileReadersReturnDBErrors(t *testing.T) {
+	s := bundleTestStore(t)
+	if err := s.PutMCPFiles("mcp-custom-gh-project-p1", []SkillFileInput{{Path: "server.js", Content: []byte("x"), Mode: 0o755}}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.MCPFileCount("mcp-custom-gh-project-p1"); err != nil || n != 1 {
+		t.Fatalf("count = %d, %v", n, err)
+	}
+	if n, err := s.MCPFileCount("mcp-custom-gh-project-p2"); err != nil || n != 0 {
+		t.Fatalf("empty count = %d, %v", n, err)
+	}
+	breakTable(t, s, "mcp_files")
+	breakTable(t, s, "skill_files")
+	if refs, err := s.MCPFileRefs("mcp-custom-gh-project-p1"); err == nil {
+		t.Fatalf("MCPFileRefs on a failing DB = %v, nil", refs)
+	}
+	if _, err := s.MCPFileCount("mcp-custom-gh-project-p1"); err == nil {
+		t.Fatal("MCPFileCount on a failing DB returned no error")
+	}
+	if files, err := s.MCPFileContents("mcp-custom-gh-project-p1"); err == nil {
+		t.Fatalf("MCPFileContents on a failing DB = %v, nil", files)
+	}
+	if files, err := s.SkillFileContents("sk1"); err == nil {
+		t.Fatalf("SkillFileContents on a failing DB = %v, nil", files)
+	}
+}
+
+// LoadBundleFiles aborts the export when a file read fails instead of
+// building a bundle without the files.
+func TestLoadBundleFilesAbortsOnReadError(t *testing.T) {
+	for _, table := range []string{"skill_files", "mcp_files"} {
+		t.Run(table, func(t *testing.T) {
+			s := bundleTestStore(t)
+			src, err := s.BundleClosure([]domain.BundleItemRef{{Type: "workflow", ID: "parent"}}, BundleClosureOptions{IncludeDependencies: true})
+			if err != nil || len(src.Skills) == 0 || len(src.MCPServers) == 0 {
+				t.Fatalf("closure = %+v, %v", src, err)
+			}
+			breakTable(t, s, table)
+			err = s.LoadBundleFiles(&src, domain.BundleMaxBytes)
+			var be *domain.BundleError
+			if err == nil || errors.As(err, &be) {
+				t.Fatalf("load err = %v, want a storage error", err)
+			}
+		})
+	}
+}
+
+// Listing and counting MCP program files never reads the content blobs.
+func TestMCPFileMetadataQueriesSkipContent(t *testing.T) {
+	s := bundleTestStore(t)
+	if err := s.PutMCPFiles("mcp-custom-gh-project-p1", []SkillFileInput{{Path: "server.js", Content: []byte("program"), Mode: 0o755}}); err != nil {
+		t.Fatal(err)
+	}
+	var queries []string
+	if err := s.DB.Callback().Query().After("gorm:query").Register("test:capture_mcp_files", func(db *gorm.DB) {
+		if db.Statement.Table == "mcp_files" {
+			queries = append(queries, db.Statement.SQL.String())
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	refs, err := s.MCPFileRefs("mcp-custom-gh-project-p1")
+	if err != nil || len(refs) != 1 || refs[0].Path != "server.js" || refs[0].Size != 7 || refs[0].SHA256 == "" || refs[0].Mode != 0o755 || refs[0].UpdatedAt.IsZero() {
+		t.Fatalf("refs = %+v, %v", refs, err)
+	}
+	if n, err := s.MCPFileCount("mcp-custom-gh-project-p1"); err != nil || n != 1 {
+		t.Fatalf("count = %d, %v", n, err)
+	}
+	if len(queries) != 2 {
+		t.Fatalf("captured queries = %q", queries)
+	}
+	for _, q := range queries {
+		if strings.Contains(strings.ToLower(q), "content") || strings.Contains(q, "*") && !strings.Contains(strings.ToLower(q), "count(") {
+			t.Fatalf("metadata query reads content: %s", q)
+		}
 	}
 }

@@ -391,3 +391,37 @@ func TestBundleExportMCPProgramFilesNeedEditAccess(t *testing.T) {
 		}
 	}
 }
+
+// When the MCP program file lookup fails, the export fails closed instead of
+// treating the server as having no files.
+func TestBundleExportFailsClosedOnFileLookupError(t *testing.T) {
+	env := newBundleTestEnv(t)
+	if err := env.s.PutMCPFiles("mcp-custom-tracker-project-proj-confidential", []repo.SkillFileInput{{Path: "server.js", Content: []byte("program"), Mode: 0o755}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.s.DB.Migrator().RenameTable("mcp_files", "mcp_files_gone"); err != nil {
+		t.Fatal(err)
+	}
+	for _, login := range []string{"viewer", "owner"} {
+		w := env.export(login, `{"items":[{"type":"workflow","id":"wf-main"}]}`)
+		if w.Code != http.StatusInternalServerError {
+			t.Fatalf("%s: %d %s", login, w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), `"formatVersion"`) {
+			t.Fatalf("%s: got a bundle on a failing lookup", login)
+		}
+	}
+}
+
+// A failed skill file read aborts the export with 500 instead of a bundle
+// that silently lacks the files.
+func TestBundleExportAbortsOnSkillFileReadError(t *testing.T) {
+	env := newBundleTestEnv(t)
+	if err := env.s.DB.Migrator().RenameTable("skill_files", "skill_files_gone"); err != nil {
+		t.Fatal(err)
+	}
+	w := env.export("owner", `{"items":[{"type":"skill","id":"skill-tool"}]}`)
+	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), `"formatVersion"`) {
+		t.Fatalf("skill read error: %d %s", w.Code, w.Body.String())
+	}
+}

@@ -300,7 +300,7 @@ func (h *assistantHandlers) writeConversationAssets(root string, req assistantRe
 	load := func(skill domain.SkillDefinition) {
 		var contents map[string][]byte
 		if len(skill.FileRefs) > 0 {
-			contents = h.repo.SkillFileContents(skill.ID)
+			contents, _ = h.repo.SkillFileContents(skill.ID)
 		}
 		add(skill, contents)
 	}

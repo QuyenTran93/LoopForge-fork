@@ -75,7 +75,10 @@ func TestUsageSkillZipPortable(t *testing.T) {
 		t.Fatalf("ZIP import: %d %s", rec.Code, rec.Body.String())
 	}
 	isolated := t.TempDir()
-	contents := s.SkillFileContents("report-workflow-usage")
+	contents, err := s.SkillFileContents("report-workflow-usage")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, required := range []string{"SKILL.md", "scripts/report_usage.py", "references/contract.md", "references/workflow-integration.md", "agents/openai.yaml"} {
 		if len(contents[required]) == 0 {
 			t.Fatalf("missing %s after import", required)

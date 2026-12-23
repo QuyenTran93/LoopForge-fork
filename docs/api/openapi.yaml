@@ -3374,6 +3374,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BundleError"
+        "500":
+          description: >-
+            Reading the stored skill/MCP files (or checking MCP program files)
+            failed; the export is aborted and no partial bundle is returned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /api/mcp-servers/{id}/probe:
     post:
       tags: [Assets]
@@ -5943,7 +5951,16 @@ components:
       required: [type, id]
       properties:
         type: {type: string, enum: [agent, workflow, rule, skill, mcp]}
-        id: {type: string, description: Asset ID (stored MCP ID for type mcp)}
+        id:
+          type: string
+          description: >-
+            Asset ID. For type mcp the ID depends on where the reference
+            appears: in BundleExportRequest.items it is the stored MCP server
+            ID (as returned by the MCP list, e.g.
+            mcp-custom-tracker-project-<projectId>); in a bundle and in
+            BundleError.items/selectedItems it is the bundle MCP ID, i.e. the
+            logical MCP key (BundleMCPID, e.g. tracker), falling back to the
+            stored ID only when the server has no key.
     BundleExportRequest:
       type: object
       required: [items]
@@ -5952,6 +5969,7 @@ components:
           type: array
           minItems: 1
           maxItems: 200
+          description: Selected assets. For type mcp, id is the stored MCP server ID, not the MCP key used inside the bundle.
           items:
             $ref: "#/components/schemas/BundleItemRef"
         includeDependencies: {type: boolean, default: true}
@@ -5979,7 +5997,7 @@ components:
                 required: [type, id, name, sha256, dependsOn]
                 properties:
                   type: {type: string, enum: [agent, workflow, rule, skill, mcp]}
-                  id: {type: string, description: Bundle ID; MCP servers use their logical key}
+                  id: {type: string, description: "Bundle ID; MCP servers use their bundle MCP ID (the logical MCP key, BundleMCPID), not the stored MCP ID sent in the export request"}
                   name: {type: string}
                   sha256: {type: string, description: sha256 of the canonical JSON of the asset}
                   root: {type: boolean, description: Selected by the caller (not pulled in as a dependency)}

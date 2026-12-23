@@ -389,3 +389,99 @@ func TestBundleImportPreviewReportsUnusableSandbox(t *testing.T) {
 		}
 	}
 }
+
+func decodeBlockedPlan(t *testing.T, w *httptest.ResponseRecorder) domain.BundleImportPlan {
+	t.Helper()
+	var body struct {
+		Plan domain.BundleImportPlan `json:"plan"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode blocked plan: %v %s", err, w.Body.String())
+	}
+	return body.Plan
+}
+
+func TestBundleImportOverwriteKeepsUnshareGuards(t *testing.T) {
+	env := newBundleTestEnv(t)
+	rule, _ := env.s.Rule("rule-style")
+	rule.Shared = true
+	if err := env.s.PutRule(rule); err != nil {
+		t.Fatal(err)
+	}
+	agent, _ := env.s.Agent("agent-dev")
+	agent.Shared = true
+	if err := env.s.PutAgentWithSharing(agent); err != nil {
+		t.Fatal(err)
+	}
+	b := env.exportBundle(`{"items":[{"type":"rule","id":"rule-style"}]}`)
+	decisions := map[string]domain.BundleImportDecision{"rule/rule-style": {Action: domain.BundleActionOverwrite}}
+	target := domain.BundleImportTarget{ProjectID: "proj-confidential"}
+	before := catalogRowCounts(t, env.s)
+	w := env.post("owner", "/api/bundles/import", importBody(t, b, target, decisions, nil))
+	if w.Code != http.StatusConflict {
+		t.Fatalf("unsharing a rule used by a shared role: %d %s", w.Code, w.Body.String())
+	}
+	plan := decodeBlockedPlan(t, w)
+	if len(plan.Items) != 1 || plan.Items[0].Status != domain.BundleImportForbidden || !strings.Contains(strings.Join(plan.Items[0].Reasons, " "), "shared role") {
+		t.Fatalf("plan = %+v", plan.Items)
+	}
+	if after := catalogRowCounts(t, env.s); after["definition_revisions"] != before["definition_revisions"] {
+		t.Fatalf("rows changed: %v -> %v", before, after)
+	}
+	if stored, _ := env.s.Rule("rule-style"); !stored.Shared {
+		t.Fatal("the rule must stay shared")
+	}
+	// Importing as shared keeps it shared and is allowed.
+	target.Shared = true
+	if w := env.post("owner", "/api/bundles/import", importBody(t, b, target, decisions, nil)); w.Code != http.StatusOK {
+		t.Fatalf("shared overwrite: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestBundleImportValidatesRolesLikeASave(t *testing.T) {
+	env := newBundleTestEnv(t)
+	env.importTargetProject("proj-b")
+	b := env.exportBundle(`{"items":[{"type":"agent","id":"agent-dev"}]}`)
+	b.Assets.Agents[0].ExecutorID, b.Assets.Agents[0].Model, b.Assets.Agents[0].Effort = "codex", "gpt-5", "not-a-level"
+	b = resealBundle(t, b)
+	target := domain.BundleImportTarget{ProjectID: "proj-b"}
+	// The role ID is taken globally: import it as a copy.
+	decisions := map[string]domain.BundleImportDecision{
+		"agent/agent-dev":  {Action: domain.BundleActionRename, NewID: "agent-dev-b"},
+		"rule/rule-style":  {Action: domain.BundleActionSkip},
+		"skill/skill-tool": {Action: domain.BundleActionSkip},
+	}
+	before := catalogRowCounts(t, env.s)
+	w := env.post("owner", "/api/bundles/import", importBody(t, b, target, decisions, nil))
+	if w.Code != http.StatusConflict {
+		t.Fatalf("invalid role: %d %s", w.Code, w.Body.String())
+	}
+	for _, item := range decodeBlockedPlan(t, w).Items {
+		if item.Type == domain.BundleAssetAgent && item.Status != domain.BundleImportInvalid {
+			t.Fatalf("agent = %+v", item)
+		}
+	}
+	if after := catalogRowCounts(t, env.s); after["agents"] != before["agents"] || after["rules"] != before["rules"] {
+		t.Fatalf("rows changed: %v -> %v", before, after)
+	}
+
+	b.Assets.Agents[0].ExecutorID, b.Assets.Agents[0].Model, b.Assets.Agents[0].Effort = "mock", "", ""
+	b.Assets.Agents[0].Verification = []domain.VerificationGate{{ID: "g1", Name: "Tests", Mode: "command", Commands: []string{"go test"}}}
+	b = resealBundle(t, b)
+	w = env.post("owner", "/api/bundles/import", importBody(t, b, target, decisions, nil))
+	if w.Code != http.StatusConflict {
+		t.Fatalf("invalid verification gate: %d %s", w.Code, w.Body.String())
+	}
+	if _, ok := env.s.Agent("agent-dev-b"); ok {
+		t.Fatal("an invalid role must not be written")
+	}
+	// A valid role imports.
+	b.Assets.Agents[0].Verification[0].ExecutionScope = domain.ExecutionScopeRun
+	b = resealBundle(t, b)
+	if w := env.post("owner", "/api/bundles/import", importBody(t, b, target, decisions, nil)); w.Code != http.StatusOK {
+		t.Fatalf("valid role: %d %s", w.Code, w.Body.String())
+	}
+	if stored, ok := env.s.Agent("agent-dev-b"); !ok || stored.ProjectID != "proj-b" || stored.ExecutionRunnerID != "" {
+		t.Fatalf("stored = %+v", stored)
+	}
+}

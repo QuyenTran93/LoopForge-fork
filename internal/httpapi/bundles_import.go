@@ -113,12 +113,81 @@ func (h *bundleHandlers) planImport(c *gin.Context) (domain.BundleImportRequest,
 	state := h.repo.BundleTargetState(domain.BundleImportCandidates(req.Bundle, req.Decisions), opts)
 	for ref, asset := range state.Existing {
 		asset.Writable = h.bundleAssetWritable(c, ref, asset)
+		if asset.Shared && !req.Target.Shared {
+			blocker, err := h.bundleUnshareBlocker(ref)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return req, domain.BundleImportPlan{}, false
+			}
+			asset.UnshareBlocker = blocker
+		}
 		state.Existing[ref] = asset
+	}
+	state.Invalid = map[domain.BundleItemRef]string{}
+	for _, agent := range req.Bundle.Assets.Agents {
+		if !bundleBuiltInOrDefaultExecutor(agent) {
+			continue // a target executor; the planner checks that it exists
+		}
+		if err := validateCatalogAgentExecutor(&agent); err != nil {
+			state.Invalid[domain.BundleItemRef{Type: domain.BundleAssetAgent, ID: agent.ID}] = err.Error()
+		}
 	}
 	if len(req.Bundle.Assets.Workflows) > 0 {
 		h.bundleImportSandbox(c, req.Target, &state)
 	}
-	return req, domain.PlanBundleImport(req.Bundle, state, req.Decisions, req.Secrets), true
+	plan := domain.PlanBundleImport(req.Bundle, state, req.Decisions, req.Secrets)
+	for i := range plan.Writes.Agents {
+		// Same normalization as a role save; errors were reported above.
+		if bundleBuiltInOrDefaultExecutor(plan.Writes.Agents[i].Def) {
+			_ = validateCatalogAgentExecutor(&plan.Writes.Agents[i].Def)
+		}
+	}
+	return req, plan, true
+}
+
+// bundleBuiltInOrDefaultExecutor reports whether a role uses a built-in CLI
+// (or none), whose model and effort rules a role save enforces.
+func bundleBuiltInOrDefaultExecutor(agent domain.AgentDefinition) bool {
+	id := strings.TrimSpace(agent.ExecutorID)
+	if id == "" {
+		return true
+	}
+	_, ok := repo.BuiltInExecutor(id)
+	return ok
+}
+
+// bundleUnshareBlocker reports why a shared target asset cannot be unshared,
+// with the reference checks of a normal save: shared LOOPs using a role,
+// shared roles using a rule or skill, and shared schedule tasks.
+func (h *bundleHandlers) bundleUnshareBlocker(ref domain.BundleItemRef) (string, error) {
+	catalog := &catalogHandlers{deps: h.deps}
+	var scheduleKind string
+	switch ref.Type {
+	case domain.BundleAssetAgent:
+		if agent, ok := h.repo.Agent(ref.ID); ok && catalog.sharedWorkflowUsesAgent(agent) {
+			return "it is still used by a shared LOOP", nil
+		}
+		scheduleKind = "agent"
+	case domain.BundleAssetRule:
+		if catalog.sharedAgentReferences("rule", ref.ID) {
+			return "it is still used by a shared role", nil
+		}
+		return "", nil
+	case domain.BundleAssetSkill:
+		if catalog.sharedAgentReferences("skill", ref.ID) {
+			return "it is still used by a shared role", nil
+		}
+		scheduleKind = "skill"
+	case domain.BundleAssetWorkflow:
+		scheduleKind = "sop"
+	default:
+		return "", nil
+	}
+	referenced, err := catalog.sharedScheduleReferences(scheduleKind, ref.ID)
+	if err != nil || !referenced {
+		return "", err
+	}
+	return "it is still used by a shared task", nil
 }
 
 func mcpOwnerKey(opts repo.BundleTargetOptions) string {

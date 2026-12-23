@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -177,6 +178,12 @@ type BundleTargetAsset struct {
 	// Definition is the stored definition (the *Definition type of the
 	// asset), used as Previous of an overwrite.
 	Definition any
+	// Shared: the stored asset is shared with other projects.
+	Shared bool
+	// UnshareBlocker is set when the stored asset is shared and still used by
+	// shared LOOPs, roles or tasks of other projects, so an overwrite that
+	// would unshare it is refused (the guard of a normal save).
+	UnshareBlocker string
 }
 
 // BundleTargetState is what PlanBundleImport needs to know about the target.
@@ -207,6 +214,9 @@ type BundleTargetState struct {
 	SandboxProfileID  string
 	AutoSelectSandbox bool
 	SandboxError      string
+	// Invalid holds validation errors found by the caller that need I/O (for
+	// example the executor model rules of a role save).
+	Invalid map[BundleItemRef]string
 }
 
 var bundleImportIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$`)
@@ -405,6 +415,7 @@ func PlanBundleImport(b Bundle, state BundleTargetState, decisions map[string]Bu
 	p.checkTargetIDs(refs)
 	for _, ref := range refs {
 		p.checkDependencies(ref)
+		p.validate(ref)
 	}
 	p.checkWorkflowCycles(refs)
 
@@ -623,6 +634,37 @@ func (p *bundlePlanner) checkDependencies(ref BundleItemRef) {
 	}
 }
 
+// validate applies the checks of a normal save that do not depend on the
+// rest of the bundle: an overwrite must not unshare an asset other projects
+// still use, and a role must pass the role save validation.
+func (p *bundlePlanner) validate(ref BundleItemRef) {
+	item := p.items[ref]
+	if !p.written(ref) {
+		return
+	}
+	invalid := func(format string, args ...any) {
+		if item.Status == BundleImportCreate || item.Status == BundleImportOverwrite || item.Status == BundleImportRename {
+			item.Status = BundleImportInvalid
+		}
+		item.Reasons = append(item.Reasons, fmt.Sprintf(format, args...))
+	}
+	if msg := p.state.Invalid[ref]; msg != "" {
+		invalid("%s", msg)
+	}
+	if v, ok := p.index[ref].(AgentDefinition); ok {
+		if err := ValidateVerificationGates(v.Verification); err != nil {
+			invalid("%s", err.Error())
+		}
+	}
+	if item.Status != BundleImportOverwrite || ref.Type == BundleAssetMCP || p.state.Shared {
+		return
+	}
+	if existing := p.state.Existing[ref]; existing.Shared && existing.UnshareBlocker != "" {
+		item.Status = BundleImportForbidden
+		item.Reasons = append(item.Reasons, fmt.Sprintf("overwriting would unshare %s %s: %s; import with target.shared or rename it", ref.Type, ref.ID, existing.UnshareBlocker))
+	}
+}
+
 // checkWorkflowCycles marks nested LOOP cycles among the written LOOPs.
 func (p *bundlePlanner) checkWorkflowCycles(refs []BundleItemRef) {
 	if _, err := p.workflowOrder(refs); err != nil {
@@ -758,6 +800,7 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 			w.Skills = append(w.Skills, BundleImportWrite[SkillDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old, Files: files(ref)})
 		case AgentDefinition:
 			v.ProjectID, v.Shared = target, p.state.Shared
+			v.ExecutionRunnerID = "" // runner bindings are not portable
 			old, _ := prev.(AgentDefinition)
 			w.Agents = append(w.Agents, BundleImportWrite[AgentDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old})
 		}
@@ -766,6 +809,10 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 	for _, ref := range order {
 		v := remapped[BundleItemRef{ref.Type, p.targets[ref]}].(WorkflowDefinition)
 		v.ProjectID, v.Shared = target, p.state.Shared
+		v.Nodes = slices.Clone(v.Nodes)
+		for i := range v.Nodes {
+			v.Nodes[i].ExecutionRunnerID = "" // runner bindings are not portable
+		}
 		v.SandboxProfileID, v.AutoSelectSandbox = p.state.SandboxProfileID, p.state.AutoSelectSandbox
 		if v.AutoSelectSandbox {
 			v.SandboxProfileID = ""

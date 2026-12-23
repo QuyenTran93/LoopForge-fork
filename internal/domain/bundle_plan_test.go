@@ -416,3 +416,69 @@ func TestMCPInstallIDBoundsLength(t *testing.T) {
 		t.Fatalf("long id = %s (%d)", long, len(long))
 	}
 }
+
+func TestPlanBundleImportOverwriteKeepsUnshareGuards(t *testing.T) {
+	b := planTestBundle(t)
+	state := planTestState()
+	ruleRef := BundleItemRef{BundleAssetRule, "r1"}
+	state.Existing[ruleRef] = BundleTargetAsset{ID: "r1", ProjectID: "pB", Writable: true, Shared: true,
+		UnshareBlocker: "it is still used by a shared role", Definition: RuleDefinition{ID: "r1", ProjectID: "pB", Shared: true}}
+	decisions := map[string]BundleImportDecision{BundleDecisionKey(ruleRef): {Action: BundleActionOverwrite}}
+	plan := PlanBundleImport(b, state, decisions, nil)
+	if item := planItem(t, plan, BundleAssetRule, "r1"); item.Status != BundleImportForbidden || plan.OK ||
+		!strings.Contains(strings.Join(item.Reasons, " "), "unshare") {
+		t.Fatalf("unsharing a referenced rule must be forbidden: %+v ok=%v", item, plan.OK)
+	}
+	// Importing as shared keeps the asset shared, so the guard does not apply.
+	state.Shared = true
+	plan = PlanBundleImport(b, state, decisions, nil)
+	if item := planItem(t, plan, BundleAssetRule, "r1"); item.Status != BundleImportOverwrite {
+		t.Fatalf("shared overwrite = %+v", item)
+	}
+	// A shared asset nobody else uses can be unshared.
+	state.Shared = false
+	asset := state.Existing[ruleRef]
+	asset.UnshareBlocker = ""
+	state.Existing[ruleRef] = asset
+	plan = PlanBundleImport(b, state, decisions, nil)
+	if item := planItem(t, plan, BundleAssetRule, "r1"); item.Status != BundleImportOverwrite {
+		t.Fatalf("unreferenced overwrite = %+v", item)
+	}
+}
+
+func TestPlanBundleImportValidatesRoles(t *testing.T) {
+	b := planTestBundle(t)
+	b.Assets.Agents[0].Verification = []VerificationGate{{ID: "g1", Name: "Tests", Mode: "command", Commands: []string{"go test"}}}
+	b.Assets.Agents[0].ExecutionRunnerID = "runner-src"
+	b.Assets.Workflows[0].Nodes[0].ExecutionRunnerID = "runner-src"
+	plan := PlanBundleImport(b, planTestState(), nil, nil)
+	if item := planItem(t, plan, BundleAssetAgent, "a1"); item.Status != BundleImportInvalid || plan.OK {
+		t.Fatalf("invalid verification gate must make the role invalid: %+v", item)
+	}
+
+	b.Assets.Agents[0].Verification[0].ExecutionScope = ExecutionScopeRun
+	state := planTestState()
+	state.Invalid = map[BundleItemRef]string{{BundleAssetAgent, "a1"}: "model required"}
+	plan = PlanBundleImport(b, state, nil, nil)
+	if item := planItem(t, plan, BundleAssetAgent, "a1"); item.Status != BundleImportInvalid || !slices.Contains(item.Reasons, "model required") {
+		t.Fatalf("caller validation error must make the role invalid: %+v", item)
+	}
+
+	plan = PlanBundleImport(b, planTestState(), nil, nil)
+	if !plan.OK {
+		t.Fatalf("plan not ok: %+v", plan.Items)
+	}
+	if got := plan.Writes.Agents[0].Def.ExecutionRunnerID; got != "" {
+		t.Fatalf("role runner binding must not be imported: %q", got)
+	}
+	for _, wf := range plan.Writes.Workflows {
+		for _, node := range wf.Def.Nodes {
+			if node.ExecutionRunnerID != "" {
+				t.Fatalf("node runner binding must not be imported: %+v", node)
+			}
+		}
+	}
+	if b.Assets.Workflows[0].Nodes[0].ExecutionRunnerID != "runner-src" {
+		t.Fatal("planning must not modify the bundle")
+	}
+}

@@ -46,7 +46,7 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 		switch ref.Type {
 		case domain.BundleAssetWorkflow:
 			if v, ok := r.storedWorkflow(ref.ID); ok {
-				state.Existing[ref] = domain.BundleTargetAsset{ID: v.ID, ProjectID: v.ProjectID, Definition: v}
+				state.Existing[ref] = domain.BundleTargetAsset{ID: v.ID, ProjectID: v.ProjectID, Shared: v.Shared, Definition: v}
 			}
 			if _, ok := r.GenericTemplateByWorkflow(ref.ID); ok {
 				state.Reserved[ref] = true
@@ -56,7 +56,7 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 			}
 		case domain.BundleAssetAgent:
 			if v, ok := r.Agent(ref.ID); ok {
-				state.Existing[ref] = domain.BundleTargetAsset{ID: v.ID, ProjectID: v.ProjectID, Definition: v}
+				state.Existing[ref] = domain.BundleTargetAsset{ID: v.ID, ProjectID: v.ProjectID, Shared: v.Shared, Definition: v}
 				state.Available[ref] = domain.CatalogVisible(v.ProjectID, v.Shared, project)
 			}
 			if _, ok := r.GenericAgentByID(ref.ID); ok {
@@ -64,7 +64,7 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 			}
 		case domain.BundleAssetRule:
 			if v, ok := r.Rule(ref.ID); ok {
-				state.Existing[ref] = domain.BundleTargetAsset{ID: v.ID, ProjectID: v.ProjectID, Definition: v}
+				state.Existing[ref] = domain.BundleTargetAsset{ID: v.ID, ProjectID: v.ProjectID, Shared: v.Shared, Definition: v}
 				state.Available[ref] = domain.CatalogVisible(v.ProjectID, v.Shared, project)
 			}
 			if _, ok := r.GenericRuleByID(ref.ID); ok {
@@ -72,7 +72,7 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 			}
 		case domain.BundleAssetSkill:
 			if v, ok := r.Skill(ref.ID); ok {
-				state.Existing[ref] = domain.BundleTargetAsset{ID: v.ID, ProjectID: v.ProjectID, Definition: v}
+				state.Existing[ref] = domain.BundleTargetAsset{ID: v.ID, ProjectID: v.ProjectID, Shared: v.Shared, Definition: v}
 				state.Available[ref] = domain.CatalogVisible(v.ProjectID, v.Shared, project)
 			}
 			if _, ok := r.GenericSkillByID(ref.ID); ok {
@@ -195,6 +195,9 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 		for _, item := range w.Agents {
 			if err := bundleImportFresh(item.Ref, item.Overwrite, catalog.agentExists(item.Def.ID)); err != nil {
 				return err
+			}
+			if err := domain.ValidateVerificationGates(item.Def.Verification); err != nil {
+				return bundleImportError(item.Ref, err)
 			}
 			if err := catalog.PutAgentWithSharing(item.Def); err != nil {
 				return bundleImportError(item.Ref, err)

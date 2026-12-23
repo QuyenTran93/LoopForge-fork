@@ -14,12 +14,12 @@ func TestApplyNativeToolSafety(t *testing.T) {
 		{
 			name: "drops tools and appends safety flags before delimiter",
 			in:   []string{"cli", "--tools", "Read,Grep", "--tools=Glob", "-p", "--", "prompt"},
-			want: []string{"cli", "-p", "--disallowedTools", nativeDisallowedTools, "--strict-mcp-config", "--", "prompt"},
+			want: []string{"cli", "-p", "--disallowedTools", nativeDeniedTools, "--strict-mcp-config", "--", "prompt"},
 		},
 		{
 			name: "appends at end without delimiter",
 			in:   []string{"cli"},
-			want: []string{"cli", "--disallowedTools", nativeDisallowedTools, "--strict-mcp-config"},
+			want: []string{"cli", "--disallowedTools", nativeDeniedTools, "--strict-mcp-config"},
 		},
 		{
 			name: "keeps existing safety flags",

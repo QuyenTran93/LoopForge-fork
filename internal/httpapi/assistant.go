@@ -2200,7 +2200,7 @@ func prepareAssistantCommand(opts assistantCommandOpts) (runtime.CommandSpec, er
 	} else if opts.ReportOnly {
 		command.Argv = applyNativeToolSafety(command.Argv, AgentToolReport)
 		command.Argv = replaceArgValue(command.Argv, "--max-turns", "6")
-		command.Argv = replaceArgValue(command.Argv, "--disallowedTools", nativeDisallowedTools+",Read,Grep,Glob,Skill,TodoWrite,AskUserQuestion,EnterPlanMode,ExitPlanMode")
+		command.Argv = replaceArgValue(command.Argv, "--disallowedTools", nativeDeniedTools+",Read,Grep,Glob,Skill,TodoWrite,AskUserQuestion,EnterPlanMode,ExitPlanMode")
 		command.Argv = replaceArgValue(command.Argv, "--setting-sources", "")
 		command.Argv = appendNativeArgs(command.Argv, "--no-session-persistence")
 	} else if !workspace {

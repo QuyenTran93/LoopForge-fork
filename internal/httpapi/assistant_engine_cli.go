@@ -223,6 +223,9 @@ func codeBuddyAuthFailure(user domain.User, text string) error {
 		codeBuddyMessage: runtime.CodeBuddyCredentialRejectionMessage(runtime.CodeBuddyUserCredential(user), status)}
 }
 
+// claudeAssistantDeniedTools adds the host path rules shared with CodeBuddy.
+const claudeAssistantDeniedTools = claudeAssistantDisallowedTools + "," + nativeDeniedPathRules
+
 // Claude Code adds tools CodeBuddy does not have. Task is its subagent tool,
 // so it stays available for project roles.
 const claudeAssistantDisallowedTools = "Bash,PowerShell,Monitor,Write,Edit,MultiEdit,NotebookEdit,WebFetch,WebSearch,KillShell,CronCreate,CronList,CronDelete,EnterWorktree,ExitWorktree,Workflow,ScheduleWakeup,DesignSync,RemoteTrigger,PushNotification"
@@ -265,7 +268,7 @@ func prepareAssistantClaudeInvocation(o assistantEngineInvocationOpts) (assistan
 	mcpPath := filepath.Join(o.Root, "claude-mcp.json")
 	settingsPath := filepath.Join(o.Root, "claude-settings.json")
 	mcp, _ := json.Marshal(map[string]any{"mcpServers": servers})
-	settingsDoc := map[string]any{"permissions": map[string]any{"deny": strings.Split(claudeAssistantDisallowedTools, ",")}}
+	settingsDoc := map[string]any{"permissions": map[string]any{"deny": strings.Split(claudeAssistantDeniedTools, ",")}}
 	if o.Workspace {
 		settingsDoc = map[string]any{}
 	}
@@ -291,7 +294,7 @@ func prepareAssistantClaudeInvocation(o assistantEngineInvocationOpts) (assistan
 		argv = append(argv, "--model", o.Model)
 	}
 	if !o.Workspace {
-		argv = append(argv, "--disallowedTools", claudeAssistantDisallowedTools)
+		argv = append(argv, "--disallowedTools", claudeAssistantDeniedTools)
 	}
 	if effort := strings.TrimSpace(o.Effort); effort != "" {
 		argv = append(argv, "--effort", effort)

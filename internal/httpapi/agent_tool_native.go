@@ -18,6 +18,32 @@ import (
 const (
 	// Monitor and PowerShell run shell commands on the control plane like Bash.
 	nativeDisallowedTools = "Bash,PowerShell,Monitor,Write,Edit,MultiEdit,NotebookEdit,WebFetch,WebSearch,Task,KillShell,CronCreate,CronList,CronDelete"
+	// nativeDeniedPathRules keep host-side agents from reading control plane
+	// secrets through Read/Grep/Glob: the process environment (/proc), kernel
+	// and system configuration, mounted secrets and credential files in the
+	// service account's home. "//" marks an absolute path in CodeBuddy and
+	// Claude Code permission rules; a single "/" is relative to the settings
+	// file. The whole home directory stays readable because the assistant
+	// session root defaults to ~/.agentflow/assistant.
+	nativeDeniedPathRules = "Read(//proc/**),Grep(//proc/**),Glob(//proc/**)," +
+		"Read(//sys/**),Grep(//sys/**),Glob(//sys/**)," +
+		"Read(//etc/**),Grep(//etc/**),Glob(//etc/**)," +
+		"Read(//run/secrets/**),Grep(//run/secrets/**),Glob(//run/secrets/**)," +
+		"Read(//var/run/secrets/**),Grep(//var/run/secrets/**),Glob(//var/run/secrets/**)," +
+		"Read(~/.ssh/**),Grep(~/.ssh/**),Glob(~/.ssh/**)," +
+		"Read(~/.aws/**),Grep(~/.aws/**),Glob(~/.aws/**)," +
+		"Read(~/.kube/**),Grep(~/.kube/**),Glob(~/.kube/**)," +
+		"Read(~/.docker/**),Grep(~/.docker/**),Glob(~/.docker/**)," +
+		"Read(~/.gnupg/**),Grep(~/.gnupg/**),Glob(~/.gnupg/**)," +
+		"Read(~/.config/**),Grep(~/.config/**),Glob(~/.config/**)," +
+		"Read(~/.codebuddy/**),Grep(~/.codebuddy/**),Glob(~/.codebuddy/**)," +
+		"Read(~/.claude/**),Grep(~/.claude/**),Glob(~/.claude/**)," +
+		"Read(~/.codex/**),Grep(~/.codex/**),Glob(~/.codex/**)," +
+		"Read(~/.git-credentials),Grep(~/.git-credentials),Glob(~/.git-credentials)," +
+		"Read(~/.netrc),Grep(~/.netrc),Glob(~/.netrc)," +
+		"Read(~/.bash_history),Grep(~/.bash_history),Glob(~/.bash_history)"
+	// nativeDeniedTools is the full deny list for host-side native sessions.
+	nativeDeniedTools = nativeDisallowedTools + "," + nativeDeniedPathRules
 	// Match CodeBuddy's interactive unlimited value (Number.MAX_SAFE_INTEGER).
 	// Omitting --max-turns falls back to the CLI's finite headless default.
 	nativeAssistantUnlimitedTurns = "9007199254740991"
@@ -117,7 +143,7 @@ func writeAgentToolFiles(parentDir, token string) (agentToolFiles, error) {
 func nativeToolSettings() map[string]any {
 	return map[string]any{
 		"permissions": map[string]any{
-			"deny": strings.Split(nativeDisallowedTools, ","),
+			"deny": strings.Split(nativeDeniedTools, ","),
 		},
 	}
 }
@@ -128,7 +154,7 @@ func applyNativeToolSafety(argv []string, mode AgentToolMode) []string {
 	// so listing Read/Grep/Glob or mcp__* globs hides submit_* and TAPD/Gongfeng.
 	argv = dropNativeArg(argv, "--tools")
 	if !slices.Contains(argv, "--disallowedTools") {
-		argv = appendNativeArgs(argv, "--disallowedTools", nativeDisallowedTools)
+		argv = appendNativeArgs(argv, "--disallowedTools", nativeDeniedTools)
 	}
 	if !slices.Contains(argv, "--strict-mcp-config") {
 		argv = appendNativeArgs(argv, "--strict-mcp-config")

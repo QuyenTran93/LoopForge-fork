@@ -15,7 +15,8 @@ import (
 type BundleShape struct {
 	// Assets counts the definitions per assets list, keyed in lower case
 	// (agents, workflows, rules, skills, mcpservers): encoding/json matches
-	// field names case-insensitively, so the scan does too.
+	// field names with Unicode case folding, so the scan does too
+	// (bundleScanKey).
 	Assets map[string]int
 	// InlineFiles counts the inline files of skills (SkillDefinition.Files).
 	InlineFiles    int
@@ -100,7 +101,7 @@ func scanBundleValue(dec *json.Decoder, s *BundleShape, path []string, depth int
 				return err
 			}
 			name, _ := key.(string)
-			name = strings.ToLower(name)
+			name = bundleScanKey(name)
 			if len(path) == 1 && path[0] == "files" {
 				s.Files++
 			}
@@ -136,6 +137,23 @@ func scanBundleValue(dec *json.Decoder, s *BundleShape, path []string, depth int
 	}
 	_, err = dec.Token() // the closing delimiter
 	return err
+}
+
+// bundleScanKeys are the field names the scan counts under, in the form
+// BundleShape uses.
+var bundleScanKeys = []string{"assets", "agents", "workflows", "rules", "skills", "mcpservers", "manifest", "files", "secrets", "requirements"}
+
+// bundleScanKey maps an object key to the field encoding/json would decode it
+// into. encoding/json matches field names with Unicode case folding (as
+// strings.EqualFold: "aſſets" with U+017F, or the Kelvin sign for "k", match
+// "assets"), so a plain ToLower would let such a key escape the counts.
+func bundleScanKey(name string) string {
+	for _, k := range bundleScanKeys {
+		if strings.EqualFold(name, k) {
+			return k
+		}
+	}
+	return strings.ToLower(name)
 }
 
 // bundleScanDeep is the path of every value below the counted paths; it

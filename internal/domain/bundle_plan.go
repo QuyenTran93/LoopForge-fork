@@ -65,6 +65,9 @@ const (
 	BundleImportMaxFiles      = 2000
 	BundleImportMaxReferences = 5000
 	BundleImportMaxEntries    = 1000 // decisions and secrets
+	// BundleImportMaxWarnings caps the secret-scan warnings of a plan; the
+	// last one says how many more were found.
+	BundleImportMaxWarnings = 100
 	// BundleImportMaxArchivedFileBytes caps the previous skill/MCP file bytes
 	// an overwrite archives in its definition revision.
 	BundleImportMaxArchivedFileBytes = 8 << 20
@@ -290,6 +293,56 @@ func BundleIDError(b Bundle) string {
 	}
 	sort.Strings(bad)
 	return "asset IDs must not start or end with spaces: " + strings.Join(bad, ", ")
+}
+
+// BundleManifestError rejects a manifest whose entries an import could not
+// map to exactly one asset or file, before any file content is decoded:
+// duplicate asset or file entries (each would be decoded, hashed and planned
+// again), file entries of assets that are not in the bundle or cannot hold
+// files, and files over the per-file or per-asset size limits of a skill or
+// MCP upload (declared size or encoded length).
+func BundleManifestError(b Bundle) string {
+	assets := bundleAssetIndex(b.Assets)
+	seenAssets := make(map[BundleItemRef]bool, len(b.Manifest.Assets))
+	for _, ref := range b.Manifest.Assets {
+		key := BundleItemRef{Type: ref.Type, ID: ref.ID}
+		if seenAssets[key] {
+			return fmt.Sprintf("manifest.assets lists %s more than once", key)
+		}
+		seenAssets[key] = true
+	}
+	type fileKey struct{ typ, id, path string }
+	seenFiles := make(map[fileKey]bool, len(b.Manifest.Files))
+	totals := map[BundleItemRef]int64{}
+	for _, f := range b.Manifest.Files {
+		ref := BundleItemRef{Type: f.AssetType, ID: f.AssetID}
+		var fileLimit, totalLimit int64
+		switch f.AssetType {
+		case BundleAssetSkill:
+			fileLimit, totalLimit = SkillFileMaxBytes, SkillTotalMaxBytes
+		case BundleAssetMCP:
+			fileLimit, totalLimit = MCPFileMaxBytes, MCPTotalMaxBytes
+		default:
+			return fmt.Sprintf("manifest.files entry %s %q: only skills and MCP servers carry files", ref, f.Path)
+		}
+		if _, ok := assets[ref]; !ok {
+			return fmt.Sprintf("manifest.files entry %q belongs to %s, which is not in the bundle", f.Path, ref)
+		}
+		key := fileKey{f.AssetType, f.AssetID, f.Path}
+		if seenFiles[key] {
+			return fmt.Sprintf("manifest.files lists %s %q more than once", ref, f.Path)
+		}
+		seenFiles[key] = true
+		encoded := int64(len(b.Files[BundleFileKey(f.AssetType, f.AssetID, f.Path)]))
+		if f.Size < 0 || f.Size > fileLimit || encoded > BundleBase64Size(fileLimit) {
+			return fmt.Sprintf("file %q of %s exceeds %d bytes", f.Path, ref, fileLimit)
+		}
+		totals[ref] += f.Size
+		if totals[ref] > totalLimit {
+			return fmt.Sprintf("the files of %s exceed %d bytes in total", ref, totalLimit)
+		}
+	}
+	return ""
 }
 
 // BundleDecisionKey is the Decisions key of a bundle asset.
@@ -1177,7 +1230,12 @@ func (p *bundlePlanner) warnings() []string {
 		files[ref][f.Path] = raw
 	}
 	out := []string{}
-	for _, f := range ScanBundleSecrets(p.b, files) {
+	findings := ScanBundleSecrets(p.b, files)
+	for i, f := range findings {
+		if i == BundleImportMaxWarnings {
+			out = append(out, fmt.Sprintf("and %d more possible secrets", len(findings)-i))
+			break
+		}
 		where := f.Field
 		if f.Line > 0 {
 			where += " line " + strconv.Itoa(f.Line)

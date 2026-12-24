@@ -3481,9 +3481,12 @@ paths:
                 $ref: "#/components/schemas/BundleError"
         "503":
           description: >-
-            Every import slot stayed busy for the bounded wait
-            (bundle_import_busy); retry after the Retry-After header. Checked
-            after the request body is read and access to the target is checked.
+            The import is busy (bundle_import_busy); retry after the
+            Retry-After header. Each caller reads one import body at a time
+            and a few bodies are read at once in total (checked before the
+            body is read); every import slot stayed busy for the bounded wait
+            (checked after the body is read and access to the target is
+            checked).
           headers:
             Retry-After:
               schema: {type: integer}
@@ -3575,9 +3578,12 @@ paths:
                 $ref: "#/components/schemas/BundleError"
         "503":
           description: >-
-            Every import slot stayed busy for the bounded wait
-            (bundle_import_busy); retry after the Retry-After header. Checked
-            after the request body is read and access to the target is checked.
+            The import is busy (bundle_import_busy); retry after the
+            Retry-After header. Each caller reads one import body at a time
+            and a few bodies are read at once in total (checked before the
+            body is read); every import slot stayed busy for the bounded wait
+            (checked after the body is read and access to the target is
+            checked).
           headers:
             Retry-After:
               schema: {type: integer}
@@ -6328,7 +6334,7 @@ components:
               assetType: {type: string}
               assetId: {type: string}
               detail: {type: string}
-        warnings: {type: array, items: {type: string}, description: Possible literal secrets found in free text}
+        warnings: {type: array, maxItems: 101, items: {type: string}, description: Possible literal secrets found in free text; at most 100, then one entry counting the rest}
         ok: {type: boolean, description: No item is conflict, reserved, missing, forbidden or invalid}
     BundleImportResultItem:
       type: object

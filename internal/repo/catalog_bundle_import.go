@@ -192,6 +192,9 @@ func bundleMCPInScope(s domain.MCPServerDefinition, state domain.BundleTargetSta
 // returned as plain errors (a server error, not a client one).
 func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleImportResult, error) {
 	var result domain.BundleImportResult
+	if err := bundleImportProjectError(w); err != nil {
+		return result, err
+	}
 	err := r.DB.Transaction(func(tx *gorm.DB) error {
 		catalog := *r
 		catalog.deps = &deps{DB: tx}
@@ -306,6 +309,39 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 		return domain.BundleImportResult{}, err
 	}
 	return result, nil
+}
+
+// bundleImportProjectError refuses roles, rules, skills and LOOPs without a
+// target project: an import never writes platform-wide assets (only MCP
+// servers may target the personal scope).
+func bundleImportProjectError(w domain.BundleImportWrites) error {
+	check := func(ref domain.BundleItemRef, projectID string) error {
+		if strings.TrimSpace(projectID) == "" {
+			return bundleInvalidWrite(ref, errors.New("an imported asset needs a target project"))
+		}
+		return nil
+	}
+	for _, item := range w.Rules {
+		if err := check(item.Ref, item.Def.ProjectID); err != nil {
+			return err
+		}
+	}
+	for _, item := range w.Skills {
+		if err := check(item.Ref, item.Def.ProjectID); err != nil {
+			return err
+		}
+	}
+	for _, item := range w.Agents {
+		if err := check(item.Ref, item.Def.ProjectID); err != nil {
+			return err
+		}
+	}
+	for _, item := range w.Workflows {
+		if err := check(item.Ref, item.Def.ProjectID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // lockBundleTarget locks the row an import writes (FOR UPDATE on MySQL) and
@@ -499,8 +535,12 @@ func (r *CatalogRepo) importBundleMCP(item domain.BundleImportWrite[domain.MCPSe
 	change := MCPServerChange{Definition: def}
 	revisionID := ""
 	if item.Overwrite {
-		change.Previous = item.Previous
-		files, err := r.archivedMCPFiles(item.Previous.ID)
+		previous, err := r.lockBundleMCP(item)
+		if err != nil {
+			return "", err
+		}
+		change.Previous = previous
+		files, err := r.archivedMCPFiles(previous.ID)
 		if err != nil {
 			return "", err
 		}
@@ -508,8 +548,8 @@ func (r *CatalogRepo) importBundleMCP(item domain.BundleImportWrite[domain.MCPSe
 		snapshot := struct {
 			domain.MCPServerDefinition
 			ArchivedFiles []bundleRevisionFile `json:"archivedFiles"`
-		}{domain.PublicMCPServer(item.Previous), files}
-		if revisionID, err = r.snapshotRevisionKeep("mcp", item.Previous.ID, item.Previous.Name, 0, 0, snapshot, maxFileRevisionsPerEntity); err != nil {
+		}{domain.PublicMCPServer(previous), files}
+		if revisionID, err = r.snapshotRevisionKeep("mcp", previous.ID, previous.Name, 0, 0, snapshot, maxFileRevisionsPerEntity); err != nil {
 			return "", err
 		}
 	}
@@ -522,6 +562,33 @@ func (r *CatalogRepo) importBundleMCP(item domain.BundleImportWrite[domain.MCPSe
 		return revisionID, r.PutMCPFiles(saved.ID, bundleFileInputs(item.Files))
 	}
 	return revisionID, r.DB.Where("mcp_id = ?", saved.ID).Delete(&mcpFileRow{}).Error
+}
+
+// lockBundleMCP locks the MCP server an overwrite replaces and checks its
+// whole definition (scope trimmed, as the plan read it) is still the planned
+// one: a concurrent edit of its name, URL, headers or files is a conflict,
+// not something the import silently replaces. It returns the locked
+// definition, which the overwrite archives.
+func (r *CatalogRepo) lockBundleMCP(item domain.BundleImportWrite[domain.MCPServerDefinition]) (domain.MCPServerDefinition, error) {
+	var row mcpServerRow
+	err := r.locking(r.DB.Model(&mcpServerRow{})).Where("id = ?", item.Previous.ID).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return domain.MCPServerDefinition{}, bundleTargetChanged(item.Ref)
+	}
+	if err != nil {
+		return domain.MCPServerDefinition{}, err
+	}
+	var current domain.MCPServerDefinition
+	if json.Unmarshal(row.Payload, &current) != nil {
+		return domain.MCPServerDefinition{}, bundleTargetChanged(item.Ref)
+	}
+	current.Scope = strings.TrimSpace(current.Scope)
+	planned := item.Previous
+	planned.Scope = strings.TrimSpace(planned.Scope)
+	if !bytes.Equal(mustJSON(current), mustJSON(planned)) {
+		return domain.MCPServerDefinition{}, bundleTargetChanged(item.Ref)
+	}
+	return current, nil
 }
 
 func (r *CatalogRepo) importBundleSkill(item domain.BundleImportWrite[domain.SkillDefinition]) (string, error) {
@@ -568,9 +635,18 @@ func (r *CatalogRepo) importBundleWorkflow(item domain.BundleImportWrite[domain.
 	if err := bundleImportFresh(item.Ref, item.Overwrite, exists); err != nil {
 		return err
 	}
-	old, _ := r.storedWorkflow(def.ID)
-	if exists && old.Revision != item.Previous.Revision {
-		return bundleTargetChanged(item.Ref) // saved since the plan
+	// Compare with the locked row, not a plain read: under MySQL REPEATABLE
+	// READ a plain SELECT may return the transaction's older snapshot and miss
+	// a save committed since the plan.
+	var old domain.WorkflowDefinition
+	if exists {
+		if json.Unmarshal(row.Payload, &old) != nil {
+			return bundleTargetChanged(item.Ref)
+		}
+		old = normalizeWorkflowDefinition(old)
+		if row.Revision != item.Previous.Revision || old.Revision != item.Previous.Revision {
+			return bundleTargetChanged(item.Ref) // saved since the plan
+		}
 	}
 	if exists {
 		def.Revision = old.Revision

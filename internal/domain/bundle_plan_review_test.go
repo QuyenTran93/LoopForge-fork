@@ -2,6 +2,9 @@ package domain
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -191,5 +194,89 @@ func TestPlanBundleImportRejectsSpacedIDs(t *testing.T) {
 	}
 	if BundleIDError(planTestBundle(t)) != "" {
 		t.Fatal("clean bundle rejected")
+	}
+}
+
+// Review 52a0adaa F1: encoding/json folds keys with Unicode case folding
+// (U+017F long s folds to "s"); the scan counts such keys like the decoder.
+func TestScanBundleShapeFoldsKeysLikeTheDecoder(t *testing.T) {
+	raw := []byte(`{"aſſets":{"ruleſ":[{"id":"r1"}],"ſkills":[{"id":"s1"}],"mcpſervers":[{"id":"m"}]}}`)
+	shape, err := ScanBundleShape(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b Bundle
+	if err := json.Unmarshal(raw, &b); err != nil {
+		t.Fatal(err)
+	}
+	decoded := len(b.Assets.Rules) + len(b.Assets.Skills)
+	if decoded != 2 || len(b.Assets.MCPServers) != 1 {
+		t.Fatalf("decoder: %+v", b.Assets)
+	}
+	if shape.NonMCPAssets() != decoded || shape.Assets["mcpservers"] != 1 {
+		t.Fatalf("scan = %+v, decoded %d non-MCP assets", shape, decoded)
+	}
+}
+
+// Review 52a0adaa F2: every manifest entry maps to one asset or file, within
+// the upload size limits, before any file content is decoded.
+func TestBundleManifestErrorRejectsDuplicateAndStrayEntries(t *testing.T) {
+	if msg := BundleManifestError(planTestBundle(t)); msg != "" {
+		t.Fatalf("exported bundle rejected: %s", msg)
+	}
+	cases := map[string]func(b *Bundle){
+		"duplicate file": func(b *Bundle) {
+			for i := 0; i < 200; i++ {
+				b.Manifest.Files = append(b.Manifest.Files, b.Manifest.Files[0])
+			}
+		},
+		"duplicate asset": func(b *Bundle) { b.Manifest.Assets = append(b.Manifest.Assets, b.Manifest.Assets[0]) },
+		"file of a missing asset": func(b *Bundle) {
+			f := b.Manifest.Files[0]
+			f.AssetID = "nope"
+			b.Manifest.Files = append(b.Manifest.Files, f)
+		},
+		"file of a role": func(b *Bundle) {
+			f := b.Manifest.Files[0]
+			f.AssetType, f.AssetID = BundleAssetAgent, "a1"
+			b.Manifest.Files = append(b.Manifest.Files, f)
+		},
+		"declared size over the limit": func(b *Bundle) { b.Manifest.Files[0].Size = SkillFileMaxBytes + 1 },
+		"encoded content over the limit": func(b *Bundle) {
+			f := b.Manifest.Files[0]
+			b.Files[BundleFileKey(f.AssetType, f.AssetID, f.Path)] = strings.Repeat("A", int(BundleBase64Size(SkillFileMaxBytes))+4)
+		},
+		"total over the limit": func(b *Bundle) {
+			for i := 0; i < 7; i++ {
+				f := b.Manifest.Files[0]
+				f.Path = fmt.Sprintf("big/%d", i)
+				f.Size = SkillFileMaxBytes
+				b.Manifest.Files = append(b.Manifest.Files, f)
+			}
+		},
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			b := planTestBundle(t)
+			b.Manifest.Files = slices.Clone(b.Manifest.Files)
+			b.Manifest.Assets = slices.Clone(b.Manifest.Assets)
+			b.Files = maps.Clone(b.Files)
+			mutate(&b)
+			if msg := BundleManifestError(b); msg == "" {
+				t.Fatal("accepted")
+			}
+		})
+	}
+}
+
+// Review 52a0adaa F3: the plan carries at most BundleImportMaxWarnings
+// secret warnings, then a count of the rest.
+func TestPlanBundleImportCapsWarnings(t *testing.T) {
+	b := planTestBundle(t)
+	line := "use token ghp_" + strings.Repeat("a", 30)
+	b.Assets.Agents[0].Prompt = strings.Repeat(line+"\n", BundleImportMaxWarnings+50)
+	plan := PlanBundleImport(b, planTestState(), nil, nil)
+	if len(plan.Warnings) != BundleImportMaxWarnings+1 || !strings.Contains(plan.Warnings[BundleImportMaxWarnings], "50 more") {
+		t.Fatalf("%d warnings, last %q", len(plan.Warnings), plan.Warnings[len(plan.Warnings)-1])
 	}
 }

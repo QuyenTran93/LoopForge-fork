@@ -76,8 +76,9 @@ func TestBundleImportSlotWaitIsBounded(t *testing.T) {
 	}
 }
 
-// A client that never finishes its body holds no slot: more stalled imports
-// than there are slots do not block another import.
+// A client that never finishes its body holds no import slot: more stalled
+// imports (of other callers) than there are import slots do not block
+// another import. Each stalled body holds one read slot of its caller.
 func TestBundleImportStalledBodiesHoldNoSlot(t *testing.T) {
 	env := newBundleTestEnv(t)
 	env.importTargetProject("proj-b")
@@ -86,13 +87,17 @@ func TestBundleImportStalledBodiesHoldNoSlot(t *testing.T) {
 
 	done := make(chan int, bundleImportConcurrency+1)
 	var writers []*io.PipeWriter
-	for range bundleImportConcurrency + 1 {
+	stallers := []string{"admin", "viewer", "outsider"}
+	if len(stallers) != bundleImportConcurrency+1 || len(stallers) >= bundleImportReadConcurrency {
+		t.Fatalf("adjust the stalled callers to the slot counts")
+	}
+	for _, login := range stallers {
 		pr, pw := io.Pipe()
 		writers = append(writers, pw)
 		r := httptest.NewRequest("POST", "http://localhost/api/bundles/import", pr)
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Origin", "http://localhost")
-		r.AddCookie(env.cookies["owner"])
+		r.AddCookie(env.cookies[login])
 		go func() {
 			w := httptest.NewRecorder()
 			env.h.ServeHTTP(w, r)

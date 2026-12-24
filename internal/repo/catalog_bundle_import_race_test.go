@@ -101,3 +101,86 @@ func TestImportBundleNeverReplacesAssetsChangedAfterPlan(t *testing.T) {
 		}
 	})
 }
+
+// Review 52a0adaa F4/F5: an overwrite of a LOOP or an MCP server whose row
+// was saved after the plan is a conflict; the save is kept and nothing of the
+// import is written.
+func TestImportBundleOverwriteDetectsLOOPAndMCPSavedAfterPlan(t *testing.T) {
+	mcpID := domain.MCPInstallID("custom-gh", "project", "pB")
+	seed := func(t *testing.T) *Store {
+		t.Helper()
+		s := importTestStore(t)
+		must := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		must(s.PutMCPServer(domain.MCPServerDefinition{ID: mcpID, Key: "gh", Name: "GH v1", Scope: "project", ProjectID: "pB", Transport: "http", URL: "https://old.example/mcp"}))
+		must(s.PutAgent(domain.AgentDefinition{ID: "a1", Name: "Dev v1", ProjectID: "pB", ExecutorID: "mock"}))
+		must(s.PutWorkflow(domain.WorkflowDefinition{ID: "wf", Name: "Main v1", ProjectID: "pB", Version: 1, SandboxProfileID: TestNativeSandboxID,
+			Nodes: []domain.WorkflowNode{{ID: "dev", Name: "Dev", Type: "agent", AgentID: "a1", MaxAttempts: 1}}}))
+		return s
+	}
+	decisions := map[string]domain.BundleImportDecision{
+		"workflow/wf": {Action: domain.BundleActionOverwrite},
+		"agent/a1":    {Action: domain.BundleActionOverwrite},
+		"mcp/gh":      {Action: domain.BundleActionOverwrite},
+	}
+	cases := map[string]struct {
+		race  func(t *testing.T, s *Store)
+		check func(t *testing.T, s *Store)
+	}{
+		"workflow": {
+			race: func(t *testing.T, s *Store) {
+				wf, _ := s.Workflow("wf")
+				wf.Name = "Saved meanwhile"
+				if err := s.PutWorkflow(wf); err != nil {
+					t.Fatal(err)
+				}
+			},
+			check: func(t *testing.T, s *Store) {
+				if wf, _ := s.Workflow("wf"); wf.Name != "Saved meanwhile" {
+					t.Fatalf("workflow = %+v", wf)
+				}
+			},
+		},
+		"mcp": {
+			race: func(t *testing.T, s *Store) {
+				v, _ := s.MCPServer(mcpID)
+				v.Name, v.URL = "Edited meanwhile", "https://edited.example/mcp"
+				if err := s.PutMCPServer(v); err != nil {
+					t.Fatal(err)
+				}
+			},
+			check: func(t *testing.T, s *Store) {
+				if v, _ := s.MCPServer(mcpID); v.Name != "Edited meanwhile" || v.URL != "https://edited.example/mcp" {
+					t.Fatalf("mcp = %+v", v)
+				}
+			},
+		},
+	}
+	for kind, tc := range cases {
+		t.Run(kind, func(t *testing.T) {
+			s := seed(t)
+			plan := planImport(t, s, importTestBundle(t, nil), decisions, nil)
+			if !plan.OK {
+				t.Fatalf("plan: %+v", plan.Items)
+			}
+			tc.race(t, s)
+			before := importTableCounts(t, s)
+			_, err := s.ImportBundle(plan.Writes)
+			var be *domain.BundleError
+			if !errors.As(err, &be) || be.Code != domain.BundleErrConflict {
+				t.Fatalf("err = %v", err)
+			}
+			tc.check(t, s)
+			after := importTableCounts(t, s)
+			for table, n := range before {
+				if after[table] != n {
+					t.Errorf("%s rows %d -> %d after a conflicting import", table, n, after[table])
+				}
+			}
+		})
+	}
+}

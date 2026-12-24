@@ -206,6 +206,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 		return resolveGitCommitIdentity(ctx, s, cred)
 	}
 	api.catalog.notifications = api.notifications
+	api.bundles.catalog = api.catalog
 	api.schedule.notifications = api.notifications
 	if syncSvc != nil {
 		e.MergeIntoBranch = syncSvc.EnsureAndMergeBranchMR

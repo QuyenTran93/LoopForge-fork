@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"agentflow/internal/domain"
@@ -29,6 +30,18 @@ const bundleImportConcurrency = 2
 
 var bundleImportSlots = make(chan struct{}, bundleImportConcurrency)
 
+// bundleImportReadConcurrency bounds the import bodies read and held at once,
+// before the access check and while waiting for an import slot: at most this
+// many bodies of up to bundleImportBodyLimit are in memory. Each caller (user,
+// or client address without one) reads one body at a time, so one caller
+// cannot take every read slot.
+const bundleImportReadConcurrency = 4
+
+var (
+	bundleImportReadSlots = make(chan struct{}, bundleImportReadConcurrency)
+	bundleImportCallers   sync.Map // caller key -> struct{}: a body being read or planned
+)
+
 // bundleImportSlotWait bounds how long an import waits for a slot; after it
 // the request gets 503 bundle_import_busy with Retry-After.
 var bundleImportSlotWait = 15 * time.Second
@@ -37,24 +50,69 @@ var bundleImportSlotWait = 15 * time.Second
 // stalled client cannot keep the handler (and its memory) forever.
 var bundleImportBodyReadTimeout = 2 * time.Minute
 
+// bundleImportResponseWriteTimeout bounds writing the plan or result, which
+// happens after every slot is released, so a client that does not read its
+// response only holds its own connection, and not for long.
+var bundleImportResponseWriteTimeout = 2 * time.Minute
+
 // acquireBundleImport waits, at most bundleImportSlotWait, for an import
 // slot. It is called after the body was read and access to the target was
 // checked, so a slot is only held by an authorized caller whose body is
 // already in memory. On failure it writes the response (503 when busy) and
 // returns false.
 func acquireBundleImport(c *gin.Context) (release func(), ok bool) {
+	return acquireBundleSlot(c, bundleImportSlots, "too many bundle imports are running; retry later")
+}
+
+// acquireBundleImportRead takes the caller's read slot and one of the global
+// read slots before the body is read. On failure it writes the response (503
+// when busy) and returns false.
+func (h *bundleHandlers) acquireBundleImportRead(c *gin.Context) (release func(), ok bool) {
+	key := "ip:" + c.ClientIP()
+	if id := h.bundleCallerID(c); id > 0 {
+		key = "user:" + bundleUserKey(id)
+	}
+	if _, busy := bundleImportCallers.LoadOrStore(key, struct{}{}); busy {
+		bundleImportBusy(c, "another bundle import of yours is still running; retry when it is done")
+		return nil, false
+	}
+	slot, ok := acquireBundleSlot(c, bundleImportReadSlots, "too many bundle imports are being received; retry later")
+	if !ok {
+		bundleImportCallers.Delete(key)
+		return nil, false
+	}
+	return func() {
+		slot()
+		bundleImportCallers.Delete(key)
+	}, true
+}
+
+func acquireBundleSlot(c *gin.Context, slots chan struct{}, busy string) (release func(), ok bool) {
 	timer := time.NewTimer(bundleImportSlotWait)
 	defer timer.Stop()
 	select {
-	case bundleImportSlots <- struct{}{}:
-		return func() { <-bundleImportSlots }, true
+	case slots <- struct{}{}:
+		var once sync.Once
+		return func() { once.Do(func() { <-slots }) }, true
 	case <-timer.C:
-		c.Header("Retry-After", strconv.Itoa(int((bundleImportSlotWait+time.Second-1)/time.Second)))
-		bundleError(c, http.StatusServiceUnavailable, &domain.BundleError{Code: domain.BundleErrImportBusy, Message: "too many bundle imports are running; retry later"})
+		bundleImportBusy(c, busy)
 		return nil, false
 	case <-c.Request.Context().Done():
 		return nil, false
 	}
+}
+
+func bundleImportBusy(c *gin.Context, msg string) {
+	c.Header("Retry-After", strconv.Itoa(int((bundleImportSlotWait+time.Second-1)/time.Second)))
+	bundleError(c, http.StatusServiceUnavailable, &domain.BundleError{Code: domain.BundleErrImportBusy, Message: msg})
+}
+
+// writeBundleImportResponse writes the plan or result under a write deadline.
+// It runs after the import slots are released.
+func writeBundleImportResponse(c *gin.Context, status int, body any) {
+	// Not every ResponseWriter supports deadlines (test recorders do not).
+	_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(bundleImportResponseWriteTimeout))
+	c.JSON(status, body)
 }
 
 type bundleImportBody struct {
@@ -78,8 +136,8 @@ func (h *bundleHandlers) importPreview(c *gin.Context) {
 	if !ok {
 		return
 	}
-	defer release()
-	c.JSON(http.StatusOK, plan)
+	release() // before the response: a slow reader holds no slot
+	writeBundleImportResponse(c, http.StatusOK, plan)
 }
 
 // importCommit answers POST /api/bundles/import. It recomputes the plan from
@@ -89,9 +147,9 @@ func (h *bundleHandlers) importCommit(c *gin.Context) {
 	if !ok {
 		return
 	}
-	defer release()
 	if !plan.OK {
-		c.JSON(http.StatusConflict, bundleImportBlocked{
+		release()
+		writeBundleImportResponse(c, http.StatusConflict, bundleImportBlocked{
 			Code:  domain.BundleErrImportBlocked,
 			Error: "the import has unresolved conflicts, missing dependencies or forbidden items; see plan.items",
 			Plan:  plan,
@@ -99,6 +157,7 @@ func (h *bundleHandlers) importCommit(c *gin.Context) {
 		return
 	}
 	result, err := h.repo.ImportBundle(plan.Writes)
+	release() // the import is written; the response holds no slot
 	if err != nil {
 		h.respondBundleImportError(c, err)
 		return
@@ -114,22 +173,34 @@ func (h *bundleHandlers) importCommit(c *gin.Context) {
 		// As after an MCP save or install: tracker sync uses MCP servers.
 		h.configureSync(h.repo.SyncConfig())
 	}
-	c.JSON(http.StatusOK, result)
+	writeBundleImportResponse(c, http.StatusOK, result)
 }
 
 // planImport decodes and verifies the request, checks access to the target
 // and builds the plan. It writes the error response and returns false on
 // failure. Access and item limits are checked on the raw bundle (a streaming
 // count), before the bundle is decoded into definitions or hashed. The body
-// is read under a deadline; the import slot is taken after the access check,
-// before the bundle is decoded. On success the caller must call release.
+// is read under a deadline, holding a read slot (one per caller, a few in
+// total); the import slot is taken after the access check, before the bundle
+// is decoded. On success the caller must call release, which frees both
+// slots, before writing the response.
 func (h *bundleHandlers) planImport(c *gin.Context) (req domain.BundleImportRequest, plan domain.BundleImportPlan, release func(), ok bool) {
-	req, plan, release, ok = h.planImportLocked(c)
-	if !ok && release != nil {
-		release()
-		release = nil
+	readRelease, ok := h.acquireBundleImportRead(c)
+	if !ok {
+		return req, plan, nil, false
 	}
-	return req, plan, release, ok
+	req, plan, importRelease, ok := h.planImportLocked(c)
+	release = func() {
+		if importRelease != nil {
+			importRelease()
+		}
+		readRelease()
+	}
+	if !ok {
+		release()
+		return req, plan, nil, false
+	}
+	return req, plan, release, true
 }
 
 func (h *bundleHandlers) planImportLocked(c *gin.Context) (domain.BundleImportRequest, domain.BundleImportPlan, func(), bool) {
@@ -181,7 +252,14 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context) (domain.BundleImportRe
 		return req, domain.BundleImportPlan{}, release, false
 	}
 	body.Bundle = nil // the decoded bundle replaces the raw bytes
-	for _, msg := range []string{domain.BundleLimitError(req.Bundle), domain.BundleIDError(req.Bundle)} {
+	// The access check ran on the streaming count; check the decoded bundle
+	// too, so no key the scan and the decoder read differently can carry a
+	// platform-wide (projectless) role, rule, skill or LOOP in.
+	if req.Target.ProjectID == "" && bundleNonMCPAssets(req.Bundle) > 0 {
+		bundleError(c, http.StatusBadRequest, bundleInvalid("target.projectId is required"))
+		return req, domain.BundleImportPlan{}, release, false
+	}
+	for _, msg := range []string{domain.BundleLimitError(req.Bundle), domain.BundleIDError(req.Bundle), domain.BundleManifestError(req.Bundle)} {
 		if msg != "" {
 			bundleError(c, http.StatusBadRequest, bundleInvalid(msg))
 			return req, domain.BundleImportPlan{}, release, false
@@ -239,6 +317,11 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context) (domain.BundleImportRe
 	}
 	for i := range plan.Writes.Workflows {
 		engine.NormalizeWorkflowRoutingEdgeIDs(&plan.Writes.Workflows[i].Def)
+		// Stored as a LOOP save stores it: with the preview build node when
+		// the preview is on. Errors were reported above.
+		if attached, err := domain.AttachPreviewBuild(plan.Writes.Workflows[i].Def); err == nil {
+			plan.Writes.Workflows[i].Def = attached
+		}
 	}
 	for i := range plan.Writes.Agents {
 		// Same normalization as a role save; errors were reported above.
@@ -270,7 +353,7 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 	// The archive guard of a LOOP save sees the LOOPs as they will be after
 	// the import: the planned LOOPs replace the stored ones with their IDs.
 	lang := locale.Request(c.Request)
-	catalog := &catalogHandlers{deps: h.deps}
+	catalog := h.catalog
 	var guard *workflowArchiveGuard
 	afterImport := func() []domain.WorkflowDefinition {
 		out := bundlePlannedWorkflows(w)
@@ -332,6 +415,12 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 	return invalid, nil
 }
 
+// bundleNonMCPAssets counts the decoded definitions other than MCP servers.
+func bundleNonMCPAssets(b domain.Bundle) int {
+	a := b.Assets
+	return len(a.Workflows) + len(a.Agents) + len(a.Rules) + len(a.Skills)
+}
+
 func bundlePlannedWorkflows(w domain.BundleImportWrites) []domain.WorkflowDefinition {
 	out := make([]domain.WorkflowDefinition, 0, len(w.Workflows))
 	for _, item := range w.Workflows {
@@ -343,6 +432,16 @@ func bundlePlannedWorkflows(w domain.BundleImportWrites) []domain.WorkflowDefini
 func (h *bundleHandlers) bundleWorkflowCheck(def domain.WorkflowDefinition, agents map[string]domain.AgentDefinition, sandboxChosen bool) error {
 	def.Nodes = slices.Clone(def.Nodes)
 	def.Edges = slices.Clone(def.Edges)
+	// The preview checks of a LOOP save: a built-in CLI, and a contract
+	// AttachPreviewBuild accepts (source path, index file, retention).
+	if id := def.Preview.SelectedExecutorID(); def.Preview.Static() && id != "" {
+		if _, supported := repo.BuiltInExecutor(id); !supported {
+			return fmt.Errorf("the frontend preview uses an unsupported CLI: %s", id)
+		}
+	}
+	if _, err := domain.AttachPreviewBuild(def); err != nil {
+		return err
+	}
 	if sandboxChosen {
 		if err := h.repo.ValidateWorkflowWrite(def, def.Status == "published"); err != nil {
 			return err
@@ -407,7 +506,7 @@ func bundleBuiltInOrDefaultExecutor(agent domain.AgentDefinition) bool {
 // with the reference checks of a normal save: shared LOOPs using a role,
 // shared roles using a rule or skill, and shared schedule tasks.
 func (h *bundleHandlers) bundleUnshareBlocker(ref domain.BundleItemRef) (string, error) {
-	catalog := &catalogHandlers{deps: h.deps}
+	catalog := h.catalog
 	var scheduleKind string
 	switch ref.Type {
 	case domain.BundleAssetAgent:

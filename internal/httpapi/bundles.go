@@ -20,7 +20,12 @@ import (
 )
 
 // bundleHandlers owns catalog bundle export and import (bundles_import.go).
-type bundleHandlers struct{ *deps }
+// catalog is the catalog handler wired in server.go, whose save checks
+// (archive, unshare and reference guards) the import applies.
+type bundleHandlers struct {
+	*deps
+	catalog *catalogHandlers
+}
 
 // bundleExportMaxItems bounds one export request. Keep in sync with
 // BUNDLE_EXPORT_MAX_ITEMS in web/app/bundles.js and maxItems in openapi.yaml.

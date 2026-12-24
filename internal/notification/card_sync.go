@@ -46,6 +46,17 @@ func (s *Service) sentCardState(bot domain.NotificationBot, card *botinteraction
 	return domain.CardStateUnsupported
 }
 
+// wecomSentCardState is the card_state of a sent WeCom action card: open
+// when the bot sends gate follow-up messages (plan D5), so the gate closing
+// elsewhere queues it for the sync worker; empty keeps the default
+// (unsupported). WeCom cards have no platform message ID to record.
+func (s *Service) wecomSentCardState(bot domain.NotificationBot) string {
+	if s.Interactions != nil && s.Interactions.SupportsCardUpdate(bot) {
+		return domain.CardStateOpen
+	}
+	return ""
+}
+
 func (s *Service) startCardSync(ctx context.Context) {
 	go func() {
 		ticker := time.NewTicker(2 * time.Second)

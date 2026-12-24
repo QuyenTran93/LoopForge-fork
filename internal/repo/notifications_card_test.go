@@ -204,6 +204,17 @@ func TestFinishNotificationMarksWeComActionCardUnsupported(t *testing.T) {
 	if got, _ := s.NotificationDelivery(item.ID); got.CardState != domain.CardStateUnsupported {
 		t.Fatalf("card state = %q", got.CardState)
 	}
+	// A WeCom bot with gate follow-ups on records its cards open (plan D5).
+	followUp := domain.NotificationDelivery{ID: "wecom-follow-up", ProjectID: "p", BotID: "b", RunID: "r", NodeID: "gate", EventType: "failed", Status: "sending", LeaseToken: "lt", CreatedAt: now, NextAttemptAt: now}
+	if err := s.CreateNotificationDelivery(followUp); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishNotificationCard(followUp, "sent", "", now, domain.CardStateOpen); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.NotificationDelivery(followUp.ID); got.CardState != domain.CardStateOpen {
+		t.Fatalf("follow-up card state = %q", got.CardState)
+	}
 	push := domain.NotificationDelivery{ID: "push-card", ProjectID: "p", BotID: "b", RunID: "r", NodeID: "gate", EventType: "waiting", Status: "sending", LeaseToken: "lt", CreatedAt: now, NextAttemptAt: now}
 	if err := s.CreateNotificationDelivery(push); err != nil {
 		t.Fatal(err)

@@ -205,6 +205,34 @@ test('records offer confirm and resend for unknown deliveries', async (t) => {
   assert.ok(call && call.body.actionKey.length >= 16);
 });
 
+test('wecom bot toggles gate follow-up messages, off by default', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  const saved = {
+    id: 'bot-wx', projectId: 'project-1', ownerId: 'user-1', name: 'WeCom Bot', channel: 'wecom', botId: 'wx-1',
+    model: 'glm-5.3-flash-ioa', enabled: true, interactionEnabled: false, writeApproval: 'readonly',
+    secretConfigured: true, health: 'ready', configVersion: 3, target: null,
+  };
+  app.router.put('/api/notification-bots/bot-wx', (call) => ({ ...saved, ...call.body, configVersion: 4 }));
+  app.router.get('/api/notification-deliveries', []);
+  app.evaluate(`botUI.projectId=state.projectFilter;botUI.loading=false;botUI.items=[${JSON.stringify(saved)}];renderBots();botOpenEditor(botUI.items[0])`);
+  await settle(4);
+  const host = () => app.document.querySelector('#botsContent');
+  const form = host().querySelector('#botForm');
+  assert.ok(form.elements.gateFollowUp, 'gate follow-up switch');
+  assert.equal(form.elements.gateFollowUp.checked, false);
+  assert.match(form.elements.gateFollowUp.closest('label').textContent, /补发消息|follow-up/);
+  form.elements.gateFollowUp.checked = true;
+  form.dispatchEvent(new app.window.Event('input', { bubbles: true }));
+  assert.equal(app.evaluate(`botCredentialsDirty(botUI.selected)`), true);
+  form.dispatchEvent(new app.window.Event('submit', { bubbles: true, cancelable: true }));
+  await settle(8);
+  const put = app.router.calls.find(c => c.method === 'PUT' && c.path === '/api/notification-bots/bot-wx');
+  assert.ok(put, 'saved');
+  assert.equal(put.body.gateFollowUp, true);
+  assert.equal(put.body.configVersion, 3);
+});
+
 test('dingtalk bot requires a CorpId and shows automatic enterprise confirmation', async (t) => {
   const app = await loadApp();
   t.after(app.close);
@@ -235,6 +263,7 @@ test('dingtalk bot requires a CorpId and shows automatic enterprise confirmation
   form = host().querySelector('#botForm');
   form.elements.tenantKey.value = 'ding-corp';
   assert.ok(form.elements.cardTemplateId, 'card template field');
+  assert.equal(form.elements.gateFollowUp, undefined, 'gate follow-up is WeCom only');
   form.elements.cardTemplateId.value = ' tpl-1.schema ';
   form.dispatchEvent(new app.window.Event('input', { bubbles: true }));
   form.dispatchEvent(new app.window.Event('submit', { bubbles: true, cancelable: true }));

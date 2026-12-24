@@ -362,7 +362,7 @@ func (s *Service) ProcessOne(ctx context.Context) (bool, error) {
 		return finish("send_unknown", err.Error())
 	}
 	if err == nil {
-		return finish("sent", "")
+		return true, s.Store.FinishNotificationCard(*item, "sent", "", now, s.wecomSentCardState(bot))
 	}
 	status := "pending"
 	detail := "send failed; waiting to retry"

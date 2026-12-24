@@ -1,6 +1,8 @@
 package botinteraction
 
 import (
+	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"context"
 	"log"
 	"strings"
@@ -228,4 +230,76 @@ type wecomSelectedItem struct {
 	OptionIDs   struct {
 		OptionID []string `json:"option_id"`
 	} `json:"option_ids"`
+}
+
+// Gate follow-up messages (docs/plans/2026-12-21-slack-bot-gate-card-sync.md,
+// D5). WeCom cannot edit a sent card proactively: aibot_respond_update_msg
+// only works with the req_id of a click callback (plan Q4). With the bot's
+// GateFollowUp flag on, its action cards are recorded open and the sync
+// worker "updates" one by sending a single short text message to the same
+// chat instead, naming the outcome and who decided it. With the flag off
+// the cards stay unsupported and nothing is sent.
+
+var (
+	_ CardUpdater       = (*wecomChannel)(nil)
+	_ CardUpdateChecker = (*wecomChannel)(nil)
+)
+
+// CanUpdateCard reports whether bot sends gate follow-up messages.
+func (w *wecomChannel) CanUpdateCard(bot domain.NotificationBot) bool {
+	return bot.GateFollowUp
+}
+
+// UpdateCard sends the gate follow-up message of a closed WeCom card. It
+// sends nothing when the card itself was clicked on WeCom (the click
+// callback already updated it). The worker claims a card under a lease and
+// finishes it as synced, so a card gets at most one message; a send whose
+// result is unknown is not retried, to never post the message twice.
+func (w *wecomChannel) UpdateCard(ctx context.Context, bot domain.NotificationBot, cred Credential, delivery domain.NotificationDelivery, card *PushCard, res domain.GateCardResolution) CardUpdateResult {
+	if !bot.GateFollowUp {
+		return CardUpdateResult{Outcome: CardUpdateUnsupported, SafeDetail: "WeCom cards cannot be edited; gate follow-up messages are off for this bot"}
+	}
+	if res.Actor.Kind == domain.RunActorUser && res.Actor.Channel == domain.BotChannelWeCom && w.svc != nil && w.svc.Store != nil {
+		clicked, err := w.svc.Store.BotCardActionTaken(bot.ID, delivery.ID, PushCardKeys)
+		if err != nil {
+			return CardUpdateResult{Outcome: CardUpdateRetryable, SafeDetail: "could not check the card's clicks; will retry"}
+		}
+		if clicked {
+			// The click callback already showed the result on this card.
+			return CardUpdateResult{Outcome: CardUpdated}
+		}
+	}
+	target := strings.TrimSpace(delivery.TargetID)
+	if target == "" {
+		return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "the card has no WeCom chat to send the follow-up to"}
+	}
+	if w.push == nil {
+		return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "WeCom proactive send is not configured"}
+	}
+	sent := w.push(ctx, bot.BotID, cred.Secret, target, WeComGateFollowUpText(delivery, res))
+	switch sent.Outcome {
+	case Delivered:
+		return CardUpdateResult{Outcome: CardUpdated}
+	case NotDelivered:
+		if sent.Retryable {
+			return CardUpdateResult{Outcome: CardUpdateRetryable, SafeDetail: "WeCom follow-up was not sent; will retry: " + sent.SafeDetail}
+		}
+		return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "WeCom follow-up was not sent: " + sent.SafeDetail}
+	case Rejected:
+		return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "WeCom refused the follow-up message: " + sent.SafeDetail}
+	}
+	// Unknown: it may have been posted; retrying could post it twice.
+	return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "WeCom follow-up result unknown; not retried to avoid a duplicate: " + sent.SafeDetail}
+}
+
+// WeComGateFollowUpText is the follow-up message of a gate closed outside
+// its WeCom card: the node, the outcome and the actor, in the run language.
+func WeComGateFollowUpText(delivery domain.NotificationDelivery, res domain.GateCardResolution) string {
+	lang := locale.Language(strings.TrimSpace(res.Language))
+	node := cardText(delivery.SourceName, 40)
+	if node == "" {
+		node = lang.Text("节点", "node")
+	}
+	return lang.Text("关卡「"+node+"」"+CardStatusText(res)+"。此前卡片上的按钮已不再需要。",
+		"Gate \""+node+"\" — "+CardStatusText(res)+". The buttons on the earlier card are no longer needed.")
 }

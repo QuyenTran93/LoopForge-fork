@@ -562,6 +562,18 @@ func (r *BotInteractionsRepo) lockBotDefinition(tx *gorm.DB, key string) error {
 	return r.locking(tx).Where("bot_id = ?", key).First(&row).Error
 }
 
+// BotCardActionTaken reports whether a gate button (approve, reject, …) of
+// the notification card deliveryID was clicked on bot. WeCom gate follow-ups
+// use it to stay silent when the card itself decided the gate.
+func (r *BotInteractionsRepo) BotCardActionTaken(botID, deliveryID string, actions []string) (bool, error) {
+	if botID == "" || deliveryID == "" || len(actions) == 0 {
+		return false, nil
+	}
+	var n int64
+	err := r.DB.Model(&domain.BotInteraction{}).Where("bot_id = ? AND delivery_id = ? AND action IN ?", botID, deliveryID, actions).Limit(1).Count(&n).Error
+	return n > 0, err
+}
+
 // SetBotCardTaskID stores the exact opaque task ID before wire send so
 // callbacks cannot route by a guessed delivery prefix or a stale card.
 func (r *BotInteractionsRepo) SetBotCardTaskID(id string, lease BotLease, taskID string) error {

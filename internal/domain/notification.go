@@ -43,6 +43,10 @@ type NotificationBot struct {
 	// CardTemplateID is the DingTalk interactive card template used for
 	// action cards of waiting or failed nodes. Empty sends plain text.
 	CardTemplateID string `json:"cardTemplateId,omitempty"`
+	// GateFollowUp (WeCom only, default off): WeCom cannot edit a sent
+	// card, so when a gate it asked about is closed elsewhere one short text
+	// message naming the outcome and the actor is sent to the same chat.
+	GateFollowUp bool `json:"gateFollowUp,omitempty"`
 	// ConfigVersion increments on every saved change; CredentialVersion only
 	// when the secret changes. Both mirror physical columns.
 	ConfigVersion     int64 `json:"configVersion"`

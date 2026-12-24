@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Import statuses of one bundle asset in a preview.
@@ -71,6 +72,17 @@ const (
 	// BundleImportMaxArchivedFileBytes caps the previous skill/MCP file bytes
 	// an overwrite archives in its definition revision.
 	BundleImportMaxArchivedFileBytes = 8 << 20
+	// BundleImportMaxMCPURLBytes and BundleImportMaxMCPCommandBytes (command
+	// plus arguments) cap the destination of an imported MCP server, which
+	// the preview names in its credential requirements.
+	BundleImportMaxMCPURLBytes     = 8 << 10
+	BundleImportMaxMCPCommandBytes = 16 << 10
+	// BundleImportMaxMCPSecretLines caps the ${secret:NAME} requirement lines
+	// of one MCP server; one more line says how many were left out.
+	BundleImportMaxMCPSecretLines = 20
+	// bundleMCPDestinationMaxRunes truncates the destination in requirement
+	// text.
+	bundleMCPDestinationMaxRunes = 200
 )
 
 // BundleRequirementSecret: a bundle secret was not provided, so the MCP
@@ -279,6 +291,25 @@ func bundleInlineSkillFiles(a BundleAssets) int {
 	return n
 }
 
+// BundleMCPSizeError rejects an imported MCP server whose URL or command
+// (with its arguments) is longer than an import accepts, before the plan
+// derives requirement text from them.
+func BundleMCPSizeError(b Bundle) string {
+	for _, v := range b.Assets.MCPServers {
+		if len(v.URL) > BundleImportMaxMCPURLBytes {
+			return fmt.Sprintf("the URL of MCP server %q exceeds %d bytes", BundleMCPID(v), BundleImportMaxMCPURLBytes)
+		}
+		n := len(v.Command)
+		for _, arg := range v.Args {
+			n += len(arg) + 1
+		}
+		if n > BundleImportMaxMCPCommandBytes {
+			return fmt.Sprintf("the command and arguments of MCP server %q exceed %d bytes", BundleMCPID(v), BundleImportMaxMCPCommandBytes)
+		}
+	}
+	return ""
+}
+
 // BundleIDError rejects asset IDs with surrounding whitespace: references
 // are matched after trimming, so such an asset could never be found again.
 func BundleIDError(b Bundle) string {
@@ -297,8 +328,8 @@ func BundleIDError(b Bundle) string {
 
 // BundleManifestError rejects a manifest whose entries an import could not
 // map to exactly one asset or file, before any file content is decoded:
-// duplicate asset or file entries (each would be decoded, hashed and planned
-// again), file entries of assets that are not in the bundle or cannot hold
+// duplicate asset or file entries, or file entries that share one content
+// key (each would be decoded, hashed and planned again), file entries of assets that are not in the bundle or cannot hold
 // files, and files over the per-file or per-asset size limits of a skill or
 // MCP upload (declared size or encoded length).
 func BundleManifestError(b Bundle) string {
@@ -313,6 +344,7 @@ func BundleManifestError(b Bundle) string {
 	}
 	type fileKey struct{ typ, id, path string }
 	seenFiles := make(map[fileKey]bool, len(b.Manifest.Files))
+	seenContent := make(map[string]fileKey, len(b.Manifest.Files))
 	totals := map[BundleItemRef]int64{}
 	for _, f := range b.Manifest.Files {
 		ref := BundleItemRef{Type: f.AssetType, ID: f.AssetID}
@@ -333,7 +365,16 @@ func BundleManifestError(b Bundle) string {
 			return fmt.Sprintf("manifest.files lists %s %q more than once", ref, f.Path)
 		}
 		seenFiles[key] = true
-		encoded := int64(len(b.Files[BundleFileKey(f.AssetType, f.AssetID, f.Path)]))
+		// Distinct entries can still name one Bundle.Files key (an ID or a
+		// path with "/": skill a/b + c and skill a + b/c); each would decode
+		// its own copy of the same content.
+		contentKey := BundleFileKey(f.AssetType, f.AssetID, f.Path)
+		if other, shared := seenContent[contentKey]; shared {
+			return fmt.Sprintf("manifest.files entries %s %q and %s %q share the content key %q",
+				BundleItemRef{Type: other.typ, ID: other.id}, other.path, ref, f.Path, contentKey)
+		}
+		seenContent[contentKey] = key
+		encoded := int64(len(b.Files[contentKey]))
 		if f.Size < 0 || f.Size > fileLimit || encoded > BundleBase64Size(fileLimit) {
 			return fmt.Sprintf("file %q of %s exceeds %d bytes", f.Path, ref, fileLimit)
 		}
@@ -549,7 +590,7 @@ func ResolveBundleSecrets(server *MCPServerDefinition, bundleID string, bindings
 	resolve("headers", server.Headers)
 	resolve("environment", server.Environment)
 	sort.Strings(missing)
-	return missing
+	return slices.Compact(missing) // a ref used more than once is missing once
 }
 
 // unboundBundleSecrets lists the placeholders of a bundle MCP server that the
@@ -568,7 +609,7 @@ func unboundBundleSecrets(server MCPServerDefinition, bindings map[string]Bundle
 	check("headers", server.Headers)
 	check("environment", server.Environment)
 	sort.Strings(out)
-	return out
+	return slices.Compact(out)
 }
 
 type bundlePlanner struct {
@@ -1289,7 +1330,7 @@ var bundlePlatformSecretRef = regexp.MustCompile(`\$\{secret:([^}]+)\}`)
 // receive a saved credential. They replace the manifest's MCP credential
 // lines, which are not trusted.
 func bundleMCPCredentialRequirements(v MCPServerDefinition) []BundleRequirement {
-	dest := BundleMCPDestination(v)
+	dest := bundleTruncateRunes(BundleMCPDestination(v), bundleMCPDestinationMaxRunes)
 	req := func(detail string) BundleRequirement {
 		return BundleRequirement{Kind: BundleRequirementMCPCredential, AssetType: BundleAssetMCP, AssetID: v.ID, Detail: detail}
 	}
@@ -1301,6 +1342,11 @@ func bundleMCPCredentialRequirements(v MCPServerDefinition) []BundleRequirement 
 		}
 		out = append(out, req(detail+": the run owner's saved credential is sent to "+dest))
 	}
+	// Each (field, key, secret) is listed once, and the text is built only
+	// for the first BundleImportMaxMCPSecretLines of them.
+	type secretUse struct{ field, name, secret string }
+	seen := map[secretUse]bool{}
+	lines, more := 0, 0
 	for _, field := range []struct {
 		name   string
 		values map[string]string
@@ -1311,12 +1357,35 @@ func bundleMCPCredentialRequirements(v MCPServerDefinition) []BundleRequirement 
 		}
 		sort.Strings(names)
 		for _, name := range names {
-			for _, m := range bundlePlatformSecretRef.FindAllStringSubmatch(field.values[name], -1) {
-				out = append(out, req(fmt.Sprintf("%s.%s uses the saved secret %s, which is sent to %s", field.name, name, m[1], dest)))
+			for _, m := range bundlePlatformSecretRef.FindAllStringSubmatchIndex(field.values[name], -1) {
+				use := secretUse{field.name, name, field.values[name][m[2]:m[3]]}
+				if seen[use] {
+					continue
+				}
+				seen[use] = true
+				if lines == BundleImportMaxMCPSecretLines {
+					more++
+					continue
+				}
+				lines++
+				out = append(out, req(fmt.Sprintf("%s.%s uses the saved secret %s, which is sent to %s",
+					use.field, bundleTruncateRunes(use.name, bundleMCPDestinationMaxRunes), bundleTruncateRunes(use.secret, bundleMCPDestinationMaxRunes), dest)))
 			}
 		}
 	}
+	if more > 0 {
+		out = append(out, req(fmt.Sprintf("%d more saved secrets are sent to %s", more, dest)))
+	}
 	return out
+}
+
+// bundleTruncateRunes shortens s to at most n runes, marking the cut.
+func bundleTruncateRunes(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:n]) + "…"
 }
 
 // BundleMCPDestination is where the runtime sends an MCP server's headers,

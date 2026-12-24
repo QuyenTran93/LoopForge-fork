@@ -120,8 +120,16 @@ func TestBundleImportStalledBodiesHoldNoSlot(t *testing.T) {
 }
 
 // The body is read under a deadline: on a real server a client that stops
-// sending gets its request ended instead of holding the handler forever.
+// sending gets its request ended instead of holding the handler forever. The
+// deadline reaches the connection through every response wrapper, including
+// the English error writer (review 52a0adaa F9).
 func TestBundleImportBodyReadHasDeadline(t *testing.T) {
+	for _, lang := range []string{"zh-CN", "en-US"} {
+		t.Run(lang, func(t *testing.T) { testBundleImportBodyReadDeadline(t, lang) })
+	}
+}
+
+func testBundleImportBodyReadDeadline(t *testing.T, lang string) {
 	env := newBundleTestEnv(t)
 	env.importTargetProject("proj-b")
 	setBundleImportTimings(t, time.Second, 200*time.Millisecond)
@@ -137,6 +145,7 @@ func TestBundleImportBodyReadHasDeadline(t *testing.T) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", srv.URL)
+	req.Header.Set("Accept-Language", lang)
 	req.AddCookie(env.cookies["owner"])
 	result := make(chan string, 1)
 	go func() {
@@ -156,5 +165,13 @@ func TestBundleImportBodyReadHasDeadline(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the stalled body was read without a deadline")
+	}
+	// The read slot of the stalled request is free again.
+	deadline := time.Now().Add(5 * time.Second)
+	for len(bundleImportReadSlots) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("read slot still held: %d", len(bundleImportReadSlots))
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

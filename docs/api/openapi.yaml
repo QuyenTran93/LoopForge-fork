@@ -3482,9 +3482,11 @@ paths:
         "503":
           description: >-
             The import is busy (bundle_import_busy); retry after the
-            Retry-After header. Each caller reads one import body at a time
-            and a few bodies are read at once in total (checked before the
-            body is read); every import slot stayed busy for the bounded wait
+            Retry-After header. Each caller (signed-in user, or client
+            address without one) runs one import or preview at a time, from
+            reading its body until the import is planned or written, and a few
+            bodies are read at once in total (both checked before the body is
+            read); or every import slot stayed busy for the bounded wait
             (checked after the body is read and access to the target is
             checked).
           headers:
@@ -3579,9 +3581,11 @@ paths:
         "503":
           description: >-
             The import is busy (bundle_import_busy); retry after the
-            Retry-After header. Each caller reads one import body at a time
-            and a few bodies are read at once in total (checked before the
-            body is read); every import slot stayed busy for the bounded wait
+            Retry-After header. Each caller (signed-in user, or client
+            address without one) runs one import or preview at a time, from
+            reading its body until the import is planned or written, and a few
+            bodies are read at once in total (both checked before the body is
+            read); or every import slot stayed busy for the bounded wait
             (checked after the body is read and access to the target is
             checked).
           headers:

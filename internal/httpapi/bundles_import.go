@@ -33,13 +33,14 @@ var bundleImportSlots = make(chan struct{}, bundleImportConcurrency)
 // bundleImportReadConcurrency bounds the import bodies read and held at once,
 // before the access check and while waiting for an import slot: at most this
 // many bodies of up to bundleImportBodyLimit are in memory. Each caller (user,
-// or client address without one) reads one body at a time, so one caller
-// cannot take every read slot.
+// or client address without one) runs one import or preview at a time, from
+// reading its body until it is planned or written, so one caller cannot take
+// every read slot.
 const bundleImportReadConcurrency = 4
 
 var (
 	bundleImportReadSlots = make(chan struct{}, bundleImportReadConcurrency)
-	bundleImportCallers   sync.Map // caller key -> struct{}: a body being read or planned
+	bundleImportCallers   sync.Map // caller key -> struct{}: an import being read, planned or written
 )
 
 // bundleImportSlotWait bounds how long an import waits for a slot; after it
@@ -107,12 +108,125 @@ func bundleImportBusy(c *gin.Context, msg string) {
 	bundleError(c, http.StatusServiceUnavailable, &domain.BundleError{Code: domain.BundleErrImportBusy, Message: msg})
 }
 
-// writeBundleImportResponse writes the plan or result under a write deadline.
-// It runs after the import slots are released.
+// bundleDeadlineUnsupported records the writer types that reported
+// http.ErrNotSupported, so each is logged once.
+var bundleDeadlineUnsupported sync.Map
+
+// setBundleImportDeadline sets a read or write deadline on the connection.
+// Not every ResponseWriter supports deadlines (test recorders do not; a
+// wrapper without Unwrap hides the connection); the server's own timeouts
+// still apply then. Errors are logged (ErrNotSupported once per writer type)
+// so a lost bound does not go unnoticed.
+func setBundleImportDeadline(c *gin.Context, read bool, at time.Time) {
+	rc := http.NewResponseController(c.Writer)
+	var err error
+	if read {
+		err = rc.SetReadDeadline(at)
+	} else {
+		err = rc.SetWriteDeadline(at)
+	}
+	switch {
+	case err == nil:
+	case errors.Is(err, http.ErrNotSupported):
+		if _, seen := bundleDeadlineUnsupported.LoadOrStore(fmt.Sprintf("%T", c.Writer), true); !seen {
+			log.Printf("bundle import: %T sets no connection deadline: %v", c.Writer, err)
+		}
+	default:
+		log.Printf("bundle import: set deadline: %v", err)
+	}
+}
+
+// writeBundleImportResponse writes the plan, the result or an error under a
+// write deadline. It runs after the import slots are released.
 func writeBundleImportResponse(c *gin.Context, status int, body any) {
-	// Not every ResponseWriter supports deadlines (test recorders do not).
-	_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(bundleImportResponseWriteTimeout))
+	setBundleImportDeadline(c, false, time.Now().Add(bundleImportResponseWriteTimeout))
 	c.JSON(status, body)
+}
+
+// bundleHeldResponse keeps the response written while an import is read and
+// planned (errors and 503 busy answers) in memory, so it is sent after the
+// import slots are released and under a write deadline: a client that does
+// not read its response never holds a slot. The bodies held are small error
+// objects; the plan and the result are written by writeBundleImportResponse.
+type bundleHeldResponse struct {
+	gin.ResponseWriter // the real writer; headers go straight to its map
+	status             int
+	body               []byte
+}
+
+func (w *bundleHeldResponse) WriteHeader(code int) {
+	if code > 0 && w.status == 0 {
+		w.status = code
+	}
+}
+
+func (w *bundleHeldResponse) WriteHeaderNow() {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+}
+
+func (w *bundleHeldResponse) Write(p []byte) (int, error) {
+	w.WriteHeaderNow()
+	w.body = append(w.body, p...)
+	return len(p), nil
+}
+
+func (w *bundleHeldResponse) WriteString(s string) (int, error) {
+	return w.Write([]byte(s))
+}
+
+func (w *bundleHeldResponse) Status() int {
+	if w.status == 0 {
+		return http.StatusOK
+	}
+	return w.status
+}
+
+func (w *bundleHeldResponse) Size() int {
+	if w.status == 0 {
+		return -1
+	}
+	return len(w.body)
+}
+
+func (w *bundleHeldResponse) Written() bool { return w.status != 0 }
+
+func (w *bundleHeldResponse) Flush() {} // nothing is sent before release
+
+// Unwrap lets http.ResponseController set the body read deadline on the
+// real connection.
+func (w *bundleHeldResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// holdBundleImportResponse replaces c.Writer with a bundleHeldResponse until
+// sendHeld runs.
+func holdBundleImportResponse(c *gin.Context) *bundleHeldResponse {
+	held := &bundleHeldResponse{ResponseWriter: c.Writer}
+	c.Writer = held
+	return held
+}
+
+// restore puts the real writer back on c.
+func (w *bundleHeldResponse) restore(c *gin.Context) {
+	if c.Writer == gin.ResponseWriter(w) {
+		c.Writer = w.ResponseWriter
+	}
+}
+
+// send restores the real writer and writes what was held, if anything,
+// under the response write deadline.
+func (w *bundleHeldResponse) send(c *gin.Context) {
+	w.restore(c)
+	if w.status == 0 {
+		return
+	}
+	setBundleImportDeadline(c, false, time.Now().Add(bundleImportResponseWriteTimeout))
+	c.Writer.WriteHeader(w.status)
+	if len(w.body) > 0 {
+		_, _ = c.Writer.Write(w.body)
+	} else {
+		c.Writer.WriteHeaderNow()
+	}
 }
 
 type bundleImportBody struct {
@@ -136,7 +250,8 @@ func (h *bundleHandlers) importPreview(c *gin.Context) {
 	if !ok {
 		return
 	}
-	release() // before the response: a slow reader holds no slot
+	defer release() // also on a panic; release runs once
+	release()       // before the response: a slow reader holds no slot
 	writeBundleImportResponse(c, http.StatusOK, plan)
 }
 
@@ -147,6 +262,7 @@ func (h *bundleHandlers) importCommit(c *gin.Context) {
 	if !ok {
 		return
 	}
+	defer release() // also when ImportBundle panics; release runs once
 	if !plan.OK {
 		release()
 		writeBundleImportResponse(c, http.StatusConflict, bundleImportBlocked{
@@ -159,6 +275,7 @@ func (h *bundleHandlers) importCommit(c *gin.Context) {
 	result, err := h.repo.ImportBundle(plan.Writes)
 	release() // the import is written; the response holds no slot
 	if err != nil {
+		setBundleImportDeadline(c, false, time.Now().Add(bundleImportResponseWriteTimeout))
 		h.respondBundleImportError(c, err)
 		return
 	}
@@ -177,41 +294,66 @@ func (h *bundleHandlers) importCommit(c *gin.Context) {
 }
 
 // planImport decodes and verifies the request, checks access to the target
-// and builds the plan. It writes the error response and returns false on
-// failure. Access and item limits are checked on the raw bundle (a streaming
-// count), before the bundle is decoded into definitions or hashed. The body
-// is read under a deadline, holding a read slot (one per caller, a few in
-// total); the import slot is taken after the access check, before the bundle
-// is decoded. On success the caller must call release, which frees both
-// slots, before writing the response.
+// and builds the plan. Access and item limits are checked on the raw bundle
+// (a streaming count), before the bundle is decoded into definitions or
+// hashed. The body is read under a deadline, holding a read slot (one per
+// caller, a few in total); the import slot is taken after the access check,
+// before the bundle is decoded.
+//
+// Every response written while planning (errors, 503 busy) is held and sent
+// after both slots are released, under the response write deadline; on
+// failure planImport returns false with the response sent. On success the
+// caller must call release, which frees both slots exactly once, before
+// writing the response, and should also defer it. A panic while planning
+// releases the slots too.
 func (h *bundleHandlers) planImport(c *gin.Context) (req domain.BundleImportRequest, plan domain.BundleImportPlan, release func(), ok bool) {
-	readRelease, ok := h.acquireBundleImportRead(c)
-	if !ok {
-		return req, plan, nil, false
+	var (
+		once                       sync.Once
+		readRelease, importRelease func()
+	)
+	releaseOnce := func() {
+		once.Do(func() {
+			if importRelease != nil {
+				importRelease()
+			}
+			if readRelease != nil {
+				readRelease()
+			}
+		})
 	}
-	req, plan, importRelease, ok := h.planImportLocked(c)
-	release = func() {
-		if importRelease != nil {
-			importRelease()
+	held := holdBundleImportResponse(c)
+	returned := false
+	defer func() {
+		switch {
+		case !returned: // a panic: free the slots, let the recovery answer
+			releaseOnce()
+			held.restore(c)
+		case !ok:
+			releaseOnce()
+			held.send(c)
+		default:
+			held.restore(c)
 		}
-		readRelease()
+	}()
+	readRelease, ok = h.acquireBundleImportRead(c)
+	if ok {
+		req, plan, ok = h.planImportLocked(c, &importRelease)
 	}
+	returned = true
 	if !ok {
-		release()
 		return req, plan, nil, false
 	}
-	return req, plan, release, true
+	return req, plan, releaseOnce, true
 }
 
-func (h *bundleHandlers) planImportLocked(c *gin.Context) (domain.BundleImportRequest, domain.BundleImportPlan, func(), bool) {
+// planImportLocked is planImport after the read slot is taken. It stores the
+// release of the import slot in importRelease as soon as the slot is taken.
+func (h *bundleHandlers) planImportLocked(c *gin.Context, importRelease *func()) (domain.BundleImportRequest, domain.BundleImportPlan, bool) {
 	var body bundleImportBody
-	// Not every ResponseWriter supports deadlines (test recorders do not);
-	// the server's own timeouts still apply then.
-	rc := http.NewResponseController(c.Writer)
-	_ = rc.SetReadDeadline(time.Now().Add(bundleImportBodyReadTimeout))
+	setBundleImportDeadline(c, true, time.Now().Add(bundleImportBodyReadTimeout))
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, bundleImportBodyLimit)
 	err := json.NewDecoder(c.Request.Body).Decode(&body)
-	_ = rc.SetReadDeadline(time.Time{})
+	setBundleImportDeadline(c, true, time.Time{})
 	if err != nil {
 		var limit *http.MaxBytesError
 		if errors.As(err, &limit) {
@@ -219,37 +361,38 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context) (domain.BundleImportRe
 		} else {
 			bundleError(c, http.StatusBadRequest, bundleInvalid("invalid request body: "+err.Error()))
 		}
-		return domain.BundleImportRequest{}, domain.BundleImportPlan{}, nil, false
+		return domain.BundleImportRequest{}, domain.BundleImportPlan{}, false
 	}
 	if len(body.Bundle) > domain.BundleMaxBytes {
 		bundleError(c, http.StatusRequestEntityTooLarge, bundleTooLarge())
-		return domain.BundleImportRequest{}, domain.BundleImportPlan{}, nil, false
+		return domain.BundleImportRequest{}, domain.BundleImportPlan{}, false
 	}
 	req := domain.BundleImportRequest{Target: body.Target, Decisions: body.Decisions, Secrets: body.Secrets}
 	if len(body.Bundle) == 0 || string(body.Bundle) == "null" {
 		bundleError(c, http.StatusBadRequest, bundleInvalid("bundle is required"))
-		return req, domain.BundleImportPlan{}, nil, false
+		return req, domain.BundleImportPlan{}, false
 	}
 	shape, err := domain.ScanBundleShape(body.Bundle)
 	if err != nil {
 		bundleError(c, http.StatusBadRequest, bundleInvalid("invalid bundle: "+err.Error()))
-		return req, domain.BundleImportPlan{}, nil, false
+		return req, domain.BundleImportPlan{}, false
 	}
 	opts, ok := h.importTarget(c, &req, shape.NonMCPAssets())
 	if !ok {
-		return req, domain.BundleImportPlan{}, nil, false
+		return req, domain.BundleImportPlan{}, false
 	}
 	release, ok := acquireBundleImport(c)
 	if !ok {
-		return req, domain.BundleImportPlan{}, release, false
+		return req, domain.BundleImportPlan{}, false
 	}
+	*importRelease = release
 	if msg := bundleImportBounds(shape, req); msg != "" {
 		bundleError(c, http.StatusBadRequest, bundleInvalid(msg))
-		return req, domain.BundleImportPlan{}, release, false
+		return req, domain.BundleImportPlan{}, false
 	}
 	if err := json.Unmarshal(body.Bundle, &req.Bundle); err != nil {
 		bundleError(c, http.StatusBadRequest, bundleInvalid("invalid bundle: "+err.Error()))
-		return req, domain.BundleImportPlan{}, release, false
+		return req, domain.BundleImportPlan{}, false
 	}
 	body.Bundle = nil // the decoded bundle replaces the raw bytes
 	// The access check ran on the streaming count; check the decoded bundle
@@ -257,24 +400,24 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context) (domain.BundleImportRe
 	// platform-wide (projectless) role, rule, skill or LOOP in.
 	if req.Target.ProjectID == "" && bundleNonMCPAssets(req.Bundle) > 0 {
 		bundleError(c, http.StatusBadRequest, bundleInvalid("target.projectId is required"))
-		return req, domain.BundleImportPlan{}, release, false
+		return req, domain.BundleImportPlan{}, false
 	}
-	for _, msg := range []string{domain.BundleLimitError(req.Bundle), domain.BundleIDError(req.Bundle), domain.BundleManifestError(req.Bundle)} {
+	for _, msg := range []string{domain.BundleLimitError(req.Bundle), domain.BundleIDError(req.Bundle), domain.BundleManifestError(req.Bundle), domain.BundleMCPSizeError(req.Bundle)} {
 		if msg != "" {
 			bundleError(c, http.StatusBadRequest, bundleInvalid(msg))
-			return req, domain.BundleImportPlan{}, release, false
+			return req, domain.BundleImportPlan{}, false
 		}
 	}
 	if err := domain.VerifyBundle(req.Bundle); err != nil {
 		h.respondBundleImportError(c, err)
-		return req, domain.BundleImportPlan{}, release, false
+		return req, domain.BundleImportPlan{}, false
 	}
 	verifyBundleMarketIDs(&req.Bundle)
 	opts.MCPIDs = domain.BundleImportMCPIDs(req.Bundle, req.Decisions, opts.MCPScope, mcpOwnerKey(opts))
 	refs := domain.BundleImportCandidates(req.Bundle, req.Decisions)
 	if len(refs) > domain.BundleImportMaxReferences {
 		bundleError(c, http.StatusBadRequest, bundleInvalid(fmt.Sprintf("the bundle references more than %d assets", domain.BundleImportMaxReferences)))
-		return req, domain.BundleImportPlan{}, release, false
+		return req, domain.BundleImportPlan{}, false
 	}
 	state := h.repo.BundleTargetState(refs, opts)
 	for ref, asset := range state.Existing {
@@ -283,7 +426,7 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context) (domain.BundleImportRe
 			blocker, err := h.bundleUnshareBlocker(ref)
 			if err != nil {
 				h.respondBundleImportError(c, err)
-				return req, domain.BundleImportPlan{}, release, false
+				return req, domain.BundleImportPlan{}, false
 			}
 			asset.UnshareBlocker = blocker
 		}
@@ -307,7 +450,7 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context) (domain.BundleImportRe
 	invalid, err := h.bundleWriteChecks(c, plan.Writes, state)
 	if err != nil {
 		h.respondBundleImportError(c, err)
-		return req, domain.BundleImportPlan{}, release, false
+		return req, domain.BundleImportPlan{}, false
 	}
 	if len(invalid) > 0 {
 		for ref, msg := range invalid {
@@ -315,7 +458,13 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context) (domain.BundleImportRe
 		}
 		plan = domain.PlanBundleImport(req.Bundle, state, req.Decisions, req.Secrets)
 	}
+	sharer := h.bundleSharerName(c)
 	for i := range plan.Writes.Workflows {
+		if plan.Writes.Workflows[i].Def.Shared {
+			// As a LOOP save: the store keeps the sharer of a LOOP that
+			// is already shared and records this one for a new share.
+			plan.Writes.Workflows[i].Def.Sharing = &domain.WorkflowSharing{By: sharer}
+		}
 		engine.NormalizeWorkflowRoutingEdgeIDs(&plan.Writes.Workflows[i].Def)
 		// Stored as a LOOP save stores it: with the preview build node when
 		// the preview is on. Errors were reported above.
@@ -329,7 +478,20 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context) (domain.BundleImportRe
 			_ = validateCatalogAgentExecutor(&plan.Writes.Agents[i].Def)
 		}
 	}
-	return req, plan, release, true
+	return req, plan, true
+}
+
+// bundleSharerName is the name a LOOP save records as the sharer: the
+// signed-in user's Chinese name, else the login name ("" without a user).
+func (h *bundleHandlers) bundleSharerName(c *gin.Context) string {
+	user, ok := h.requestUser(c.Request, true)
+	if !ok {
+		return ""
+	}
+	if name := strings.TrimSpace(user.ChineseName); name != "" {
+		return name
+	}
+	return user.LoginName
 }
 
 // bundleWriteChecks applies the checks of a LOOP save, a role save, a rule

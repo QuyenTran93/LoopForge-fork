@@ -33,6 +33,10 @@ func requestLanguage() gin.HandlerFunc {
 // successful responses, streamed events, files, or proxy response bodies.
 type englishErrorWriter struct{ gin.ResponseWriter }
 
+// Unwrap lets http.ResponseController reach the connection (read and write
+// deadlines, flush) through the English error writer.
+func (w englishErrorWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (w englishErrorWriter) Write(p []byte) (int, error) {
 	status := w.Status()
 	if status < 400 || !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {

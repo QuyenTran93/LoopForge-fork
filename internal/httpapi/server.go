@@ -52,6 +52,8 @@ type deps struct {
 	passwordAttempts *passwordLimiter
 	// webhookAttempts budgets public inbound webhook posts per channel/IP.
 	webhookAttempts *webhookRateLimiter
+	// ensureRemoteBranch creates epic branches on issue save; tests stub it.
+	ensureRemoteBranch ensureRemoteBranchFunc
 }
 
 // configureSync is a cross-domain shared dependency configuration behavior (called by mcp/issues/sync).
@@ -167,6 +169,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 			return runnerControls.requestWorkspace(ctx, e.RunExecutionRunner(run), request)
 		}
 		e.ConfigureKnowledge(knowledgeExec)
+		d.ensureRemoteBranch = e.EnsureRemoteBranch
 	}
 	api := &Server{
 		deps:            d,

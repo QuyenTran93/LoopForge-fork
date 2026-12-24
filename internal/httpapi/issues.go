@@ -339,6 +339,11 @@ func (h issuesHandlers) issues(c *gin.Context) {
 		if found {
 			h.invalidateIssueClarifySessionOnRepositoryChange(&v, existing)
 		}
+		parentEpicUpdate, saveWarnings, err := h.ensureEpicBranches(c, &v)
+		if err != nil {
+			respond(c, err)
+			return
+		}
 		if strings.EqualFold(req.SyncTarget, "tapd") && v.Kind == "" {
 			v.Kind = "requirement"
 		}
@@ -374,7 +379,11 @@ func (h issuesHandlers) issues(c *gin.Context) {
 					stored, _ = h.repo.Issue(stored.ID)
 					h.applyIssuePriority(domain.Issue{}, false, stored)
 				}
-				h.writeIssueView(c, 200, stored)
+				if err := h.storeParentEpicBranches(c, parentEpicUpdate); err != nil {
+					respond(c, err)
+					return
+				}
+				h.writeIssueViewWithWarnings(c, 200, stored, saveWarnings)
 				return
 			case "", "local":
 				if v.Kind == "" {
@@ -408,7 +417,7 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			}
 		}
 		var invalid error
-		err := h.repo.PutIssueWithRelations(v, images, attachments, func(v *domain.Issue, projectIssues []domain.Issue) error {
+		err = h.repo.PutIssueWithRelations(v, images, attachments, func(v *domain.Issue, projectIssues []domain.Issue) error {
 			stored, found := domain.Issue{}, false
 			for _, other := range projectIssues {
 				if other.ID == v.ID {
@@ -428,9 +437,13 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			respond(c, err)
 			return
 		}
+		if err := h.storeParentEpicBranches(c, parentEpicUpdate); err != nil {
+			respond(c, err)
+			return
+		}
 		stored, _ := h.repo.Issue(v.ID)
 		h.applyIssuePriority(existing, found, stored)
-		h.writeIssueView(c, 200, stored)
+		h.writeIssueViewWithWarnings(c, 200, stored, saveWarnings)
 		return
 	}
 }

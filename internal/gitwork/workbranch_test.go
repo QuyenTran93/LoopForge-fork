@@ -296,3 +296,60 @@ func TestDefaultWorkBranchMayStillBeCreated(t *testing.T) {
 		t.Fatal("default push no longer creates generated work branches")
 	}
 }
+
+func TestEnsureRemoteBranch(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	remote := filepath.Join(tmp, "remote.git")
+	work := filepath.Join(tmp, "work")
+	for _, dir := range []string{remote, work} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGitTestCmd(t, remote, "init", "--bare", "-b", "main")
+	runGitTestCmd(t, work, "init", "-b", "main")
+	runGitTestCmd(t, work, "remote", "add", "origin", remote)
+	for i, content := range []string{"one\n", "two\n"} {
+		if err := os.WriteFile(filepath.Join(work, "README.md"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitTestCmd(t, work, "add", "README.md")
+		runGitTestCmd(t, work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "c"+string(rune('0'+i)))
+	}
+	runGitTestCmd(t, work, "push", "-q", "origin", "main")
+	mainTip := strings.TrimSpace(runGitTestCmd(t, remote, "rev-parse", "refs/heads/main"))
+
+	created, err := EnsureRemoteBranch(ctx, remote, "feature/epic-7", "main")
+	if err != nil || !created {
+		t.Fatalf("first EnsureRemoteBranch = %v, %v; want created", created, err)
+	}
+	if got := strings.TrimSpace(runGitTestCmd(t, remote, "rev-parse", "refs/heads/feature/epic-7")); got != mainTip {
+		t.Fatalf("epic branch at %s, want main tip %s", got, mainTip)
+	}
+
+	// An existing branch is recorded only: its tip must not move even though
+	// main advanced.
+	if err := os.WriteFile(filepath.Join(work, "README.md"), []byte("three\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-am", "c3")
+	runGitTestCmd(t, work, "push", "-q", "origin", "main")
+	created, err = EnsureRemoteBranch(ctx, remote, "feature/epic-7", "main")
+	if err != nil || created {
+		t.Fatalf("second EnsureRemoteBranch = %v, %v; want existing no-op", created, err)
+	}
+	if got := strings.TrimSpace(runGitTestCmd(t, remote, "rev-parse", "refs/heads/feature/epic-7")); got != mainTip {
+		t.Fatalf("existing epic branch moved to %s", got)
+	}
+
+	if created, err := EnsureRemoteBranch(ctx, remote, "feature/epic-8", "missing"); err == nil || created {
+		t.Fatalf("missing source branch = %v, %v; want error", created, err)
+	}
+	if out := runGitTestCmd(t, remote, "for-each-ref", "refs/heads/feature/epic-8"); strings.TrimSpace(out) != "" {
+		t.Fatalf("failed creation left a ref: %q", out)
+	}
+	if _, err := EnsureRemoteBranch(ctx, remote, "-bad", "main"); err == nil {
+		t.Fatal("invalid branch name must be rejected")
+	}
+}

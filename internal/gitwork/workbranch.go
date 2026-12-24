@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"agentflow/internal/domain"
 	"agentflow/internal/procwatch"
 )
 
@@ -440,4 +441,60 @@ func stageChanges(ctx context.Context, workspace string) error {
 func IsNonFastForward(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "non-fast-forward") || strings.Contains(msg, "fetch first") || strings.Contains(msg, "[rejected]")
+}
+
+// EnsureRemoteBranchTimeout bounds every EnsureRemoteBranch call.
+const EnsureRemoteBranchTimeout = 15 * time.Second
+
+// EnsureRemoteBranch makes branch exist on remote. An existing branch is left
+// untouched and reported as (false, nil). Otherwise it is created at the tip
+// of from and (true, nil) is returned. A concurrent creation of the same
+// branch counts as success.
+func EnsureRemoteBranch(ctx context.Context, remote, branch, from string) (bool, error) {
+	branch, from = strings.TrimSpace(branch), strings.TrimSpace(from)
+	if !domain.ValidNewWorkBranchName(branch) {
+		return false, fmt.Errorf("invalid branch name %q", branch)
+	}
+	if !domain.ValidNewWorkBranchName(from) {
+		return false, fmt.Errorf("invalid source branch name %q", from)
+	}
+	if err := ValidateRemoteURL(remote, true); err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, EnsureRemoteBranchTimeout)
+	defer cancel()
+	workspace, err := os.MkdirTemp("", "loopforge-branch-ensure-")
+	if err != nil {
+		return false, err
+	}
+	defer os.RemoveAll(workspace)
+	ref := "refs/heads/" + branch
+	exists := func() (bool, error) {
+		out, err := Watch(ctx, workspace, procwatch.Options{Label: "检查远端史诗分支"}, "ls-remote", "--heads", "--", remote, ref)
+		if err != nil {
+			return false, err
+		}
+		for _, line := range strings.Split(out, "\n") {
+			if _, name, ok := strings.Cut(strings.TrimSpace(line), "\t"); ok && name == ref {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	if found, err := exists(); err != nil || found {
+		return false, err
+	}
+	if _, err := C(ctx, workspace, "init", "--bare", "-q"); err != nil {
+		return false, err
+	}
+	if _, err := Watch(ctx, workspace, procwatch.Options{Label: "获取默认分支"}, "fetch", "--no-tags", "--depth=1", "--", remote, "refs/heads/"+from); err != nil {
+		return false, fmt.Errorf("fetch %s: %w", from, err)
+	}
+	if _, pushErr := Watch(ctx, workspace, procwatch.Options{Label: "创建远端史诗分支"}, "push", "--", remote, "FETCH_HEAD:"+ref); pushErr != nil {
+		if found, err := exists(); err == nil && found {
+			return false, nil
+		}
+		return false, fmt.Errorf("push %s: %w", branch, pushErr)
+	}
+	return true, nil
 }

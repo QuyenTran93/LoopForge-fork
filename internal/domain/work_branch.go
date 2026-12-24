@@ -153,3 +153,21 @@ func SafeGitRefSegment(value string) string {
 	}
 	return result
 }
+
+// EpicBranchName names the shared epic branch of a parent requirement in
+// repository: the repository prefix in prefix mode, otherwise the default
+// prefix (AI naming never names an epic branch), followed by epic-<number>.
+func EpicBranchName(number int, repository Repository) (string, error) {
+	if number <= 0 {
+		return "", fmt.Errorf("epic branch needs a requirement number")
+	}
+	prefix := DefaultWorkBranchPrefix
+	if naming := repository.WorkBranchNaming; naming != nil && naming.Mode == WorkBranchNamingPrefix {
+		prefix = strings.TrimSpace(naming.Prefix)
+	}
+	name := fmt.Sprintf("%sepic-%d", prefix, number)
+	if !ValidNewWorkBranchName(name) {
+		return "", fmt.Errorf("epic branch name %q is not a valid Git branch name", name)
+	}
+	return name, nil
+}

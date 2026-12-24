@@ -24,6 +24,7 @@ type epicBranchStub struct {
 	existing map[string]bool  // repositoryID/branch already on the remote
 	fail     map[string]error // repositoryID -> error
 	created  []epicBranchCall
+	during   func(repositoryID string) // runs inside each git call
 }
 
 func (s *epicBranchStub) ensure(_ context.Context, _ int64, repository domain.Repository, branch, from string) (bool, error) {
@@ -31,6 +32,9 @@ func (s *epicBranchStub) ensure(_ context.Context, _ int64, repository domain.Re
 	defer s.mu.Unlock()
 	call := epicBranchCall{repository.ID, branch, from}
 	s.calls = append(s.calls, call)
+	if s.during != nil {
+		s.during(repository.ID)
+	}
 	if err := s.fail[repository.ID]; err != nil {
 		return false, err
 	}
@@ -245,5 +249,96 @@ func TestEpicBranchUnreachableRemoteWarns(t *testing.T) { // AC9
 	stored, _ := st.Issue(parent.ID)
 	if _, ok := stored.RepositoryBranches["epic-web"]; ok || stored.RepositoryBranches["epic-api"] == "" {
 		t.Fatalf("only reachable repositories are recorded: %+v", stored.RepositoryBranches)
+	}
+}
+
+func TestEpicBranchRecordedForParentBoundThroughProjectDefault(t *testing.T) { // f1
+	st, h, stub := newEpicBranchTestHandler(t)
+	project, ok := st.Project("platform")
+	if !ok {
+		t.Fatal("test project missing")
+	}
+	project.DefaultRepositoryID = "epic-api"
+	if err := st.PutProject(project); err != nil {
+		t.Fatal(err)
+	}
+	parent := domain.Issue{ID: "epic-parent", ProjectID: "platform", Title: "epic", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local"}
+	if err := st.PutIssue(parent); err != nil {
+		t.Fatal(err)
+	}
+	parent, _ = st.Issue(parent.ID)
+	saveEpicIssue(t, h, map[string]any{"projectId": "platform", "title": "child", "parentId": parent.ID}, http.StatusOK)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	stored, _ := st.Issue(parent.ID)
+	if stored.RepositoryBranches["epic-api"] != want || stored.BaseBranch != want || stored.RepositoryID != "epic-api" || len(stub.created) != 1 {
+		t.Fatalf("default-repository epic branch must be recorded: %+v calls=%+v", stored, stub.calls)
+	}
+	stub.reset()
+	saveEpicIssue(t, h, map[string]any{"projectId": "platform", "title": "child 2", "parentId": parent.ID}, http.StatusOK)
+	if len(stub.calls) != 0 {
+		t.Fatalf("recorded default-repository branch must not be checked again: %+v", stub.calls)
+	}
+}
+
+func TestEpicBranchIgnoresLegacyDefaultBaseBranch(t *testing.T) { // f2
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	parent.BaseBranch = "main"
+	if err := st.PutIssue(parent); err != nil {
+		t.Fatal(err)
+	}
+	saveEpicIssue(t, h, map[string]any{"projectId": "platform", "title": "child", "parentId": parent.ID}, http.StatusOK)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	stored, _ := st.Issue(parent.ID)
+	if stored.RepositoryBranches["epic-api"] != want || stored.BaseBranch != want || len(stub.created) != 1 {
+		t.Fatalf("legacy default BaseBranch must not hide the epic branch: %+v calls=%+v", stored, stub.calls)
+	}
+}
+
+func TestEpicBranchNotPushedWhenSaveRejected(t *testing.T) { // f3
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", map[string]any{"projectId": "platform", "title": "child", "parentId": parent.ID, "syncTarget": "bogus"}, http.StatusBadRequest)
+	if len(stub.calls) != 0 {
+		t.Fatalf("a rejected save must not push: %+v", stub.calls)
+	}
+	if stored, _ := st.Issue(parent.ID); len(stored.RepositoryBranches) != 0 {
+		t.Fatalf("a rejected save must not record: %+v", stored)
+	}
+}
+
+func TestEpicBranchKeepsConcurrentIssueUpdate(t *testing.T) { // f4
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	stub.during = func(string) {
+		if _, err := st.PatchIssue(parent.ID, func(issue *domain.Issue) error {
+			issue.Description = "concurrent edit"
+			return nil
+		}); err != nil {
+			t.Error(err)
+		}
+	}
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic v2"}, http.StatusOK)
+	stored, _ := st.Issue(parent.ID)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	if stored.Description != "concurrent edit" || stored.Title != "epic v2" || stored.BaseBranch != want || got.BaseBranch != want {
+		t.Fatalf("update made during the git call was lost: stored=%+v response=%+v", stored, got)
+	}
+}
+
+func TestEpicBranchParentRecordFailureWarns(t *testing.T) { // f5
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	stub.during = func(string) {
+		if err := st.DeleteIssue(parent.ID); err != nil {
+			t.Error(err)
+		}
+	}
+	got := saveEpicIssue(t, h, map[string]any{"projectId": "platform", "title": "child", "parentId": parent.ID}, http.StatusOK)
+	if got.ID == "" || len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "parent") {
+		t.Fatalf("parent record failure must return the saved child with a warning: %+v", got)
+	}
+	if _, ok := st.Issue(got.ID); !ok {
+		t.Fatalf("child was not saved")
 	}
 }

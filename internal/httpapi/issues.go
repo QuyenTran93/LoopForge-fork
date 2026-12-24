@@ -339,7 +339,9 @@ func (h issuesHandlers) issues(c *gin.Context) {
 		if found {
 			h.invalidateIssueClarifySessionOnRepositoryChange(&v, existing)
 		}
-		parentEpicUpdate, saveWarnings, err := h.ensureEpicBranches(c, &v)
+		// Epic branch names are validated here, before any other write; the
+		// branches are only pushed and recorded once the issue is stored.
+		epicPlan, err := h.planEpicBranches(v)
 		if err != nil {
 			respond(c, err)
 			return
@@ -379,9 +381,9 @@ func (h issuesHandlers) issues(c *gin.Context) {
 					stored, _ = h.repo.Issue(stored.ID)
 					h.applyIssuePriority(domain.Issue{}, false, stored)
 				}
-				if err := h.storeParentEpicBranches(c, parentEpicUpdate); err != nil {
-					respond(c, err)
-					return
+				saveWarnings := h.applyEpicBranches(c, epicPlan, stored.ID)
+				if stored.ID != "" {
+					stored, _ = h.repo.Issue(stored.ID)
 				}
 				h.writeIssueViewWithWarnings(c, 200, stored, saveWarnings)
 				return
@@ -437,12 +439,12 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			respond(c, err)
 			return
 		}
-		if err := h.storeParentEpicBranches(c, parentEpicUpdate); err != nil {
-			respond(c, err)
-			return
-		}
 		stored, _ := h.repo.Issue(v.ID)
 		h.applyIssuePriority(existing, found, stored)
+		saveWarnings := h.applyEpicBranches(c, epicPlan, v.ID)
+		if len(epicPlan.own) > 0 {
+			stored, _ = h.repo.Issue(v.ID)
+		}
 		h.writeIssueViewWithWarnings(c, 200, stored, saveWarnings)
 		return
 	}

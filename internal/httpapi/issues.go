@@ -109,7 +109,7 @@ func (h issuesHandlers) importTAPD(c *gin.Context) {
 	}
 	// Explicit branches from the import form must not erase a recorded epic
 	// branch, just like an issue save.
-	h.keepRecordedEpicBranches(&issue, previous, time.Time{})
+	h.keepRecordedEpicBranches(&issue, previous, false)
 	h.invalidateIssueClarifySessionOnRepositoryChange(&issue, previous)
 	if err := h.repo.PutIssue(issue); err != nil {
 		respond(c, err)
@@ -248,9 +248,6 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			return
 		}
 		v := req.Issue
-		// updatedAt of the copy the client edited, used to tell a stale form
-		// from a deliberate edit.
-		loadedAt := req.Issue.UpdatedAt
 		v.Operations = nil
 		branchesProvided := v.RepositoryBranches != nil
 		existing, found := h.repo.Issue(v.ID)
@@ -340,7 +337,7 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			return
 		}
 		if found {
-			h.keepRecordedEpicBranches(&v, existing, loadedAt)
+			h.keepRecordedEpicBranches(&v, existing, req.ClearEpicBranches)
 		}
 		if !h.bindIssueRunner(c, &v, req.ExecutionRunnerID, existing, found) {
 			return

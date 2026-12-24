@@ -61,6 +61,7 @@ func TestImportTAPDKeepsRecordedEpicBranch(t *testing.T) {
 	if err := st.PutRepository(domain.Repository{ID: "tapd-epic-repo", ProjectID: "platform", Name: "tapd-epic-repo", DefaultBranch: "main"}); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv(epicBranchesEnvVar, "1")
 	const storyID = "1010000000100007161"
 	h := newTAPDImportHandler(t, st, t.TempDir(), `{"data":[{"id":"`+storyID+`","name":"史诗重新导入","status":"open"}]}`)
 	payload := map[string]any{"projectId": "platform", "repositoryId": "tapd-epic-repo",

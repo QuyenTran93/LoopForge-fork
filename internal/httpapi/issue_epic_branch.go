@@ -21,6 +21,22 @@ import (
 // branches; each repository is further bounded by the engine's own timeout.
 var epicBranchSaveBudget = 30 * time.Second
 
+// epicBranchesEnvVar turns epic branch creation on issue save on. It is off
+// by default until dispatch runs children on the epic branch (plan item D2):
+// before that, child work merges into the default branch, so a parent run on
+// a recorded epic branch would work on a stale branch missing that work.
+const epicBranchesEnvVar = "AGENTFLOW_EPIC_BRANCHES"
+
+// epicBranchesEnabledFromEnv reports whether AGENTFLOW_EPIC_BRANCHES enables
+// epic branches ("1", "true", "yes" or "on").
+func epicBranchesEnabledFromEnv(lookup func(string) string) bool {
+	switch strings.ToLower(strings.TrimSpace(lookup(epicBranchesEnvVar))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
 // epicBranchConcurrency caps how many repositories one save runs git work for
 // at the same time.
 var epicBranchConcurrency = 8
@@ -72,6 +88,9 @@ func (p epicBranchPlan) empty() bool { return len(p.own) == 0 && len(p.parent) =
 // Finished or cancelled epics get no new branch.
 func (h issuesHandlers) planEpicBranches(v domain.Issue) (epicBranchPlan, error) {
 	var plan epicBranchPlan
+	if !h.epicBranchesEnabled {
+		return plan, nil
+	}
 	// Issues and repositories are loaded once per save, and only when an
 	// epic branch is actually needed, for the ownership checks below.
 	var scope *epicBranchScope
@@ -439,17 +458,14 @@ func (h issuesHandlers) storeEpicBranches(c *gin.Context, issueID string, added 
 // Only branches named exactly like existing's epic branch are kept; an
 // explicit different branch still replaces it.
 //
-// A blank branch is a deliberate clear, and is honored, when the issue has no
-// children left (it is no longer an epic), or when loadedAt, the updatedAt of
-// the copy the client edited, is not older than existing: that copy already
-// showed the recorded branch. Clearing an epic's branch restores automatic
-// creation, so the save ensures the epic branch again. A zero loadedAt (older
-// clients, TAPD import) counts as stale.
-func (h issuesHandlers) keepRecordedEpicBranches(v *domain.Issue, existing domain.Issue, loadedAt time.Time) {
-	if existing.Number <= 0 {
-		return
-	}
-	if !loadedAt.IsZero() && !loadedAt.Before(existing.UpdatedAt) {
+// A blank branch is a deliberate clear, and is honored, only when the issue
+// has no children left (it is no longer an epic) or the request sets
+// clearEpicBranches. The client's updatedAt is not trusted for this: a form
+// can resend a refreshed updatedAt with the branches it loaded earlier.
+// Clearing an epic's branch restores automatic creation, so the save ensures
+// the epic branch again.
+func (h issuesHandlers) keepRecordedEpicBranches(v *domain.Issue, existing domain.Issue, clear bool) {
+	if !h.epicBranchesEnabled || existing.Number <= 0 || clear {
 		return
 	}
 	if !h.issueHasChildren(*v) {

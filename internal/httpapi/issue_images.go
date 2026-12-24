@@ -36,6 +36,10 @@ type issueWriteRequest struct {
 	ParentID     *string   `json:"parentId"`
 	DependsOn    *[]string `json:"dependsOn"`
 	AutoDispatch *bool     `json:"autoDispatch"`
+	// ClearEpicBranches marks blank branches on an epic as a deliberate
+	// clear. Without it a blank branch keeps the recorded epic branch, since
+	// a form opened before the branch was recorded resends it blank.
+	ClearEpicBranches bool `json:"clearEpicBranches"`
 }
 
 func decodeIssueWrite(c *gin.Context, req *issueWriteRequest) ([]*multipart.FileHeader, []*multipart.FileHeader, bool) {

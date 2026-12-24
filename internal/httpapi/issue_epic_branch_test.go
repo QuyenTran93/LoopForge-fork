@@ -96,7 +96,7 @@ func newEpicBranchTestHandlerDeps(t *testing.T) (*repo.Store, http.Handler, *epi
 		}
 	}
 	stub := &epicBranchStub{}
-	d := &deps{repo: st, ensureRemoteBranch: stub.ensure}
+	d := &deps{repo: st, ensureRemoteBranch: stub.ensure, epicBranchesEnabled: true}
 	h := &issuesHandlers{deps: d}
 	router := gin.New()
 	router.Any("/api/issues", h.issues)
@@ -623,17 +623,19 @@ func TestEpicBranchClearFromCurrentFormIsHonored(t *testing.T) { // review-auto 
 	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
 	recorded, _ := st.Issue(parent.ID)
 	stub.reset()
-	// A form loaded before the branch was recorded is stale: blank is kept.
-	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "updatedAt": recorded.UpdatedAt.Add(-time.Hour), "repositoryIds": []string{"epic-api"}, "baseBranch": "", "repositoryBranches": map[string]string{}}, http.StatusOK)
-	current, _ := st.Issue(parent.ID)
-	if current.WorkBranchForRepository("epic-api") != want || len(stub.calls) != 0 {
-		t.Fatalf("stale form erased the epic branch: %+v calls=%+v", current.RepositoryBranches, stub.calls)
+	// A stale form sends the refreshed updatedAt with the blank branches it
+	// loaded before the epic branch was recorded: blank is kept.
+	for _, loadedAt := range []time.Time{recorded.UpdatedAt.Add(-time.Hour), recorded.UpdatedAt, recorded.UpdatedAt.Add(time.Hour)} {
+		saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "updatedAt": loadedAt, "repositoryIds": []string{"epic-api"}, "baseBranch": "", "repositoryBranches": map[string]string{}}, http.StatusOK)
+		current, _ := st.Issue(parent.ID)
+		if current.WorkBranchForRepository("epic-api") != want || len(stub.calls) != 0 {
+			t.Fatalf("stale form (updatedAt %v) erased the epic branch: %+v calls=%+v", loadedAt, current.RepositoryBranches, stub.calls)
+		}
 	}
-	// A form loaded after it was recorded showed the branch: clearing it is
-	// deliberate and restores automatic creation, so the epic branch is
-	// ensured on the remote again instead of silently kept.
+	// clearEpicBranches marks the clear as deliberate: it restores automatic
+	// creation, so the epic branch is ensured on the remote again.
 	stub.existing = map[string]bool{}
-	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "updatedAt": current.UpdatedAt, "repositoryIds": []string{"epic-api"}, "baseBranch": "", "repositoryBranches": map[string]string{}}, http.StatusOK)
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "clearEpicBranches": true, "repositoryIds": []string{"epic-api"}, "baseBranch": "", "repositoryBranches": map[string]string{}}, http.StatusOK)
 	if len(stub.calls) != 1 || len(stub.created) != 1 || stub.created[0].branch != want {
 		t.Fatalf("deliberate clear must re-ensure the epic branch: calls=%+v created=%+v", stub.calls, stub.created)
 	}
@@ -705,5 +707,44 @@ func TestRepositoryRemoteKey(t *testing.T) { // review-auto f4
 	}
 	if got := repositoryRemoteKey(domain.Repository{}); got != "" {
 		t.Errorf("empty remote key = %q", got)
+	}
+}
+
+// Until dispatch runs children on the epic branch (D2), a recorded epic
+// branch would make parent runs work on a branch missing the child work that
+// merged into the default branch, so epic branches are off by default.
+func TestEpicBranchDisabledByDefault(t *testing.T) { // review-auto f1
+	st, h, stub, d := newEpicBranchTestHandlerDeps(t)
+	d.epicBranchesEnabled = false
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	saveEpicIssue(t, h, map[string]any{"id": "epic-child", "title": "child", "parentId": parent.ID}, http.StatusOK)
+	if len(stub.calls) != 0 {
+		t.Fatalf("disabled epic branches must not touch the remote: %+v", stub.calls)
+	}
+	if stored, _ := st.Issue(parent.ID); stored.WorkBranchForRepository("epic-api") != "" || stored.BaseBranch != "" {
+		t.Fatalf("disabled epic branches must not be recorded: %+v", stored)
+	}
+	// A manual branch named like the epic branch is a plain branch: it can be
+	// cleared.
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "repositoryIds": []string{"epic-api"}, "baseBranch": want, "repositoryBranches": map[string]string{"epic-api": want}}, http.StatusOK)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "repositoryIds": []string{"epic-api"}, "baseBranch": "", "repositoryBranches": map[string]string{}}, http.StatusOK)
+	if stored, _ := st.Issue(parent.ID); stored.WorkBranchForRepository("epic-api") != "" {
+		t.Fatalf("disabled epic branches must not protect a manual branch: %+v", stored)
+	}
+}
+
+func TestEpicBranchesEnabledFromEnv(t *testing.T) { // review-auto f1
+	for value, want := range map[string]bool{"": false, "0": false, "false": false, "off": false, "1": true, "true": true, " Yes ": true, "ON": true} {
+		got := epicBranchesEnabledFromEnv(func(key string) string {
+			if key != epicBranchesEnvVar {
+				t.Fatalf("unexpected env key %q", key)
+			}
+			return value
+		})
+		if got != want {
+			t.Fatalf("%s=%q: got %v, want %v", epicBranchesEnvVar, value, got, want)
+		}
 	}
 }

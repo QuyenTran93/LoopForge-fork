@@ -18,7 +18,7 @@ import (
 const (
 	// cardSyncMaxAttempts bounds edits of one card; retryable failures
 	// after the last attempt end as sync_failed.
-	cardSyncMaxAttempts = 3
+	cardSyncMaxAttempts = botinteraction.CardUpdateMaxAttempts
 	// cardReconcileBatch is the page size of the reconcile sweep.
 	cardReconcileBatch = 100
 	// cardReconcileMaxPages caps one sweep (cardReconcileBatch each).
@@ -29,6 +29,10 @@ const (
 
 // cardSyncBackoff is the wait before attempt n+1 after a retryable failure.
 var cardSyncBackoff = []time.Duration{5 * time.Second, 30 * time.Second, 2 * time.Minute}
+
+// cardSyncWaitInterval is the wait before checking again a card whose
+// update is still in progress elsewhere (CardUpdateWaiting).
+var cardSyncWaitInterval = 15 * time.Second
 
 // CardReconcileInterval is the reconcile sweep period (tests shorten it).
 var CardReconcileInterval = 60 * time.Second
@@ -44,6 +48,20 @@ func (s *Service) sentCardState(bot domain.NotificationBot, card *botinteraction
 		return domain.CardStateOpen
 	}
 	return domain.CardStateUnsupported
+}
+
+// wecomSentCardState is the card_state of a sent WeCom action card: open
+// when the bot sends gate follow-up messages (plan D5), so the gate closing
+// elsewhere queues it for the sync worker; empty keeps the default
+// (unsupported). Only an action card with gate buttons qualifies: a waiting
+// or failed delivery sent as plain text (node question, interaction off) has
+// no buttons a follow-up could retire. WeCom cards have no platform message
+// ID to record.
+func (s *Service) wecomSentCardState(bot domain.NotificationBot, sentCard bool) string {
+	if sentCard && s.Interactions != nil && s.Interactions.SupportsCardUpdate(bot) {
+		return domain.CardStateOpen
+	}
+	return ""
 }
 
 func (s *Service) startCardSync(ctx context.Context) {
@@ -96,6 +114,9 @@ func (s *Service) SyncOneCard(ctx context.Context) (bool, error) {
 		return finish(domain.CardStateSyncFailed, "bot was deleted", now)
 	}
 	if !s.Interactions.SupportsCardUpdate(bot) {
+		// For example WeCom gate follow-ups turned off: drop a follow-up
+		// still queued from an earlier attempt.
+		s.Interactions.CancelCardUpdate(bot, *item)
 		return finish(domain.CardStateUnsupported, "this channel cannot edit sent cards", now)
 	}
 	card := s.Interactions.ResolvedCardFor(*item, s.renderedContent(*item), s.runURL(item.RunID), res)
@@ -104,13 +125,23 @@ func (s *Service) SyncOneCard(ctx context.Context) (bool, error) {
 	case botinteraction.CardUpdated:
 		return finish(domain.CardStateSynced, "", now)
 	case botinteraction.CardUpdateUnsupported:
+		s.Interactions.CancelCardUpdate(bot, *item)
 		return finish(domain.CardStateUnsupported, out.SafeDetail, now)
+	case botinteraction.CardUpdateWaiting:
+		// Still in progress elsewhere; the channel bounds the wait.
+		_, err := s.Store.WaitCardSync(*item, out.SafeDetail, now.Add(cardSyncWaitInterval))
+		return true, err
 	case botinteraction.CardUpdateRetryable:
 		if item.CardAttempts >= cardSyncMaxAttempts {
+			// Given up: drop an update still queued in the channel (a
+			// WeCom follow-up waiting on the bot connection), so it is
+			// not posted after the card ends sync_failed.
+			s.Interactions.CancelCardUpdate(bot, *item)
 			return finish(domain.CardStateSyncFailed, "retries exhausted: "+out.SafeDetail, now)
 		}
 		return finish(domain.CardStateSyncPending, out.SafeDetail, now.Add(cardSyncBackoff[min(item.CardAttempts, len(cardSyncBackoff))-1]))
 	}
+	s.Interactions.CancelCardUpdate(bot, *item)
 	return finish(domain.CardStateSyncFailed, out.SafeDetail, now)
 }
 

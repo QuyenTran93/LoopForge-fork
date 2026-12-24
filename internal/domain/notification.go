@@ -43,6 +43,10 @@ type NotificationBot struct {
 	// CardTemplateID is the DingTalk interactive card template used for
 	// action cards of waiting or failed nodes. Empty sends plain text.
 	CardTemplateID string `json:"cardTemplateId,omitempty"`
+	// GateFollowUp (WeCom only, default off): WeCom cannot edit a sent
+	// card, so when a gate it asked about is closed elsewhere one short text
+	// message naming the outcome and the actor is sent to the same chat.
+	GateFollowUp bool `json:"gateFollowUp,omitempty"`
 	// ConfigVersion increments on every saved change; CredentialVersion only
 	// when the secret changes. Both mirror physical columns.
 	ConfigVersion     int64 `json:"configVersion"`
@@ -283,6 +287,11 @@ type NotificationDelivery struct {
 	CardNextAt     *time.Time          `json:"-" gorm:"index:idx_notification_card_due,priority:2"`
 	CardLeaseToken string              `json:"-" gorm:"size:64;not null;default:''"`
 	CardLeaseUntil *time.Time          `json:"-"`
+	// CardSyncReclaimed (not stored) is set by ClaimCardSync when it took
+	// the card over from a worker whose lease expired mid-sync, so an
+	// adapter whose update is not idempotent (WeCom follow-up text) can
+	// avoid posting twice.
+	CardSyncReclaimed bool `json:"-" gorm:"-"`
 	// CardError is the adapter's SafeDetail (no secrets, <=255 chars); the
 	// bot page shows it next to a sync_failed card.
 	CardError string `json:"cardError,omitempty" gorm:"size:255;not null;default:''"`

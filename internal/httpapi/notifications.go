@@ -149,6 +149,9 @@ func (h *notificationHandlers) save(c *gin.Context, old *domain.NotificationBot)
 		// CardTemplateID is the DingTalk interactive card template for
 		// action cards; empty sends plain-text notifications.
 		CardTemplateID *string `json:"cardTemplateId"`
+		// GateFollowUp (WeCom only): send one text message when a gate
+		// asked about by a card is closed elsewhere.
+		GateFollowUp *bool `json:"gateFollowUp"`
 		// Discord: optional Interactions public key (hex).
 		PublicKey *string `json:"publicKey"`
 		// Discord: optional channel allowlist.
@@ -257,6 +260,13 @@ func (h *notificationHandlers) save(c *gin.Context, old *domain.NotificationBot)
 			}
 			bot.CardTemplateID = tpl
 		}
+	}
+	if req.GateFollowUp != nil {
+		if channel != domain.BotChannelWeCom && *req.GateFollowUp {
+			c.JSON(400, gin.H{"error": "Gate follow-up messages are only available for WeCom bots"})
+			return
+		}
+		bot.GateFollowUp = channel == domain.BotChannelWeCom && *req.GateFollowUp
 	}
 	if channel == domain.BotChannelDiscord {
 		if errMsg, code := applyDiscordBotSave(&bot, old, req.TenantKey, req.PublicKey, req.AllowedChannelIDs, req.DefaultWorkflowID, req.ChannelWorkflowIDs, req.NotifyEvents); errMsg != "" {

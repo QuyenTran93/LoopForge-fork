@@ -207,7 +207,29 @@ const (
 	CardUpdatePermanent CardUpdateOutcome = "permanent"
 	// CardUpdateUnsupported: the channel cannot edit sent cards.
 	CardUpdateUnsupported CardUpdateOutcome = "unsupported"
+	// CardUpdateWaiting: the update is still in progress elsewhere (for
+	// example a message queued on a live connection); check again later
+	// without using up an attempt. The channel bounds how long it waits.
+	CardUpdateWaiting CardUpdateOutcome = "waiting"
 )
+
+// CardUpdateMaxAttempts bounds the sync attempts of one card; a retryable
+// failure on the last attempt ends the card as sync_failed.
+const CardUpdateMaxAttempts = 3
+
+// CardUpdateCanceller is an optional refinement of CardUpdater for channels
+// whose update may still be pending elsewhere (a queued message): the sync
+// worker calls it when it stops syncing a card, so nothing goes out later.
+type CardUpdateCanceller interface {
+	CancelCardUpdate(bot domain.NotificationBot, delivery domain.NotificationDelivery)
+}
+
+// CardUpdateTimeouter is an optional refinement of CardUpdater for channels
+// whose update needs longer than the default send timeout (it must stay
+// below the card sync lease).
+type CardUpdateTimeouter interface {
+	CardUpdateTimeout() time.Duration
+}
 
 // CardUpdateResult is the outcome of CardUpdater.UpdateCard.
 type CardUpdateResult struct {

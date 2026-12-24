@@ -121,6 +121,18 @@ func (s *Service) SupportsCardUpdate(bot domain.NotificationBot) bool {
 	return true
 }
 
+// CancelCardUpdate drops any update of delivery still pending in the channel
+// (CardUpdateCanceller), for a card the sync worker stops syncing.
+func (s *Service) CancelCardUpdate(bot domain.NotificationBot, delivery domain.NotificationDelivery) {
+	channel, err := s.Channel(bot)
+	if err != nil {
+		return
+	}
+	if canceller, ok := channel.(CardUpdateCanceller); ok {
+		canceller.CancelCardUpdate(bot, delivery)
+	}
+}
+
 // UpdateCard edits a sent action card through the channel's CardUpdater.
 func (s *Service) UpdateCard(ctx context.Context, bot domain.NotificationBot, delivery domain.NotificationDelivery, card *PushCard, res domain.GateCardResolution) CardUpdateResult {
 	channel, err := s.Channel(bot)
@@ -135,7 +147,11 @@ func (s *Service) UpdateCard(ctx context.Context, bot domain.NotificationBot, de
 	if err != nil || strings.TrimSpace(secret) == "" {
 		return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "bot credentials unavailable"}
 	}
-	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
+	timeout := sendTimeout
+	if t, ok := channel.(CardUpdateTimeouter); ok {
+		timeout = t.CardUpdateTimeout()
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	return updater.UpdateCard(ctx, bot, Credential{Secret: secret}, delivery, card, res)
 }

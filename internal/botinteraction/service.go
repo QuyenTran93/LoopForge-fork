@@ -345,6 +345,10 @@ func (s *Service) process(ctx context.Context, bot domain.NotificationBot, lease
 			}
 		}
 		err = s.deliver(ctx, item.ID, lease, policy, func(ctx context.Context, sending domain.BotInteraction) SendResult {
+			if sending.Action == ActionGateFollowUp && !current.GateFollowUp {
+				// Turned off after it was queued: never post it.
+				return SendResult{Outcome: Rejected, Code: domain.BotTerminalNotificationExpired, SafeDetail: "gate follow-up messages are off for this bot"}
+			}
 			if sending.Action == ActionChatPost || sending.Action == ActionGateFollowUp || sending.Action == "notification_details" {
 				if rejection := s.notificationSendRejection(current, sending, conv); rejection != nil {
 					return *rejection

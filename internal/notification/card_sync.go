@@ -18,7 +18,7 @@ import (
 const (
 	// cardSyncMaxAttempts bounds edits of one card; retryable failures
 	// after the last attempt end as sync_failed.
-	cardSyncMaxAttempts = 3
+	cardSyncMaxAttempts = botinteraction.CardUpdateMaxAttempts
 	// cardReconcileBatch is the page size of the reconcile sweep.
 	cardReconcileBatch = 100
 	// cardReconcileMaxPages caps one sweep (cardReconcileBatch each).
@@ -114,6 +114,9 @@ func (s *Service) SyncOneCard(ctx context.Context) (bool, error) {
 		return finish(domain.CardStateSyncFailed, "bot was deleted", now)
 	}
 	if !s.Interactions.SupportsCardUpdate(bot) {
+		// For example WeCom gate follow-ups turned off: drop a follow-up
+		// still queued from an earlier attempt.
+		s.Interactions.CancelCardUpdate(bot, *item)
 		return finish(domain.CardStateUnsupported, "this channel cannot edit sent cards", now)
 	}
 	card := s.Interactions.ResolvedCardFor(*item, s.renderedContent(*item), s.runURL(item.RunID), res)
@@ -122,6 +125,7 @@ func (s *Service) SyncOneCard(ctx context.Context) (bool, error) {
 	case botinteraction.CardUpdated:
 		return finish(domain.CardStateSynced, "", now)
 	case botinteraction.CardUpdateUnsupported:
+		s.Interactions.CancelCardUpdate(bot, *item)
 		return finish(domain.CardStateUnsupported, out.SafeDetail, now)
 	case botinteraction.CardUpdateWaiting:
 		// Still in progress elsewhere; the channel bounds the wait.

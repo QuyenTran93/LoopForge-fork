@@ -571,16 +571,18 @@ func (r *BotInteractionsRepo) lockBotDefinition(tx *gorm.DB, key string) error {
 	return r.locking(tx).Where("bot_id = ?", key).First(&row).Error
 }
 
-// BotCardActionTaken reports whether a gate button (approve, reject, …) of
-// the notification card deliveryID was clicked on bot. WeCom gate follow-ups
-// use it to stay silent when the card itself decided the gate.
-func (r *BotInteractionsRepo) BotCardActionTaken(botID, deliveryID string, actions []string) (bool, error) {
+// BotCardActionSenders lists the distinct senders who clicked a gate button
+// (approve, reject, …) of the notification card deliveryID on bot. A click
+// row is stored before the action runs, so a sender here may have been
+// refused (unlinked account, no permission): callers match a sender against
+// who actually decided the gate. Cancelled clicks never ran and are left out.
+func (r *BotInteractionsRepo) BotCardActionSenders(botID, deliveryID string, actions []string) ([]string, error) {
 	if botID == "" || deliveryID == "" || len(actions) == 0 {
-		return false, nil
+		return nil, nil
 	}
-	var n int64
-	err := r.DB.Model(&domain.BotInteraction{}).Where("bot_id = ? AND delivery_id = ? AND action IN ?", botID, deliveryID, actions).Limit(1).Count(&n).Error
-	return n > 0, err
+	var senders []string
+	err := r.DB.Model(&domain.BotInteraction{}).Where("bot_id = ? AND delivery_id = ? AND action IN ? AND status <> ? AND sender_id <> ''", botID, deliveryID, actions, domain.BotCancelled).Distinct().Pluck("sender_id", &senders).Error
+	return senders, err
 }
 
 // SetBotCardTaskID stores the exact opaque task ID before wire send so

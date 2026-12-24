@@ -114,10 +114,8 @@ func TestWeComGateFollowUpSkipsCardClickedOnWeCom(t *testing.T) {
 	svc, store, provider := wecomFollowUpFixture(t, true)
 	wecomUser := domain.RunActor{Kind: domain.RunActorUser, Name: "Bob", Channel: domain.BotChannelWeCom, UserID: 7}
 	wecomFollowUpCard(t, store, "w-self", wecomUser)
-	click := domain.BotInteraction{ID: "click-1", BotID: "bot-w", ProjectID: "platform", SenderID: "u1", Action: "approve", DeliveryID: "w-self", CardTaskID: "w-self_abc", Status: domain.BotReplied, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
-	if err := store.DB.Create(&click).Error; err != nil {
-		t.Fatal(err)
-	}
+	wecomBindSender(t, store, "u1", 7)
+	wecomClick(t, store, "click-1", "u1", "w-self")
 	if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
 		t.Fatalf("sync = %v %v", ok, err)
 	}
@@ -134,6 +132,47 @@ func TestWeComGateFollowUpSkipsCardClickedOnWeCom(t *testing.T) {
 	}
 	if provider.sent != 1 || !strings.Contains(provider.content, "by Bob (WeCom)") {
 		t.Fatalf("sent = %d %q", provider.sent, provider.content)
+	}
+}
+
+// wecomBindSender links a WeCom sender of bot-w to a platform user.
+func wecomBindSender(t *testing.T, store *repo.Store, sender string, userID int64) {
+	t.Helper()
+	bot, err := store.NotificationBot("bot-w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DB.Create(&domain.BotUserBinding{ID: repo.BotMessageID(bot.IdentityScope(), sender), BotID: bot.IdentityScope(), ConfigID: bot.ID, Channel: domain.BotChannelWeCom, UserID: userID}).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// wecomClick stores an approve click of sender on the card deliveryID.
+func wecomClick(t *testing.T, store *repo.Store, id, sender, deliveryID string) {
+	t.Helper()
+	click := domain.BotInteraction{ID: id, BotID: "bot-w", ProjectID: "platform", SenderID: sender, Action: "approve", DeliveryID: deliveryID, CardTaskID: deliveryID + "_abc", Status: domain.BotReplied, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
+	if err := store.DB.Create(&click).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A refused click (an unlinked sender, or another user) on the card does
+// not silence the follow-up when someone else decided the gate on WeCom.
+func TestWeComGateFollowUpIgnoresRefusedClick(t *testing.T) {
+	svc, store, provider := wecomFollowUpFixture(t, true)
+	bob := domain.RunActor{Kind: domain.RunActorUser, Name: "Bob", Channel: domain.BotChannelWeCom, UserID: 7}
+	wecomFollowUpCard(t, store, "w-refused", bob)
+	wecomClick(t, store, "click-unlinked", "stranger", "w-refused")
+	wecomBindSender(t, store, "carol", 8)
+	wecomClick(t, store, "click-carol", "carol", "w-refused")
+	if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
+		t.Fatalf("sync = %v %v", ok, err)
+	}
+	if provider.sent != 1 || !strings.Contains(provider.content, "by Bob (WeCom)") {
+		t.Fatalf("sent = %d %q", provider.sent, provider.content)
+	}
+	if got := cardState(t, store, "w-refused"); got.CardState != domain.CardStateSynced {
+		t.Fatalf("state = %q (%s)", got.CardState, got.CardError)
 	}
 }
 
@@ -246,46 +285,100 @@ func TestWeComGateFollowUpChatOriginOverConnection(t *testing.T) {
 		}
 		return rows
 	}
-	// The live worker: fail the first send, deliver the second.
-	stop := make(chan struct{})
-	defer close(stop)
-	go func() {
-		failed := false
-		for {
-			select {
-			case <-stop:
-				return
-			case <-time.After(50 * time.Millisecond):
-			}
-			for _, row := range queued() {
-				switch {
-				case row.Status == domain.BotQueued && !failed:
-					store.DB.Model(&domain.BotInteraction{}).Where("id = ?", row.ID).Update("status", domain.BotReplyFailed)
-					failed = true
-				case (row.Status == domain.BotQueued || row.Status == domain.BotReady) && failed:
-					store.DB.Model(&domain.BotInteraction{}).Where("id = ?", row.ID).Update("status", "replied")
-				}
-			}
+	setStatus := func(status string) {
+		if err := store.DB.Model(&domain.BotInteraction{}).Where("delivery_id = ? AND action = ?", "w-chat", botinteraction.ActionGateFollowUp).Update("status", status).Error; err != nil {
+			t.Fatal(err)
 		}
-	}()
-	if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
-		t.Fatalf("sync = %v %v", ok, err)
 	}
-	if got := cardState(t, store, "w-chat"); got.CardState != domain.CardStateSyncPending {
-		t.Fatalf("failed-send state = %q (%s)", got.CardState, got.CardError)
+	sync := func(want string) domain.NotificationDelivery {
+		t.Helper()
+		if err := store.DB.Model(&domain.NotificationDelivery{}).Where("id = ?", "w-chat").Update("card_next_at", time.Now().UTC().Add(-time.Second)).Error; err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
+			t.Fatalf("sync = %v %v", ok, err)
+		}
+		got := cardState(t, store, "w-chat")
+		if got.CardState != want {
+			t.Fatalf("state = %q, want %q (%s)", got.CardState, want, got.CardError)
+		}
+		return got
 	}
-	if err := store.DB.Model(&domain.NotificationDelivery{}).Where("id = ?", "w-chat").Update("card_next_at", time.Now().UTC().Add(-time.Second)).Error; err != nil {
-		t.Fatal(err)
+	// Queued without waiting on the bot connection.
+	sync(domain.CardStateSyncPending)
+	if rows := queued(); len(rows) != 1 || rows[0].Status != domain.BotQueued {
+		t.Fatalf("queued = %+v", rows)
 	}
-	if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
-		t.Fatalf("retry = %v %v", ok, err)
+	// The send failed: requeued as a new attempt.
+	setStatus(domain.BotReplyFailed)
+	if got := sync(domain.CardStateSyncPending); !strings.Contains(got.CardError, "requeued") {
+		t.Fatalf("failed-send detail = %q", got.CardError)
 	}
-	if got := cardState(t, store, "w-chat"); got.CardState != domain.CardStateSynced {
-		t.Fatalf("state = %q (%s)", got.CardState, got.CardError)
+	if rows := queued(); len(rows) != 1 || rows[0].Status != domain.BotReady {
+		t.Fatalf("requeued = %+v", rows)
 	}
+	setStatus(domain.BotReplied)
+	sync(domain.CardStateSynced)
 	rows := queued()
 	if provider.sent != 0 || len(rows) != 1 || !strings.Contains(rows[0].Content, `Gate "Review"`) || rows[0].SendRoute != repo.BotSendRoutePushChat {
 		t.Fatalf("wecom-cli sends=%d interactions=%+v", provider.sent, rows)
+	}
+}
+
+// A follow-up queued behind a busy bot connection does not hold up the card
+// sync worker: the check returns at once and other cards are synced.
+func TestWeComGateFollowUpQueuedDoesNotBlockSync(t *testing.T) {
+	svc, store, provider := wecomFollowUpFixture(t, true, func(b *domain.NotificationBot) { b.InteractionEnabled = true })
+	wecomFollowUpCard(t, store, "w-busy", webAlice, func(d *domain.NotificationDelivery) { d.Origin = domain.NotificationOriginChat })
+	wecomFollowUpCard(t, store, "w-next", webAlice)
+	start := time.Now()
+	for i := 0; i < 2; i++ {
+		if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
+			t.Fatalf("sync %d = %v %v", i, ok, err)
+		}
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("queued follow-up held up the sync worker for %v", elapsed)
+	}
+	if got := cardState(t, store, "w-next"); got.CardState != domain.CardStateSynced || provider.sent != 1 {
+		t.Fatalf("other card state = %q sent=%d (%s)", got.CardState, provider.sent, got.CardError)
+	}
+	if got := cardState(t, store, "w-busy"); got.CardState != domain.CardStateSyncPending {
+		t.Fatalf("queued card state = %q (%s)", got.CardState, got.CardError)
+	}
+}
+
+// Turning gateFollowUp off cancels a follow-up still queued on the bot
+// connection, so it is never posted.
+func TestWeComGateFollowUpTurnedOffCancelsQueued(t *testing.T) {
+	svc, store, _ := wecomFollowUpFixture(t, true, func(b *domain.NotificationBot) { b.InteractionEnabled = true })
+	wecomFollowUpCard(t, store, "w-cancel", webAlice, func(d *domain.NotificationDelivery) { d.Origin = domain.NotificationOriginChat })
+	if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
+		t.Fatalf("sync = %v %v", ok, err)
+	}
+	bot, err := store.NotificationBot("bot-w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot.GateFollowUp = false
+	if _, err := store.SaveNotificationBotChecked(bot, "wecom-secret", nil); err != nil {
+		t.Fatal(err)
+	}
+	if bot, _ := store.NotificationBot("bot-w"); bot.GateFollowUp {
+		t.Fatal("flag still on")
+	}
+	if err := store.DB.Model(&domain.NotificationDelivery{}).Where("id = ?", "w-cancel").Update("card_next_at", time.Now().UTC().Add(-time.Second)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
+		t.Fatalf("sync = %v %v", ok, err)
+	}
+	if got := cardState(t, store, "w-cancel"); got.CardState != domain.CardStateUnsupported {
+		t.Fatalf("state = %q (%s)", got.CardState, got.CardError)
+	}
+	var item domain.BotInteraction
+	if err := store.DB.Where("delivery_id = ? AND action = ?", "w-cancel", botinteraction.ActionGateFollowUp).First(&item).Error; err != nil || item.Status != domain.BotCancelled {
+		t.Fatalf("interaction = %+v %v", item, err)
 	}
 }
 
@@ -339,10 +432,7 @@ func TestWeComGateFollowUpQueuedDoesNotUseAttempts(t *testing.T) {
 		}
 	}
 	for i := 0; i <= cardSyncMaxAttempts; i++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-		ok, err := svc.SyncOneCard(ctx)
-		cancel()
-		if !ok || err != nil {
+		if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
 			t.Fatalf("sync %d = %v %v", i, ok, err)
 		}
 		if got := cardState(t, store, "w-queued"); got.CardState != domain.CardStateSyncPending || got.CardAttempts != 0 {
@@ -366,11 +456,9 @@ func TestWeComGateFollowUpQueuedDoesNotUseAttempts(t *testing.T) {
 func TestWeComGateFollowUpQueuedTooLongIsCancelled(t *testing.T) {
 	svc, store, _ := wecomFollowUpFixture(t, true, func(b *domain.NotificationBot) { b.InteractionEnabled = true })
 	wecomFollowUpCard(t, store, "w-stale", webAlice, func(d *domain.NotificationDelivery) { d.Origin = domain.NotificationOriginChat })
-	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-	if ok, err := svc.SyncOneCard(ctx); !ok || err != nil {
+	if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
 		t.Fatalf("sync = %v %v", ok, err)
 	}
-	cancel()
 	rows := store.DB.Model(&domain.BotInteraction{}).Where("delivery_id = ? AND action = ?", "w-stale", botinteraction.ActionGateFollowUp)
 	if err := rows.Update("created_at", time.Now().UTC().Add(-31*time.Minute)).Error; err != nil {
 		t.Fatal(err)
@@ -378,9 +466,7 @@ func TestWeComGateFollowUpQueuedTooLongIsCancelled(t *testing.T) {
 	if err := store.DB.Model(&domain.NotificationDelivery{}).Where("id = ?", "w-stale").Update("card_next_at", time.Now().UTC().Add(-time.Second)).Error; err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel = context.WithTimeout(context.Background(), 400*time.Millisecond)
-	defer cancel()
-	if ok, err := svc.SyncOneCard(ctx); !ok || err != nil {
+	if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
 		t.Fatalf("sync = %v %v", ok, err)
 	}
 	if got := cardState(t, store, "w-stale"); got.CardState != domain.CardStateSyncFailed || !strings.Contains(got.CardError, "cancelled") {

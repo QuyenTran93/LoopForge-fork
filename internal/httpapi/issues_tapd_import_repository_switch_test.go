@@ -69,6 +69,10 @@ func TestImportTAPDKeepsRecordedEpicBranch(t *testing.T) {
 	if imported.Number <= 0 {
 		t.Fatalf("imported issue has no number: %+v", imported)
 	}
+	// Only an issue with children is an epic whose branch is kept.
+	if err := st.PutIssue(domain.Issue{ID: "tapd-epic-child", ProjectID: "platform", Title: "child", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local", ParentID: imported.ID}); err != nil {
+		t.Fatal(err)
+	}
 	epicBranch := "feature/epic-" + strconv.Itoa(imported.Number)
 	if _, err := st.PatchIssue(imported.ID, func(issue *domain.Issue) error {
 		issue.BaseBranch = epicBranch

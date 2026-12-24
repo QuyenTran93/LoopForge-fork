@@ -2,11 +2,13 @@ package gitwork
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStageChangesEmptyAndExcludedCheckouts(t *testing.T) {
@@ -351,5 +353,29 @@ func TestEnsureRemoteBranch(t *testing.T) {
 	}
 	if _, err := EnsureRemoteBranch(ctx, remote, "-bad", "main"); err == nil {
 		t.Fatal("invalid branch name must be rejected")
+	}
+
+	// A server that supports partial fetch serves the blob-less fetch; the
+	// branch is still created at the tip of main.
+	runGitTestCmd(t, remote, "config", "uploadpack.allowFilter", "true")
+	mainTip = strings.TrimSpace(runGitTestCmd(t, remote, "rev-parse", "refs/heads/main"))
+	created, err = EnsureRemoteBranch(ctx, remote, "feature/epic-9", "main")
+	if err != nil || !created {
+		t.Fatalf("partial-fetch EnsureRemoteBranch = %v, %v; want created", created, err)
+	}
+	if got := strings.TrimSpace(runGitTestCmd(t, remote, "rev-parse", "refs/heads/feature/epic-9")); got != mainTip {
+		t.Fatalf("partial-fetch epic branch at %s, want main tip %s", got, mainTip)
+	}
+}
+
+func TestRemoteBranchErrMarksTimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Nanosecond)
+	defer cancel()
+	<-ctx.Done()
+	if err := remoteBranchErr(ctx, errors.New("signal: killed")); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timed-out git error = %v; want context.DeadlineExceeded", err)
+	}
+	if err := remoteBranchErr(context.Background(), errors.New("auth failed")); errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("non-timeout git error marked as timeout: %v", err)
 	}
 }

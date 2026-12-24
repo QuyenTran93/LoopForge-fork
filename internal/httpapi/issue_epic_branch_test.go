@@ -588,3 +588,122 @@ func TestEpicBranchHangingRepositoriesDoNotBlockHealthyOne(t *testing.T) { // re
 		t.Fatalf("expected one warning per hanging repository: %+v", got.Warnings)
 	}
 }
+
+func TestEpicBranchTimeoutWarnsSeparately(t *testing.T) { // review-auto f3
+	st, h, stub := newEpicBranchTestHandler(t)
+	stub.fail = map[string]error{"epic-web": fmt.Errorf("fetch main: %w", context.DeadlineExceeded)}
+	parent := putEpicFixture(t, st, []string{"epic-api", "epic-web"}, nil)
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "web") || !strings.Contains(got.Warnings[0], "timed out") || strings.Contains(got.Warnings[0], "credentials") {
+		t.Fatalf("expected a timeout warning naming the repository: %+v", got.Warnings)
+	}
+}
+
+func TestEpicBranchClearedAfterChildrenDetached(t *testing.T) { // review-auto f2
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	// Detach the only child: the parent is no longer an epic.
+	saveEpicIssue(t, h, map[string]any{"id": "epic-child", "title": "child", "parentId": ""}, http.StatusOK)
+	stub.reset()
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "repositoryIds": []string{"epic-api"}, "baseBranch": "", "repositoryBranches": map[string]string{}}, http.StatusOK)
+	stored, _ := st.Issue(parent.ID)
+	if stored.WorkBranchForRepository("epic-api") != "" || got.BaseBranch != "" {
+		t.Fatalf("explicit clear on an issue without children must be honored: %+v", stored)
+	}
+	if len(stub.calls) != 0 {
+		t.Fatalf("an issue without children must not touch the remote: %+v", stub.calls)
+	}
+}
+
+func TestEpicBranchClearFromCurrentFormIsHonored(t *testing.T) { // review-auto f2
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	recorded, _ := st.Issue(parent.ID)
+	stub.reset()
+	// A form loaded before the branch was recorded is stale: blank is kept.
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "updatedAt": recorded.UpdatedAt.Add(-time.Hour), "repositoryIds": []string{"epic-api"}, "baseBranch": "", "repositoryBranches": map[string]string{}}, http.StatusOK)
+	current, _ := st.Issue(parent.ID)
+	if current.WorkBranchForRepository("epic-api") != want || len(stub.calls) != 0 {
+		t.Fatalf("stale form erased the epic branch: %+v calls=%+v", current.RepositoryBranches, stub.calls)
+	}
+	// A form loaded after it was recorded showed the branch: clearing it is
+	// deliberate and restores automatic creation, so the epic branch is
+	// ensured on the remote again instead of silently kept.
+	stub.existing = map[string]bool{}
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "updatedAt": current.UpdatedAt, "repositoryIds": []string{"epic-api"}, "baseBranch": "", "repositoryBranches": map[string]string{}}, http.StatusOK)
+	if len(stub.calls) != 1 || len(stub.created) != 1 || stub.created[0].branch != want {
+		t.Fatalf("deliberate clear must re-ensure the epic branch: calls=%+v created=%+v", stub.calls, stub.created)
+	}
+	if stored, _ := st.Issue(parent.ID); stored.WorkBranchForRepository("epic-api") != want || got.BaseBranch != want {
+		t.Fatalf("re-ensured epic branch not recorded: %+v", stored)
+	}
+}
+
+func TestEpicBranchOwnerMatchedAcrossSSHAndHTTPS(t *testing.T) { // review-auto f4
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	if err := st.PutProject(domain.Project{ID: "other", Name: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []domain.Repository{
+		{ID: "epic-api", ProjectID: "platform", Name: "api", DefaultBranch: "main", CloneURL: "https://Example.com/org/api.git"},
+		{ID: "other-api", ProjectID: "other", Name: "api-ssh", DefaultBranch: "main", CloneURL: "git@example.com:org/api.git"},
+	} {
+		if err := st.PutRepository(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owner := domain.Issue{ID: "other-epic", ProjectID: "other", Title: "other epic", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local", RepositoryIDs: []string{"other-api"}, RepositoryID: "other-api", RepositoryBranches: map[string]string{"other-api": want}, BaseBranch: want}
+	if err := st.PutIssue(owner); err != nil {
+		t.Fatal(err)
+	}
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	if len(stub.calls) != 0 {
+		t.Fatalf("a branch owned through the SSH form of the remote must not be pushed: %+v", stub.calls)
+	}
+	if stored, _ := st.Issue(parent.ID); stored.WorkBranchForRepository("epic-api") != "" {
+		t.Fatalf("branch owned by another epic was recorded: %+v", stored.RepositoryBranches)
+	}
+	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "another issue") {
+		t.Fatalf("expected an ownership warning: %+v", got.Warnings)
+	}
+}
+
+func TestRepositoryRemoteKey(t *testing.T) { // review-auto f4
+	same := []string{
+		"https://github.com/Org/Api.git",
+		"https://github.com/org/api",
+		"https://github.com/org/api/",
+		"https://token:x@github.com:443/org/api.git",
+		"http://github.com/org/api.git",
+		"ssh://git@github.com/org/api.git",
+		"ssh://git@github.com:22/org/api",
+		"git@github.com:org/api.git",
+		"github.com:org/api",
+		"git://github.com/org/api.git",
+	}
+	want := repositoryRemoteKey(domain.Repository{CloneURL: same[0]})
+	if want != "github.com/org/api" {
+		t.Fatalf("key = %q", want)
+	}
+	for _, remote := range same[1:] {
+		if got := repositoryRemoteKey(domain.Repository{CloneURL: remote}); got != want {
+			t.Errorf("repositoryRemoteKey(%q) = %q, want %q", remote, got, want)
+		}
+	}
+	for _, remote := range []string{"https://github.com/org/web.git", "git@gitlab.com:org/api.git", "https://github.com/other/api"} {
+		if got := repositoryRemoteKey(domain.Repository{CloneURL: remote}); got == want {
+			t.Errorf("repositoryRemoteKey(%q) must differ from %q", remote, want)
+		}
+	}
+	if got := repositoryRemoteKey(domain.Repository{LocalPath: "/srv/git/api.git/"}); got != "srv/git/api" {
+		t.Errorf("local path key = %q", got)
+	}
+	if got := repositoryRemoteKey(domain.Repository{}); got != "" {
+		t.Errorf("empty remote key = %q", got)
+	}
+}

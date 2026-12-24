@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -206,7 +207,11 @@ func (h issuesHandlers) ensureEpicBranchTargets(ctx context.Context, userID int6
 			created, err := h.ensureRemoteBranch(ctx, userID, repository, target.branch, strings.TrimSpace(repository.DefaultBranch))
 			if err != nil {
 				log.Printf("ensure epic branch %s on repository %s: %v", target.branch, repository.ID, err)
-				results[i] = epicBranchResult{warnings: []string{fmt.Sprintf("Repository %s: epic branch %s could not be created or verified on the remote (remote unreachable or credentials missing); it was not recorded", repository.Name, target.branch)}}
+				reason := "remote unreachable or credentials missing"
+				if errors.Is(err, context.DeadlineExceeded) {
+					reason = "git operations timed out"
+				}
+				results[i] = epicBranchResult{warnings: []string{fmt.Sprintf("Repository %s: epic branch %s could not be created or verified on the remote (%s); it was not recorded", repository.Name, target.branch, reason)}}
 				return
 			}
 			result := epicBranchResult{ok: true}
@@ -317,14 +322,47 @@ func epicBranchOwner(scope *epicBranchScope, epic domain.Issue, repository domai
 }
 
 // repositoryRemoteKey normalizes a repository's remote so repositories bound
-// to the same remote in different projects compare equal.
+// to the same remote in different projects compare equal, whatever form the
+// clone URL takes: https://host/org/repo.git, ssh://git@host:22/org/repo and
+// git@host:org/repo all give "host/org/repo". Scheme, user and port are
+// ignored (one host serves HTTPS and SSH on different ports); host and path
+// compare case-insensitively. Local paths are only cleaned.
 func repositoryRemoteKey(repository domain.Repository) string {
 	remote := strings.TrimSpace(repository.CloneURL)
 	if remote == "" {
 		remote = strings.TrimSpace(repository.LocalPath)
 	}
-	remote = strings.TrimSuffix(strings.TrimRight(strings.ToLower(remote), "/"), ".git")
-	return remote
+	if remote == "" {
+		return ""
+	}
+	host, path := "", remote
+	if scheme, rest, ok := strings.Cut(remote, "://"); ok && scheme != "" && !strings.ContainsAny(scheme, "/\\") {
+		if strings.EqualFold(scheme, "file") {
+			path = rest
+		} else if u, err := url.Parse(remote); err == nil && u.Host != "" {
+			host, path = u.Hostname(), u.Path
+		} else {
+			authority, p, _ := strings.Cut(rest, "/")
+			host, path = authority, p
+		}
+	} else if authority, p, ok := strings.Cut(remote, ":"); ok && !strings.ContainsAny(authority, "/\\") && len(authority) > 1 {
+		// scp-like syntax: [user@]host:path. A one-letter "authority" is
+		// a Windows drive, not a host.
+		host, path = authority, p
+	}
+	if at := strings.LastIndex(host, "@"); at >= 0 {
+		host = host[at+1:]
+	}
+	if h, _, ok := strings.Cut(host, ":"); ok && !strings.HasPrefix(host, "[") {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	path = strings.TrimSuffix(strings.Trim(path, "/"), ".git")
+	path = strings.Trim(path, "/")
+	if host == "" {
+		return strings.ToLower(path)
+	}
+	return strings.ToLower(host + "/" + path)
 }
 
 func (h issuesHandlers) issueBoundRepositoryIDs(issue domain.Issue) []string {
@@ -400,8 +438,21 @@ func (h issuesHandlers) storeEpicBranches(c *gin.Context, issueID string, added 
 // erase it, and the next save would push it again even after it was deleted.
 // Only branches named exactly like existing's epic branch are kept; an
 // explicit different branch still replaces it.
-func (h issuesHandlers) keepRecordedEpicBranches(v *domain.Issue, existing domain.Issue) {
+//
+// A blank branch is a deliberate clear, and is honored, when the issue has no
+// children left (it is no longer an epic), or when loadedAt, the updatedAt of
+// the copy the client edited, is not older than existing: that copy already
+// showed the recorded branch. Clearing an epic's branch restores automatic
+// creation, so the save ensures the epic branch again. A zero loadedAt (older
+// clients, TAPD import) counts as stale.
+func (h issuesHandlers) keepRecordedEpicBranches(v *domain.Issue, existing domain.Issue, loadedAt time.Time) {
 	if existing.Number <= 0 {
+		return
+	}
+	if !loadedAt.IsZero() && !loadedAt.Before(existing.UpdatedAt) {
+		return
+	}
+	if !h.issueHasChildren(*v) {
 		return
 	}
 	h.normalizeLegacyIssueBaseBranch(&existing)

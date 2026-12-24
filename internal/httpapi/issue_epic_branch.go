@@ -30,6 +30,9 @@ type epicBranchPlan struct {
 	own      []epicBranchTarget
 	parentID string
 	parent   []epicBranchTarget
+	// warnings report epic branches skipped while planning, e.g. because
+	// another epic already owns the same branch on the same remote.
+	warnings []string
 }
 
 func (p epicBranchPlan) empty() bool { return len(p.own) == 0 && len(p.parent) == 0 }
@@ -43,20 +46,22 @@ func (h issuesHandlers) planEpicBranches(v domain.Issue) (epicBranchPlan, error)
 	var plan epicBranchPlan
 	if strings.TrimSpace(v.ID) != "" && h.issueHasChildren(v) {
 		if stored, ok := h.repo.Issue(v.ID); ok && stored.Number > 0 {
-			targets, err := h.epicBranchTargets(stored.Number, v)
+			targets, warnings, err := h.epicBranchTargets(stored.Number, v)
 			if err != nil {
 				return epicBranchPlan{}, err
 			}
 			plan.own = targets
+			plan.warnings = append(plan.warnings, warnings...)
 		}
 	}
 	if parentID := strings.TrimSpace(v.ParentID); parentID != "" && parentID != v.ID {
 		if stored, ok := h.repo.Issue(parentID); ok && stored.Number > 0 && stored.ProjectID == v.ProjectID {
-			targets, err := h.epicBranchTargets(stored.Number, stored)
+			targets, warnings, err := h.epicBranchTargets(stored.Number, stored)
 			if err != nil {
 				return epicBranchPlan{}, err
 			}
 			plan.parentID, plan.parent = stored.ID, targets
+			plan.warnings = append(plan.warnings, warnings...)
 		}
 	}
 	return plan, nil
@@ -68,21 +73,28 @@ func (h issuesHandlers) planEpicBranches(v domain.Issue) (epicBranchPlan, error)
 // storage failures never fail the save; they come back as warnings.
 func (h issuesHandlers) applyEpicBranches(c *gin.Context, plan epicBranchPlan, issueID string) []string {
 	if plan.empty() || h.ensureRemoteBranch == nil {
-		return nil
+		return plan.warnings
 	}
 	var userID int64
 	if user, ok := h.requestUser(c.Request, true); ok && user != nil {
 		userID = user.ID
 	}
-	var warnings []string
+	warnings := slices.Clone(plan.warnings)
 	ensure := func(targets []epicBranchTarget) map[string]string {
 		added := map[string]string{}
 		for _, target := range targets {
 			repository := target.repository
-			if _, err := h.ensureRemoteBranch(c.Request.Context(), userID, repository, target.branch, strings.TrimSpace(repository.DefaultBranch)); err != nil {
+			created, err := h.ensureRemoteBranch(c.Request.Context(), userID, repository, target.branch, strings.TrimSpace(repository.DefaultBranch))
+			if err != nil {
 				log.Printf("ensure epic branch %s on repository %s: %v", target.branch, repository.ID, err)
 				warnings = append(warnings, fmt.Sprintf("Repository %s: epic branch %s could not be created or verified on the remote (remote unreachable or credentials missing); it was not recorded", repository.Name, target.branch))
 				continue
+			}
+			if !created {
+				// Issue numbers are only unique per project and tracker
+				// issues reuse external numbers, so a branch that already
+				// exists may belong to another epic: record it, but say so.
+				warnings = append(warnings, fmt.Sprintf("Repository %s: epic branch %s already existed on the remote and was recorded as is; check that it belongs to this epic", repository.Name, target.branch))
 			}
 			added[repository.ID] = target.branch
 		}
@@ -124,12 +136,16 @@ func (h issuesHandlers) issueHasChildren(issue domain.Issue) bool {
 }
 
 // epicBranchTargets lists the bound repositories of epic that have no branch
-// recorded yet, with their validated epic branch names.
-func (h issuesHandlers) epicBranchTargets(number int, epic domain.Issue) ([]epicBranchTarget, error) {
+// recorded yet, with their validated epic branch names. A repository whose
+// epic branch is already recorded by another issue on the same remote is
+// skipped with a warning, so two epics with the same number never share one
+// branch.
+func (h issuesHandlers) epicBranchTargets(number int, epic domain.Issue) ([]epicBranchTarget, []string, error) {
 	// Older intake and tracker sync stored the repository default as
 	// BaseBranch; that is not an epic branch.
 	h.normalizeLegacyIssueBaseBranch(&epic)
 	var targets []epicBranchTarget
+	var warnings []string
 	for _, id := range h.issueBoundRepositoryIDs(epic) {
 		if epic.WorkBranchForRepository(id) != "" {
 			continue
@@ -143,11 +159,57 @@ func (h issuesHandlers) epicBranchTargets(number int, epic domain.Issue) ([]epic
 			err = fmt.Errorf("epic branch %s is a shared branch", branch)
 		}
 		if err != nil {
-			return nil, HTTPError{Status: http.StatusBadRequest, Message: fmt.Sprintf("Repository %s: %v; adjust the repository work-branch prefix", repository.Name, err)}
+			return nil, nil, HTTPError{Status: http.StatusBadRequest, Message: fmt.Sprintf("Repository %s: %v; adjust the repository work-branch prefix", repository.Name, err)}
 		}
 		targets = append(targets, epicBranchTarget{repository: repository, branch: branch})
 	}
-	return targets, nil
+	if len(targets) == 0 {
+		return nil, nil, nil
+	}
+	kept := targets[:0]
+	for _, target := range targets {
+		if owner, ok := h.epicBranchOwner(epic, target.repository, target.branch); ok {
+			warnings = append(warnings, fmt.Sprintf("Repository %s: epic branch %s is already recorded by issue #%d (%s); it was not recorded for this epic", target.repository.Name, target.branch, owner.Number, owner.Title))
+			continue
+		}
+		kept = append(kept, target)
+	}
+	return kept, warnings, nil
+}
+
+// epicBranchOwner finds another issue that already records branch on
+// repository or on any repository with the same remote. The epic's own
+// children are not owners: they build on the epic branch.
+func (h issuesHandlers) epicBranchOwner(epic domain.Issue, repository domain.Repository, branch string) (domain.Issue, bool) {
+	key := repositoryRemoteKey(repository)
+	sameRemote := map[string]bool{repository.ID: true}
+	for _, other := range h.repo.Repositories() {
+		if key != "" && repositoryRemoteKey(other) == key {
+			sameRemote[other.ID] = true
+		}
+	}
+	for _, other := range h.repo.Issues() {
+		if other.ID == epic.ID || (epic.ID != "" && strings.TrimSpace(other.ParentID) == epic.ID) {
+			continue
+		}
+		for _, id := range h.issueBoundRepositoryIDs(other) {
+			if sameRemote[id] && other.WorkBranchForRepository(id) == branch {
+				return other, true
+			}
+		}
+	}
+	return domain.Issue{}, false
+}
+
+// repositoryRemoteKey normalizes a repository's remote so repositories bound
+// to the same remote in different projects compare equal.
+func repositoryRemoteKey(repository domain.Repository) string {
+	remote := strings.TrimSpace(repository.CloneURL)
+	if remote == "" {
+		remote = strings.TrimSpace(repository.LocalPath)
+	}
+	remote = strings.TrimSuffix(strings.TrimRight(strings.ToLower(remote), "/"), ".git")
+	return remote
 }
 
 func (h issuesHandlers) issueBoundRepositoryIDs(issue domain.Issue) []string {

@@ -378,12 +378,13 @@ func (h issuesHandlers) issues(c *gin.Context) {
 						respond(c, err)
 						return
 					}
-					stored, _ = h.repo.Issue(stored.ID)
-					h.applyIssuePriority(domain.Issue{}, false, stored)
 				}
+				// Epic branches are recorded before any urgent dispatch, so a
+				// dispatched child already sees its parent's epic branch.
 				saveWarnings := h.applyEpicBranches(c, epicPlan, stored.ID)
 				if stored.ID != "" {
 					stored, _ = h.repo.Issue(stored.ID)
+					h.applyIssuePriority(domain.Issue{}, false, stored)
 				}
 				h.writeIssueViewWithWarnings(c, 200, stored, saveWarnings)
 				return
@@ -439,12 +440,11 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			respond(c, err)
 			return
 		}
+		// Epic branches are recorded before any urgent dispatch, so a
+		// dispatched child already sees its parent's epic branch.
+		saveWarnings := h.applyEpicBranches(c, epicPlan, v.ID)
 		stored, _ := h.repo.Issue(v.ID)
 		h.applyIssuePriority(existing, found, stored)
-		saveWarnings := h.applyEpicBranches(c, epicPlan, v.ID)
-		if len(epicPlan.own) > 0 {
-			stored, _ = h.repo.Issue(v.ID)
-		}
 		h.writeIssueViewWithWarnings(c, 200, stored, saveWarnings)
 		return
 	}

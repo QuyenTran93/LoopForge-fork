@@ -54,6 +54,9 @@ type deps struct {
 	webhookAttempts *webhookRateLimiter
 	// ensureRemoteBranch creates epic branches on issue save; tests stub it.
 	ensureRemoteBranch ensureRemoteBranchFunc
+	// urgentDispatch replaces schedule.DispatchUrgentNow when set; tests use
+	// it to observe when an urgent dispatch is triggered.
+	urgentDispatch func()
 }
 
 // configureSync is a cross-domain shared dependency configuration behavior (called by mcp/issues/sync).

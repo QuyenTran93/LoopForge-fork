@@ -284,6 +284,29 @@ func TestYieldRunAdmissionRequeuesAtNodeBoundary(t *testing.T) {
 	}
 }
 
+// A yield only helps when the one slot it frees admits the preemptor. A bucket
+// over its limit (slots pinned by rows no candidate can free) gets no request.
+func TestYieldNotRequestedWhenBucketIsOverFull(t *testing.T) {
+	s := yieldFixture(t)
+	now := time.Now().UTC()
+	pinned := runRow{ID: "pinned", Status: "waiting", AdmissionState: "held", QuotaBucket: ptr(PlatformAdmissionBucketKey), YieldCount: domain.MaxRunYields, Revision: 1, Updated: &now}
+	if err := s.DB.Create(&pinned).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.RequestRunYield("victim", "urgent"); ok || err != nil {
+		t.Fatalf("yield requested from an over-full bucket: %v, %v", ok, err)
+	}
+	if ok, err := s.ReleaseParkedRunSlot("victim", "urgent"); ok || err != nil {
+		t.Fatalf("parked release in an over-full bucket: %v, %v", ok, err)
+	}
+	if err := s.DB.Model(&runRow{}).Where("id = ?", "pinned").Update("admission_state", "released").Error; err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.RequestRunYield("victim", "urgent"); !ok || err != nil {
+		t.Fatalf("yield refused once the bucket is exactly full: %v, %v", ok, err)
+	}
+}
+
 func TestYieldRunAdmissionWithdrawsWhenPreemptorIsGone(t *testing.T) {
 	s := yieldFixture(t)
 	if ok, err := s.RequestRunYield("victim", "urgent"); !ok || err != nil {

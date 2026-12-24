@@ -799,3 +799,48 @@ func TestQueuedRunWithoutYieldIsNotReclaimed(t *testing.T) {
 		t.Fatalf("workspace removed: %v", err)
 	}
 }
+
+// A cancelled run whose Runner checkout is already gone is reclaimed with an
+// empty checkpoint, like an idle failed run, instead of retrying the export on
+// every sweep. Its slot was released at the cancel write, not by the cleanup.
+func TestCancelledRunOnRunnerReclaimsMissingWorkspace(t *testing.T) {
+	t.Parallel()
+	e, s := newRecoveryEngine(t)
+	runner := domain.Runner{ID: "runner", OwnerUserID: 1, Status: domain.RunnerStatusOnline}
+	if err := s.PutRunner(runner); err != nil {
+		t.Fatal(err)
+	}
+	ec := domain.TelemetryContext{ExecutionMode: domain.ExecutionModeRunner, ExecutionRunnerID: runner.ID}
+	run := stoppedSOPForReclaim(t, s, ec, "cancelled", false)
+	if run.AdmissionState != "released" {
+		t.Fatalf("cancel left admission %q", run.AdmissionState)
+	}
+	root := filepath.Join(t.TempDir(), "runner-workspace") // never materialized
+	transfers := &runtime.CheckpointTransfers{}
+	t.Cleanup(transfers.Close)
+	exports := 0
+	e.WorkspaceCheckpointTransport = func(ctx context.Context, _ domain.Run, req domain.RunnerWorkspaceRequest) (domain.RunnerWorkspaceResponse, error) {
+		if req.Operation == domain.RunnerWorkspaceOperationCheckpointStatus {
+			return runtime.WorkspaceCheckpointStatus(root), nil
+		}
+		if req.Operation == domain.RunnerWorkspaceOperationCheckpointExport {
+			exports++
+		}
+		return transfers.Handle(ctx, root, req), nil
+	}
+	now := time.Now().UTC()
+	e.cleanupWorkspace(run, now)
+	got, _ := s.RunState(run.ID)
+	meta, _ := s.WorkspaceCheckpoint(run.ID)
+	if got.WorkspaceCleanedAt.IsZero() || got.AdmissionState != "released" || meta.SavedAt == nil || meta.Error != "" {
+		t.Fatalf("cancelled run not reclaimed: cleaned=%v, admission=%q, saved=%v, error=%q", got.WorkspaceCleanedAt, got.AdmissionState, meta.SavedAt, meta.Error)
+	}
+	task, exists := s.RunnerTask("rt-cleanup-" + run.ID)
+	if !exists || task.Status != domain.RunnerTaskQueued || task.Action != domain.RunnerTaskActionCleanupRun || task.RunnerID != runner.ID {
+		t.Fatalf("runner cleanup was not queued: %+v", task)
+	}
+	e.cleanupWorkspace(got, now.Add(time.Second))
+	if exports != 1 {
+		t.Fatalf("checkpoint exported %d times after reclaim", exports)
+	}
+}

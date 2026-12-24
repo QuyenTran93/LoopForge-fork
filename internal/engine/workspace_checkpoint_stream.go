@@ -135,9 +135,11 @@ func (e *Engine) downloadConversationCheckpoint(ctx context.Context, run domain.
 		return err
 	}
 	if err = workspaceCheckpointResponseError(response); err != nil {
-		if errors.Is(err, os.ErrNotExist) && idleSOPStatus(run) && e.defaultExecutionRunner(run) != "" {
+		if errors.Is(err, os.ErrNotExist) && (idleSOPStatus(run) || run.Status == "cancelled") && e.defaultExecutionRunner(run) != "" {
 			// Export may also report a missing file inside the checkout. Only
 			// the Runner's direct probe can confirm that the root is absent.
+			// A cancelled run takes the same way out: without it, its cleanup
+			// would retry the export on every sweep and never settle.
 			meta, _ := e.repo.WorkspaceCheckpoint(run.ID)
 			if meta.SavedAt == nil {
 				probe, probeErr := e.requestWorkspaceCheckpoint(ctx, run, domain.RunnerWorkspaceRequest{RunID: run.ID, WorkspaceLayout: run.ExecutionContext.RunnerWorkspaceLayout, Operation: domain.RunnerWorkspaceOperationCheckpointStatus})

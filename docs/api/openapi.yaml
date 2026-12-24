@@ -3479,6 +3479,19 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BundleError"
+        "503":
+          description: >-
+            Every import slot stayed busy for the bounded wait
+            (bundle_import_busy); retry after the Retry-After header. Checked
+            after the request body is read and access to the target is checked.
+          headers:
+            Retry-After:
+              schema: {type: integer}
+              description: Seconds to wait before retrying
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
   /api/bundles/import:
     post:
       tags: [Assets]
@@ -3556,6 +3569,19 @@ paths:
                 $ref: "#/components/schemas/BundleError"
         "500":
           description: Storage failure (bundle_import_failed); nothing was written
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "503":
+          description: >-
+            Every import slot stayed busy for the bounded wait
+            (bundle_import_busy); retry after the Retry-After header. Checked
+            after the request body is read and access to the target is checked.
+          headers:
+            Retry-After:
+              schema: {type: integer}
+              description: Seconds to wait before retrying
           content:
             application/json:
               schema:
@@ -6333,7 +6359,7 @@ components:
       type: object
       required: [code, error]
       properties:
-        code: {type: string, enum: [bundle_invalid_request, bundle_item_not_found, bundle_forbidden, bundle_mcp_files_forbidden, bundle_secret_detected, bundle_too_large, bundle_conflict, bundle_format_unsupported, bundle_checksum_mismatch, bundle_asset_checksum_mismatch, bundle_export_failed, bundle_import_invalid, bundle_import_failed]}
+        code: {type: string, enum: [bundle_invalid_request, bundle_item_not_found, bundle_forbidden, bundle_mcp_files_forbidden, bundle_secret_detected, bundle_too_large, bundle_conflict, bundle_format_unsupported, bundle_checksum_mismatch, bundle_asset_checksum_mismatch, bundle_export_failed, bundle_import_invalid, bundle_import_failed, bundle_import_busy]}
         error: {type: string}
         items:
           type: array

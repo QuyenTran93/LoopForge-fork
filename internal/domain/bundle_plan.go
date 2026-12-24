@@ -52,6 +52,9 @@ const (
 	BundleErrImportInvalid = "bundle_import_invalid"
 	// BundleErrImportFailed: a storage failure on the server.
 	BundleErrImportFailed = "bundle_import_failed"
+	// BundleErrImportBusy: every import slot stayed taken for the bounded
+	// wait (503 with Retry-After); nothing was read beyond the access check.
+	BundleErrImportBusy = "bundle_import_busy"
 )
 
 // Import request bounds checked right after decoding, before any lookup.

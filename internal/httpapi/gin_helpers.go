@@ -216,6 +216,10 @@ func (w *gzipWriter) body() io.Writer {
 	return w.gz
 }
 
+// Unwrap lets http.ResponseController reach the connection (for example the
+// read deadline of a bundle import body).
+func (w *gzipWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (w *gzipWriter) Write(p []byte) (int, error) {
 	return w.body().Write(p)
 }

@@ -552,6 +552,15 @@ func (r *BotInteractionsRepo) RequeueBotCard(id string) error {
 	return r.DB.Model(&domain.BotInteraction{}).Where("id = ? AND action IN ? AND status = ?", id, []string{"notification", "chat_post", "gate_follow_up"}, domain.BotReplyFailed).Updates(map[string]any{"status": domain.BotReady, "last_error": "", "terminal_reason": "", "send_key": randomHex(16), "delivery_generation": gorm.Expr("delivery_generation + 1"), "send_started_at_us": 0, "send_attempts": 0, "undelivered_retries": 0, "next_send_at_us": 0, "updated_at": time.Now().UTC()}).Error
 }
 
+// CancelQueuedBotInteraction cancels a platform-prepared interaction of the
+// given action that has not started sending (queued or ready). It reports
+// whether it was cancelled; an item already running, sending or finished is
+// left alone.
+func (r *BotInteractionsRepo) CancelQueuedBotInteraction(id, action, detail string) (bool, error) {
+	result := r.DB.Model(&domain.BotInteraction{}).Where("id = ? AND action = ? AND status IN ?", id, action, []string{domain.BotQueued, domain.BotReady}).Updates(map[string]any{"status": domain.BotCancelled, "last_error": truncateBotDetail(detail), "updated_at": time.Now().UTC()})
+	return result.RowsAffected == 1, result.Error
+}
+
 // Serializes registering the same external Bot across project configs. The
 // receiver later claims this same connection row, avoiding duplicate sockets.
 func (r *BotInteractionsRepo) lockBotDefinition(tx *gorm.DB, key string) error {

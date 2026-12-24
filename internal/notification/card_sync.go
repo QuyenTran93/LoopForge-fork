@@ -30,6 +30,10 @@ const (
 // cardSyncBackoff is the wait before attempt n+1 after a retryable failure.
 var cardSyncBackoff = []time.Duration{5 * time.Second, 30 * time.Second, 2 * time.Minute}
 
+// cardSyncWaitInterval is the wait before checking again a card whose
+// update is still in progress elsewhere (CardUpdateWaiting).
+var cardSyncWaitInterval = 15 * time.Second
+
 // CardReconcileInterval is the reconcile sweep period (tests shorten it).
 var CardReconcileInterval = 60 * time.Second
 
@@ -119,6 +123,10 @@ func (s *Service) SyncOneCard(ctx context.Context) (bool, error) {
 		return finish(domain.CardStateSynced, "", now)
 	case botinteraction.CardUpdateUnsupported:
 		return finish(domain.CardStateUnsupported, out.SafeDetail, now)
+	case botinteraction.CardUpdateWaiting:
+		// Still in progress elsewhere; the channel bounds the wait.
+		_, err := s.Store.WaitCardSync(*item, out.SafeDetail, now.Add(cardSyncWaitInterval))
+		return true, err
 	case botinteraction.CardUpdateRetryable:
 		if item.CardAttempts >= cardSyncMaxAttempts {
 			return finish(domain.CardStateSyncFailed, "retries exhausted: "+out.SafeDetail, now)

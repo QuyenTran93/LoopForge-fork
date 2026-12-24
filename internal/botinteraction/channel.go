@@ -207,7 +207,18 @@ const (
 	CardUpdatePermanent CardUpdateOutcome = "permanent"
 	// CardUpdateUnsupported: the channel cannot edit sent cards.
 	CardUpdateUnsupported CardUpdateOutcome = "unsupported"
+	// CardUpdateWaiting: the update is still in progress elsewhere (for
+	// example a message queued on a live connection); check again later
+	// without using up an attempt. The channel bounds how long it waits.
+	CardUpdateWaiting CardUpdateOutcome = "waiting"
 )
+
+// CardUpdateTimeouter is an optional refinement of CardUpdater for channels
+// whose update needs longer than the default send timeout (it must stay
+// below the card sync lease).
+type CardUpdateTimeouter interface {
+	CardUpdateTimeout() time.Duration
+}
 
 // CardUpdateResult is the outcome of CardUpdater.UpdateCard.
 type CardUpdateResult struct {

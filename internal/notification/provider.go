@@ -120,25 +120,30 @@ func (p *CLIProvider) call(ctx context.Context, botID, secret string, args ...st
 	defer cancel()
 	dir, err := os.MkdirTemp("", "agentflow-wecom-")
 	if err != nil {
-		return nil, errors.New("notification temp directory unavailable")
+		return nil, notStarted(errors.New("notification temp directory unavailable"))
 	}
 	defer os.RemoveAll(dir)
 	for attempt := 0; attempt < 2; attempt++ {
+		// Every failure up to cmd.Start is before wecom-cli could submit
+		// anything (the second attempt only follows a 853004 refusal).
 		token, err := p.token(ctx, botID, secret)
 		if err != nil {
-			return nil, err
+			return nil, notStarted(err)
 		}
 		cmd := exec.CommandContext(ctx, p.Binary, args...)
 		cmd.Env = wecomCLIEnv(token, dir)
 		var out boundedBuffer
 		cmd.Stdout = &out
 		cmd.Stderr = io.Discard
-		err = cmd.Run()
+		if err := cmd.Start(); err != nil {
+			if errors.Is(err, exec.ErrNotFound) {
+				return nil, notStarted(errors.New("notification service is missing wecom-cli; contact an administrator"))
+			}
+			return nil, notStarted(errors.New("WeCom CLI could not be started"))
+		}
+		err = cmd.Wait()
 		if ctx.Err() != nil {
 			return nil, errors.New("WeCom notification request timed out")
-		}
-		if errors.Is(err, exec.ErrNotFound) {
-			return nil, errors.New("notification service is missing wecom-cli; contact an administrator")
 		}
 		code, parseErr := wecomResultCode(out.Bytes())
 		if parseErr != nil {
@@ -157,6 +162,22 @@ func (p *CLIProvider) call(ctx context.Context, botID, secret string, args ...st
 	}
 	return nil, failure(853004)
 }
+
+// errSendNotStarted marks a wecom-cli call that failed before the CLI
+// process started (token, temp directory, missing binary): nothing can have
+// been submitted, so a retry cannot post a message twice.
+var errSendNotStarted = errors.New("wecom-cli did not start")
+
+type notStartedError struct{ err error }
+
+func (e notStartedError) Error() string { return e.err.Error() }
+func (e notStartedError) Unwrap() []error {
+	return []error{e.err, errSendNotStarted}
+}
+
+// notStarted wraps err as a failure before wecom-cli started. A platform
+// refusal (ProviderError) stays visible to errors.As.
+func notStarted(err error) error { return notStartedError{err: err} }
 
 // wecomCLIEnv builds the isolated wecom-cli environment: only a whitelist of
 // host variables is inherited, plus the per-call access token and config dir.

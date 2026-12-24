@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log"
 	"strings"
+	"time"
 )
 
 // WeCom versions of the write-confirmation and clarification cards. WeCom
@@ -317,7 +318,8 @@ func (w *wecomChannel) UpdateCard(ctx context.Context, bot domain.NotificationBo
 // followUpOverConnection queues the follow-up of a chat-origin card on the
 // bot's live connection and waits for the send result. The interaction ID is
 // fixed per delivery: a retry after a failed send requeues that same message
-// and a retry after a timeout waits on it again, so it is posted once.
+// and a later check of a still-queued message waits on it again, so it is
+// posted once.
 func (w *wecomChannel) followUpOverConnection(ctx context.Context, bot domain.NotificationBot, delivery domain.NotificationDelivery, text string) CardUpdateResult {
 	if !bot.InteractionEnabled || w.svc == nil || w.svc.Store == nil {
 		return CardUpdateResult{Outcome: CardUpdateUnsupported, SafeDetail: "WeCom bot chat is not enabled; cannot send the follow-up to the originating chat"}
@@ -330,7 +332,9 @@ func (w *wecomChannel) followUpOverConnection(ctx context.Context, bot domain.No
 	if err := w.svc.Store.RequeueBotCard(item.ID); err != nil {
 		return CardUpdateResult{Outcome: CardUpdateRetryable, SafeDetail: "could not requeue the WeCom follow-up; will retry"}
 	}
-	_, err := w.svc.waitSent(ctx, item.ID, "gate follow-up")
+	waitCtx, cancel := context.WithTimeout(ctx, wecomFollowUpWait)
+	record, err := w.svc.waitSent(waitCtx, item.ID, "gate follow-up")
+	cancel()
 	switch {
 	case err == nil:
 		return CardUpdateResult{Outcome: CardUpdated}
@@ -339,11 +343,46 @@ func (w *wecomChannel) followUpOverConnection(ctx context.Context, bot domain.No
 	case errors.Is(err, ErrWeComOriginUnavailable), errors.Is(err, ErrCardExpired):
 		return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "WeCom follow-up was not sent: " + err.Error()}
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-		// Still queued under the same ID: the next attempt waits on it.
-		return CardUpdateResult{Outcome: CardUpdateRetryable, SafeDetail: "WeCom follow-up is still being sent; will check again"}
+		return w.followUpStillQueued(record)
 	}
 	// reply_failed or cancelled: not posted; the retry requeues it.
 	return CardUpdateResult{Outcome: CardUpdateRetryable, SafeDetail: "WeCom follow-up was not sent; will retry: " + err.Error()}
+}
+
+// wecomFollowUpTimeout bounds one gate follow-up attempt: wecom-cli takes up
+// to 50s (token and send), more than the default send timeout. It stays
+// below the card sync lease (repo.CardSyncLease, 2 minutes).
+const wecomFollowUpTimeout = 60 * time.Second
+
+// wecomFollowUpWait is how long one sync attempt waits for a follow-up
+// queued on the live connection before handing the worker back; the bot
+// sends its queue in order, after any assistant turn in progress.
+const wecomFollowUpWait = 15 * time.Second
+
+// wecomFollowUpMaxQueued is how long a follow-up may stay queued on the live
+// connection before it is cancelled and the card is given up.
+const wecomFollowUpMaxQueued = 30 * time.Minute
+
+// CardUpdateTimeout gives the WeCom gate follow-up room for wecom-cli.
+func (w *wecomChannel) CardUpdateTimeout() time.Duration { return wecomFollowUpTimeout }
+
+// followUpStillQueued handles a follow-up the live connection has not sent
+// yet. It does not use up a sync attempt (the card would end sync_failed
+// while the message still goes out later): the card waits until the message
+// reaches a final status. A follow-up queued longer than
+// wecomFollowUpMaxQueued is cancelled before the card is given up, so a
+// given-up card never gets its message afterwards.
+func (w *wecomChannel) followUpStillQueued(record domain.BotInteraction) CardUpdateResult {
+	waiting := CardUpdateResult{Outcome: CardUpdateWaiting, SafeDetail: "WeCom follow-up is queued on the bot connection; will check again"}
+	if record.CreatedAt.IsZero() || time.Since(record.CreatedAt) < wecomFollowUpMaxQueued {
+		return waiting
+	}
+	cancelled, err := w.svc.Store.CancelQueuedBotInteraction(record.ID, ActionGateFollowUp, "the gate follow-up was not sent in time")
+	if err != nil || !cancelled {
+		// Already being sent (or the cancel failed): its result decides.
+		return waiting
+	}
+	return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "WeCom follow-up was not sent within 30 minutes; cancelled"}
 }
 
 // WeComGateFollowUpText is the follow-up message of a gate closed outside

@@ -118,3 +118,13 @@ func (r *NotificationsRepo) FinishCardSync(item domain.NotificationDelivery, sta
 	result := r.DB.Model(&domain.NotificationDelivery{}).Where("id = ? AND card_state = ? AND card_lease_token = ?", item.ID, domain.CardStateSyncing, item.CardLeaseToken).Updates(updates)
 	return result.RowsAffected == 1, result.Error
 }
+
+// WaitCardSync puts a claimed card back to sync_pending until next without
+// using up the attempt its claim counted: the channel's update is still in
+// progress elsewhere (a queued WeCom follow-up). It only applies while the
+// caller still holds the lease.
+func (r *NotificationsRepo) WaitCardSync(item domain.NotificationDelivery, detail string, next time.Time) (bool, error) {
+	updates := map[string]any{"card_state": domain.CardStateSyncPending, "card_error": truncateBotDetail(detail), "card_lease_token": "", "card_lease_until": nil, "card_next_at": next, "card_attempts": max(item.CardAttempts-1, 0)}
+	result := r.DB.Model(&domain.NotificationDelivery{}).Where("id = ? AND card_state = ? AND card_lease_token = ?", item.ID, domain.CardStateSyncing, item.CardLeaseToken).Updates(updates)
+	return result.RowsAffected == 1, result.Error
+}

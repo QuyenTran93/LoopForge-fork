@@ -62,8 +62,9 @@ func New(s *repo.Store) *Service {
 }
 
 // classifyProviderSend maps wecom-cli outcomes to delivery evidence. Platform
-// error codes and local content validation are explicit rejections;
-// any other failure may have happened after the CLI submitted the message.
+// error codes and local content validation are explicit rejections; a
+// failure before the CLI process started is not delivered (retryable); any
+// other failure may have happened after the CLI submitted the message.
 func classifyProviderSend(err error) botinteraction.SendResult {
 	if err == nil {
 		return botinteraction.SendResult{Outcome: botinteraction.Delivered}
@@ -74,6 +75,10 @@ func classifyProviderSend(err error) botinteraction.SendResult {
 	}
 	if errors.Is(err, errNotificationContentLength) {
 		return botinteraction.SendResult{Outcome: botinteraction.Rejected, Code: "invalid_content", SafeDetail: err.Error()}
+	}
+	if errors.Is(err, errSendNotStarted) {
+		// Failed before wecom-cli started: certainly not posted.
+		return botinteraction.SendResult{Outcome: botinteraction.NotDelivered, Code: "not_started", Retryable: true, SafeDetail: err.Error()}
 	}
 	return botinteraction.SendResult{Outcome: botinteraction.Unknown, Code: "unconfirmed", SafeDetail: err.Error()}
 }

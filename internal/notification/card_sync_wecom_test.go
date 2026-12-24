@@ -6,6 +6,8 @@ import (
 	"agentflow/internal/repo"
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -284,5 +286,108 @@ func TestWeComGateFollowUpChatOriginOverConnection(t *testing.T) {
 	rows := queued()
 	if provider.sent != 0 || len(rows) != 1 || !strings.Contains(rows[0].Content, `Gate "Review"`) || rows[0].SendRoute != repo.BotSendRoutePushChat {
 		t.Fatalf("wecom-cli sends=%d interactions=%+v", provider.sent, rows)
+	}
+}
+
+// With the real wecom-cli provider, a token request that fails before the
+// CLI starts is retried (it certainly did not post), and the follow-up gets
+// more time than the default send timeout.
+func TestWeComGateFollowUpTokenFailureIsRetried(t *testing.T) {
+	svc, store, _ := wecomFollowUpFixture(t, true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	svc.Provider = &CLIProvider{HTTP: server.Client(), authURL: server.URL, Binary: "agentflow-missing-wecom-cli"}
+	wecomFollowUpCard(t, store, "w-token", webAlice)
+	if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
+		t.Fatalf("sync = %v %v", ok, err)
+	}
+	if got := cardState(t, store, "w-token"); got.CardState != domain.CardStateSyncPending || !strings.Contains(got.CardError, "will retry") {
+		t.Fatalf("token failure state = %q (%s)", got.CardState, got.CardError)
+	}
+	var budget time.Duration
+	svc.Interactions.ConfigureWeCom(nil, func(ctx context.Context, _, _, _, _ string) botinteraction.SendResult {
+		if deadline, ok := ctx.Deadline(); ok {
+			budget = time.Until(deadline)
+		}
+		return botinteraction.SendResult{Outcome: botinteraction.Delivered}
+	})
+	if err := store.DB.Model(&domain.NotificationDelivery{}).Where("id = ?", "w-token").Update("card_next_at", time.Now().UTC().Add(-time.Second)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
+		t.Fatalf("retry = %v %v", ok, err)
+	}
+	if got := cardState(t, store, "w-token"); got.CardState != domain.CardStateSynced {
+		t.Fatalf("state = %q (%s)", got.CardState, got.CardError)
+	}
+	if budget <= 50*time.Second || budget >= repo.CardSyncLease {
+		t.Fatalf("follow-up time budget = %v; want more than wecom-cli's 50s, less than the lease", budget)
+	}
+}
+
+// A chat-origin follow-up still queued on the live connection keeps its
+// card pending without using up sync attempts, then follows the message's
+// final status.
+func TestWeComGateFollowUpQueuedDoesNotUseAttempts(t *testing.T) {
+	svc, store, _ := wecomFollowUpFixture(t, true, func(b *domain.NotificationBot) { b.InteractionEnabled = true })
+	wecomFollowUpCard(t, store, "w-queued", webAlice, func(d *domain.NotificationDelivery) { d.Origin = domain.NotificationOriginChat })
+	due := func() {
+		if err := store.DB.Model(&domain.NotificationDelivery{}).Where("id = ?", "w-queued").Update("card_next_at", time.Now().UTC().Add(-time.Second)).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i <= cardSyncMaxAttempts; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+		ok, err := svc.SyncOneCard(ctx)
+		cancel()
+		if !ok || err != nil {
+			t.Fatalf("sync %d = %v %v", i, ok, err)
+		}
+		if got := cardState(t, store, "w-queued"); got.CardState != domain.CardStateSyncPending || got.CardAttempts != 0 {
+			t.Fatalf("queued sync %d: state = %q attempts=%d (%s)", i, got.CardState, got.CardAttempts, got.CardError)
+		}
+		due()
+	}
+	if err := store.DB.Model(&domain.BotInteraction{}).Where("delivery_id = ? AND action = ?", "w-queued", botinteraction.ActionGateFollowUp).Update("status", "replied").Error; err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
+		t.Fatalf("sync = %v %v", ok, err)
+	}
+	if got := cardState(t, store, "w-queued"); got.CardState != domain.CardStateSynced {
+		t.Fatalf("state = %q (%s)", got.CardState, got.CardError)
+	}
+}
+
+// A follow-up queued too long is cancelled before its card is given up, so
+// the message cannot go out after the card was marked failed.
+func TestWeComGateFollowUpQueuedTooLongIsCancelled(t *testing.T) {
+	svc, store, _ := wecomFollowUpFixture(t, true, func(b *domain.NotificationBot) { b.InteractionEnabled = true })
+	wecomFollowUpCard(t, store, "w-stale", webAlice, func(d *domain.NotificationDelivery) { d.Origin = domain.NotificationOriginChat })
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	if ok, err := svc.SyncOneCard(ctx); !ok || err != nil {
+		t.Fatalf("sync = %v %v", ok, err)
+	}
+	cancel()
+	rows := store.DB.Model(&domain.BotInteraction{}).Where("delivery_id = ? AND action = ?", "w-stale", botinteraction.ActionGateFollowUp)
+	if err := rows.Update("created_at", time.Now().UTC().Add(-31*time.Minute)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DB.Model(&domain.NotificationDelivery{}).Where("id = ?", "w-stale").Update("card_next_at", time.Now().UTC().Add(-time.Second)).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	if ok, err := svc.SyncOneCard(ctx); !ok || err != nil {
+		t.Fatalf("sync = %v %v", ok, err)
+	}
+	if got := cardState(t, store, "w-stale"); got.CardState != domain.CardStateSyncFailed || !strings.Contains(got.CardError, "cancelled") {
+		t.Fatalf("state = %q (%s)", got.CardState, got.CardError)
+	}
+	var item domain.BotInteraction
+	if err := store.DB.Where("delivery_id = ? AND action = ?", "w-stale", botinteraction.ActionGateFollowUp).First(&item).Error; err != nil || item.Status != domain.BotCancelled {
+		t.Fatalf("interaction = %+v %v", item, err)
 	}
 }

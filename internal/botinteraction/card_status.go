@@ -135,7 +135,11 @@ func (s *Service) UpdateCard(ctx context.Context, bot domain.NotificationBot, de
 	if err != nil || strings.TrimSpace(secret) == "" {
 		return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "bot credentials unavailable"}
 	}
-	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
+	timeout := sendTimeout
+	if t, ok := channel.(CardUpdateTimeouter); ok {
+		timeout = t.CardUpdateTimeout()
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	return updater.UpdateCard(ctx, bot, Credential{Secret: secret}, delivery, card, res)
 }

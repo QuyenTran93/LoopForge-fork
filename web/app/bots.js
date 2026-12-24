@@ -119,7 +119,7 @@ function botWriteFieldHTML(bot){
 // gate a card asked about is decided elsewhere (plan D5). Off by default.
 function botGateFollowUpFieldHTML(bot){
  if(botChannel(bot)!=='wecom')return '';
- return `<label class="bot-check" title="${escapeHTML(lfT('企业微信无法修改已发送的卡片。开启后，卡片对应的关卡在网页、API 或其他渠道处理时，会在同一会话补发一条简短消息；在该卡片上直接点击处理时不补发。','WeCom cannot edit sent cards. When on, a short message is posted to the same chat if the gate a card asked about is decided on the web, API or another channel; nothing is posted when the card itself is clicked.'))}"><input name="gateFollowUp" type="checkbox" role="switch" ${(bot._gateFollowUp??bot.gateFollowUp)?'checked':''}>${lfT('关卡在别处处理后补发消息','Post a follow-up when a gate is decided elsewhere')}</label>`;
+ return `<div class="bot-check-field"><label class="bot-check"><input name="gateFollowUp" type="checkbox" role="switch" aria-describedby="gateFollowUpHint" ${(bot._gateFollowUp??bot.gateFollowUp)?'checked':''}>${lfT('关卡在别处处理后补发消息','Post a follow-up when a gate is decided elsewhere')}</label><small class="muted" id="gateFollowUpHint">${lfT('企业微信无法修改已发送的卡片。开启后，卡片对应的关卡在网页、API 或其他渠道处理时，会在同一会话补发一条简短消息；在该卡片上直接点击处理时不补发。','WeCom cannot edit sent cards. When on, a short message is posted to the same chat if the gate a card asked about is decided on the web, API or another channel; nothing is posted when the card itself is clicked.')}</small></div>`;
 }
 function botCredentialPaneHTML(bot,manage){
  const c=botChannelInfo(bot),plaintext=bot.credentialFormat==='plaintext';

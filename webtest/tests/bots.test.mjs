@@ -222,6 +222,10 @@ test('wecom bot toggles gate follow-up messages, off by default', async (t) => {
   assert.ok(form.elements.gateFollowUp, 'gate follow-up switch');
   assert.equal(form.elements.gateFollowUp.checked, false);
   assert.match(form.elements.gateFollowUp.closest('label').textContent, /补发消息|follow-up/);
+  const followUpHint = app.document.getElementById(form.elements.gateFollowUp.getAttribute('aria-describedby'));
+  assert.ok(followUpHint, 'follow-up hint is linked via aria-describedby');
+  assert.match(followUpHint.textContent, /企业微信无法修改|WeCom cannot edit/);
+  assert.equal(form.elements.gateFollowUp.closest('label').hasAttribute('title'), false);
   form.elements.gateFollowUp.checked = true;
   form.dispatchEvent(new app.window.Event('input', { bubbles: true }));
   assert.equal(app.evaluate(`botCredentialsDirty(botUI.selected)`), true);

@@ -104,10 +104,16 @@ func (h *bundleHandlers) export(c *gin.Context) {
 		h.respondBundleError(c, err)
 		return
 	}
-	// The import limits apply here too, so an export is always importable.
-	if msg := domain.BundleLimitError(bundle); msg != "" {
-		bundleError(c, http.StatusRequestEntityTooLarge, &domain.BundleError{Code: domain.BundleErrTooLarge,
-			Message: msg + ", more than an import accepts; export fewer items in several bundles"})
+	// Every bundle check of an import applies here too, so an export is
+	// always importable.
+	if msg, tooLarge := domain.BundleImportCheck(bundle); msg != "" {
+		if tooLarge {
+			bundleError(c, http.StatusRequestEntityTooLarge, &domain.BundleError{Code: domain.BundleErrTooLarge,
+				Message: msg + ", more than an import accepts; export fewer items in several bundles or shorten the field"})
+		} else {
+			bundleError(c, http.StatusUnprocessableEntity, &domain.BundleError{Code: domain.BundleErrNotImportable,
+				Message: msg + "; an import would reject this bundle, so fix the asset first"})
+		}
 		return
 	}
 	raw, err := json.Marshal(bundle)

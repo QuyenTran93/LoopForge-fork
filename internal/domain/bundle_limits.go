@@ -1,0 +1,309 @@
+package domain
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+// Field size bounds of an imported bundle and request. They bound every
+// string the import preview, its errors and its requirements repeat, so an
+// import response has a known maximum size. Each fits whatever a normal save
+// accepts (a resource ID has at most 64 runes, a stored name 255).
+const (
+	// BundleImportMaxIDBytes caps asset IDs, reference IDs, LOOP node IDs,
+	// secret refs and decision newIds.
+	BundleImportMaxIDBytes = 256
+	// BundleImportMaxNameBytes caps asset and LOOP node names and secret hints.
+	BundleImportMaxNameBytes = 1024
+	// BundleImportMaxPathBytes caps file paths (manifest and inline skill files).
+	BundleImportMaxPathBytes = 1024
+	// BundleImportMaxDetailBytes caps a manifest requirement's detail.
+	BundleImportMaxDetailBytes = 4096
+	// BundleImportMaxMCPKeyBytes caps an MCP header or environment name (and
+	// the field/name of a manifest secret).
+	BundleImportMaxMCPKeyBytes = 256
+	// BundleImportMaxMCPValueBytes caps an MCP header or environment value,
+	// both as imported (before the secret scan) and after the provided
+	// secrets are filled in.
+	BundleImportMaxMCPValueBytes = 16 << 10
+	// BundleImportMaxMCPFieldsBytes caps the names and values of all headers
+	// and environment entries of one MCP server, before and after secrets
+	// are filled in.
+	BundleImportMaxMCPFieldsBytes = 64 << 10
+	// BundleImportMaxSecretBytes caps one provided secret value.
+	BundleImportMaxSecretBytes = 16 << 10
+	// BundleImportMaxMessageBytes caps one plan reason or requirement detail.
+	BundleImportMaxMessageBytes = 2048
+	// BundleImportMaxPlanTextBytes caps the total bytes of the reasons,
+	// requirements and warnings of one plan; what is over it is replaced by
+	// one line saying how many were left out.
+	BundleImportMaxPlanTextBytes = 1 << 20
+	// bundlePlanEntryOverhead is counted per reason/requirement/warning on
+	// top of its text, for the JSON around it.
+	bundlePlanEntryOverhead = 64
+	// bundleMessageIDRunes truncates an ID or name quoted in an error.
+	bundleMessageIDRunes = 80
+)
+
+// BundleErrNotImportable: export built a bundle an import would reject (a
+// field over an import bound, an ID with surrounding spaces); 422.
+const BundleErrNotImportable = "bundle_not_importable"
+
+// bundleQuote quotes s for an error message, truncated so a rejected
+// over-long value is not echoed back whole.
+func bundleQuote(s string) string {
+	return strconv.Quote(bundleTruncateRunes(s, bundleMessageIDRunes))
+}
+
+// BundleFieldSizeError rejects a bundle with an ID, name, path, secret
+// declaration, requirement or MCP header/environment entry over the import
+// field bounds. It runs before any other check that quotes these fields.
+func BundleFieldSizeError(b Bundle) string {
+	over := func(what, value string, limit int) string {
+		if len(value) > limit {
+			return fmt.Sprintf("%s %s exceeds %d bytes", what, bundleQuote(value), limit)
+		}
+		return ""
+	}
+	first := func(msgs ...string) string {
+		for _, m := range msgs {
+			if m != "" {
+				return m
+			}
+		}
+		return ""
+	}
+	for ref, asset := range bundleAssetIndex(b.Assets) {
+		if msg := first(over(ref.Type+" ID", ref.ID, BundleImportMaxIDBytes),
+			over("the name of "+ref.Type, bundleAssetName(asset), BundleImportMaxNameBytes)); msg != "" {
+			return msg
+		}
+		for _, dep := range bundleAssetRefs(asset) {
+			if msg := over("the "+dep.Type+" reference of "+ref.Type+" "+bundleQuote(ref.ID), dep.ID, BundleImportMaxIDBytes); msg != "" {
+				return msg
+			}
+		}
+	}
+	for _, wf := range b.Assets.Workflows {
+		for _, node := range wf.Nodes {
+			if msg := first(over("node ID of LOOP "+bundleQuote(wf.ID)+":", node.ID, BundleImportMaxIDBytes),
+				over("node name of LOOP "+bundleQuote(wf.ID)+":", node.Name, BundleImportMaxNameBytes)); msg != "" {
+				return msg
+			}
+		}
+	}
+	for _, skill := range b.Assets.Skills {
+		for name := range skill.Files {
+			if msg := over("inline file path of skill "+bundleQuote(skill.ID)+":", name, BundleImportMaxPathBytes); msg != "" {
+				return msg
+			}
+		}
+	}
+	for _, v := range b.Assets.MCPServers {
+		if msg := first(over("MCP key", v.Key, BundleImportMaxIDBytes), BundleMCPFieldsError(v)); msg != "" {
+			return msg
+		}
+	}
+	m := b.Manifest
+	for _, a := range m.Assets {
+		if msg := first(over("manifest.assets type", a.Type, BundleImportMaxIDBytes), over("manifest.assets ID", a.ID, BundleImportMaxIDBytes),
+			over("manifest.assets name", a.Name, BundleImportMaxNameBytes)); msg != "" {
+			return msg
+		}
+		for _, d := range a.DependsOn {
+			if msg := first(over("manifest.assets dependency type", d.Type, BundleImportMaxIDBytes),
+				over("manifest.assets dependency ID", d.ID, BundleImportMaxIDBytes)); msg != "" {
+				return msg
+			}
+		}
+	}
+	for _, f := range m.Files {
+		if msg := first(over("manifest.files asset type", f.AssetType, BundleImportMaxIDBytes), over("manifest.files asset ID", f.AssetID, BundleImportMaxIDBytes),
+			over("manifest.files path", f.Path, BundleImportMaxPathBytes)); msg != "" {
+			return msg
+		}
+	}
+	for _, s := range m.Secrets {
+		if msg := first(over("manifest.secrets ref", s.Ref, BundleImportMaxIDBytes), over("manifest.secrets asset type", s.AssetType, BundleImportMaxIDBytes),
+			over("manifest.secrets asset ID", s.AssetID, BundleImportMaxIDBytes), over("manifest.secrets field", s.Field, BundleImportMaxMCPKeyBytes),
+			over("manifest.secrets name", s.Name, BundleImportMaxMCPKeyBytes), over("manifest.secrets hint", s.Hint, BundleImportMaxNameBytes)); msg != "" {
+			return msg
+		}
+	}
+	for _, r := range m.Requirements {
+		if msg := first(over("manifest.requirements kind", r.Kind, BundleImportMaxIDBytes), over("manifest.requirements asset type", r.AssetType, BundleImportMaxIDBytes),
+			over("manifest.requirements asset ID", r.AssetID, BundleImportMaxIDBytes), over("manifest.requirements detail", r.Detail, BundleImportMaxDetailBytes)); msg != "" {
+			return msg
+		}
+	}
+	return ""
+}
+
+// BundleMCPFieldsError rejects an MCP server whose header or environment
+// names or values are over the import bounds. It runs before the secret
+// scan and before secrets are filled in.
+func BundleMCPFieldsError(v MCPServerDefinition) string {
+	total := 0
+	for _, field := range []struct {
+		name   string
+		values map[string]string
+	}{{"headers", v.Headers}, {"environment", v.Environment}} {
+		for name, value := range field.values {
+			switch {
+			case len(name) > BundleImportMaxMCPKeyBytes:
+				return fmt.Sprintf("a %s name of MCP server %s exceeds %d bytes", field.name, bundleQuote(BundleMCPID(v)), BundleImportMaxMCPKeyBytes)
+			case len(value) > BundleImportMaxMCPValueBytes:
+				return fmt.Sprintf("%s.%s of MCP server %s exceeds %d bytes", field.name, bundleTruncateRunes(name, bundleMessageIDRunes),
+					bundleQuote(BundleMCPID(v)), BundleImportMaxMCPValueBytes)
+			}
+			total += len(name) + len(value)
+		}
+	}
+	if total > BundleImportMaxMCPFieldsBytes {
+		return fmt.Sprintf("the headers and environment of MCP server %s exceed %d bytes in total", bundleQuote(BundleMCPID(v)), BundleImportMaxMCPFieldsBytes)
+	}
+	return ""
+}
+
+// BundleRequestSizeError rejects decisions and secrets over the field
+// bounds: decision keys and newIds, secret refs and values.
+func BundleRequestSizeError(decisions map[string]BundleImportDecision, secrets map[string]string) string {
+	for key, d := range decisions {
+		switch {
+		case len(key) > BundleImportMaxIDBytes+32:
+			return fmt.Sprintf("decision key %s exceeds %d bytes", bundleQuote(key), BundleImportMaxIDBytes+32)
+		case len(d.Action) > 32:
+			return fmt.Sprintf("the action of decision %s exceeds 32 bytes", bundleQuote(key))
+		case len(d.NewID) > BundleImportMaxIDBytes:
+			return fmt.Sprintf("the newId of decision %s exceeds %d bytes", bundleQuote(key), BundleImportMaxIDBytes)
+		}
+	}
+	for ref, value := range secrets {
+		switch {
+		case len(ref) > BundleImportMaxIDBytes:
+			return fmt.Sprintf("secret ref %s exceeds %d bytes", bundleQuote(ref), BundleImportMaxIDBytes)
+		case len(value) > BundleImportMaxSecretBytes:
+			return fmt.Sprintf("the value of secret %s exceeds %d bytes", bundleQuote(ref), BundleImportMaxSecretBytes)
+		}
+	}
+	return ""
+}
+
+// BundleImportCheck runs every bundle check an import applies right after
+// decoding, before verification and planning, in the same order. Export runs
+// it too, so an exported bundle is always importable. tooLarge tells a size
+// or count bound (bundle_too_large) from another rejection.
+func BundleImportCheck(b Bundle) (msg string, tooLarge bool) {
+	if msg := BundleLimitError(b); msg != "" {
+		return msg, true
+	}
+	if msg := BundleFieldSizeError(b); msg != "" {
+		return msg, true
+	}
+	if msg := BundleIDError(b); msg != "" {
+		return msg, false
+	}
+	if msg := BundleManifestError(b); msg != "" {
+		return msg, false
+	}
+	if msg := BundleMCPSizeError(b); msg != "" {
+		return msg, true
+	}
+	return "", false
+}
+
+// bundleExpandedSize is the length of value after its ${bundle-secret:<ref>}
+// placeholders are replaced by the provided secrets (unresolved ones by
+// nothing), computed without building the string.
+func bundleExpandedSize(value string, secrets map[string]string) int {
+	n := len(value)
+	for _, loc := range bundleSecretPlaceholder.FindAllStringIndex(value, -1) {
+		n += len(secrets[bundleSecretRefOf(value[loc[0]:loc[1]])]) - (loc[1] - loc[0])
+	}
+	return n
+}
+
+// bundleMCPExpandedError reports an MCP server whose headers or environment
+// would exceed the value bounds once the provided secrets are filled in.
+func bundleMCPExpandedError(v MCPServerDefinition, secrets map[string]string) string {
+	total := 0
+	for _, field := range []struct {
+		name   string
+		values map[string]string
+	}{{"headers", v.Headers}, {"environment", v.Environment}} {
+		for name, value := range field.values {
+			size := bundleExpandedSize(value, secrets)
+			if size > BundleImportMaxMCPValueBytes {
+				return fmt.Sprintf("%s.%s would exceed %d bytes once the provided secrets are filled in",
+					field.name, bundleTruncateRunes(name, bundleMessageIDRunes), BundleImportMaxMCPValueBytes)
+			}
+			total += len(name) + size
+		}
+	}
+	if total > BundleImportMaxMCPFieldsBytes {
+		return fmt.Sprintf("the headers and environment would exceed %d bytes in total once the provided secrets are filled in", BundleImportMaxMCPFieldsBytes)
+	}
+	return ""
+}
+
+// capPlanText bounds the text of a plan: each reason and requirement detail
+// is truncated to BundleImportMaxMessageBytes, and once the reasons,
+// requirements and warnings reach BundleImportMaxPlanTextBytes in total the
+// rest of each list is replaced by one line saying how many were left out.
+// An item keeps its status, so a plan that is not OK stays not OK.
+func capPlanText(plan *BundleImportPlan) {
+	budget := BundleImportMaxPlanTextBytes
+	take := func(s string) bool {
+		cost := len(s) + bundlePlanEntryOverhead
+		if cost > budget {
+			budget = 0
+			return false
+		}
+		budget -= cost
+		return true
+	}
+	omitted := func(n int, what string) string {
+		return fmt.Sprintf("%d more %s left out: the preview text is limited to %d bytes", n, what, BundleImportMaxPlanTextBytes)
+	}
+	for i := range plan.Items {
+		reasons := plan.Items[i].Reasons
+		for j := range reasons {
+			reasons[j] = bundleTruncateBytes(reasons[j], BundleImportMaxMessageBytes)
+			if !take(reasons[j]) {
+				plan.Items[i].Reasons = append(reasons[:j:j], omitted(len(reasons)-j, "reasons"))
+				break
+			}
+		}
+	}
+	for j := range plan.Requirements {
+		plan.Requirements[j].Detail = bundleTruncateBytes(plan.Requirements[j].Detail, BundleImportMaxMessageBytes)
+		if !take(plan.Requirements[j].Detail) {
+			left := len(plan.Requirements) - j
+			first := plan.Requirements[j]
+			plan.Requirements = append(plan.Requirements[:j:j], BundleRequirement{Kind: first.Kind, AssetType: first.AssetType, AssetID: first.AssetID,
+				Detail: omitted(left, "requirements")})
+			break
+		}
+	}
+	for j := range plan.Warnings {
+		if !take(plan.Warnings[j]) {
+			plan.Warnings = append(plan.Warnings[:j:j], omitted(len(plan.Warnings)-j, "warnings"))
+			break
+		}
+	}
+}
+
+// bundleTruncateBytes shortens s to at most n bytes (plus the cut mark)
+// without splitting a UTF-8 sequence.
+func bundleTruncateBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	cut := n
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return strings.ToValidUTF8(s[:cut], "") + "…"
+}

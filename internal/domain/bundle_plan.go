@@ -279,6 +279,10 @@ func BundleLimitError(b Bundle) string {
 		return fmt.Sprintf("the bundle has more than %d assets", BundleImportMaxAssets)
 	case len(b.Files)+bundleInlineSkillFiles(a) > BundleImportMaxFiles, len(b.Manifest.Files) > BundleImportMaxFiles:
 		return fmt.Sprintf("the bundle has more than %d files", BundleImportMaxFiles)
+	case len(b.Manifest.Secrets) > BundleImportMaxEntries:
+		return fmt.Sprintf("the bundle declares more than %d secrets", BundleImportMaxEntries)
+	case len(b.Manifest.Requirements) > BundleImportMaxEntries:
+		return fmt.Sprintf("the bundle declares more than %d requirements", BundleImportMaxEntries)
 	}
 	return ""
 }
@@ -297,14 +301,14 @@ func bundleInlineSkillFiles(a BundleAssets) int {
 func BundleMCPSizeError(b Bundle) string {
 	for _, v := range b.Assets.MCPServers {
 		if len(v.URL) > BundleImportMaxMCPURLBytes {
-			return fmt.Sprintf("the URL of MCP server %q exceeds %d bytes", BundleMCPID(v), BundleImportMaxMCPURLBytes)
+			return fmt.Sprintf("the URL of MCP server %s exceeds %d bytes", bundleQuote(BundleMCPID(v)), BundleImportMaxMCPURLBytes)
 		}
 		n := len(v.Command)
 		for _, arg := range v.Args {
 			n += len(arg) + 1
 		}
 		if n > BundleImportMaxMCPCommandBytes {
-			return fmt.Sprintf("the command and arguments of MCP server %q exceed %d bytes", BundleMCPID(v), BundleImportMaxMCPCommandBytes)
+			return fmt.Sprintf("the command and arguments of MCP server %s exceed %d bytes", bundleQuote(BundleMCPID(v)), BundleImportMaxMCPCommandBytes)
 		}
 	}
 	return ""
@@ -316,7 +320,7 @@ func BundleIDError(b Bundle) string {
 	var bad []string
 	for ref := range bundleAssetIndex(b.Assets) {
 		if ref.ID != strings.TrimSpace(ref.ID) {
-			bad = append(bad, fmt.Sprintf("%s %q", ref.Type, ref.ID))
+			bad = append(bad, ref.Type+" "+bundleQuote(ref.ID))
 		}
 	}
 	if len(bad) == 0 {
@@ -570,6 +574,14 @@ func bundleSecretRefOf(m string) string {
 func ResolveBundleSecrets(server *MCPServerDefinition, bundleID string, bindings map[string]BundleSecretRef, secrets map[string]string) (missing []string) {
 	resolve := func(field string, values map[string]string) {
 		for name, value := range values {
+			if bundleExpandedSize(value, secrets) > BundleImportMaxMCPValueBytes {
+				// The planner marks the server invalid; never build the value.
+				delete(values, name)
+				for _, m := range bundleSecretPlaceholder.FindAllString(value, -1) {
+					missing = append(missing, bundleSecretRefOf(m))
+				}
+				continue
+			}
 			unresolved := false
 			out := bundleSecretPlaceholder.ReplaceAllStringFunc(value, func(m string) string {
 				ref := bundleSecretRefOf(m)
@@ -621,6 +633,7 @@ type bundlePlanner struct {
 	targets   map[BundleItemRef]string
 	bindings  map[string]BundleSecretRef
 	dupRefs   map[string]bool
+	secrets   map[string]string
 }
 
 // PlanBundleImport classifies every asset of a verified bundle against the
@@ -630,7 +643,7 @@ func PlanBundleImport(b Bundle, state BundleTargetState, decisions map[string]Bu
 	b, derived := sanitizeImportedBundle(b)
 	p := &bundlePlanner{b: b, state: state, decisions: decisions, index: bundleAssetIndex(b.Assets),
 		items: map[BundleItemRef]*BundleImportItem{}, targets: map[BundleItemRef]string{},
-		bindings: BundleSecretBindings(b.Manifest.Secrets), dupRefs: map[string]bool{}}
+		bindings: BundleSecretBindings(b.Manifest.Secrets), dupRefs: map[string]bool{}, secrets: secrets}
 	seenRefs := map[string]bool{}
 	for _, s := range b.Manifest.Secrets {
 		p.dupRefs[s.Ref] = p.dupRefs[s.Ref] || seenRefs[s.Ref]
@@ -680,6 +693,7 @@ func PlanBundleImport(b Bundle, state BundleTargetState, decisions map[string]Bu
 	}
 	plan.Writes, plan.Requirements = p.writes(refs, secrets, plan.Requirements)
 	plan.Warnings = p.warnings()
+	capPlanText(&plan)
 	return plan
 }
 
@@ -934,6 +948,11 @@ func (p *bundlePlanner) validate(ref BundleItemRef) {
 			if p.dupRefs[s.Ref] && s.AssetType == BundleAssetMCP && s.AssetID == v.ID {
 				invalid("secret %s is declared more than once in the manifest", s.Ref)
 			}
+		}
+		if msg := BundleMCPFieldsError(v); msg != "" {
+			invalid("%s", msg) // the handler rejects it first; kept for direct callers
+		} else if msg := bundleMCPExpandedError(v, p.secrets); msg != "" {
+			invalid("%s", msg)
 		}
 		for _, u := range unboundBundleSecrets(v, p.bindings) {
 			invalid("%s, which the manifest does not declare for this MCP server, field and name", u)

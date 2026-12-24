@@ -353,8 +353,9 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context, importRelease *func())
 	setBundleImportDeadline(c, true, time.Now().Add(bundleImportBodyReadTimeout))
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, bundleImportBodyLimit)
 	err := json.NewDecoder(c.Request.Body).Decode(&body)
-	setBundleImportDeadline(c, true, time.Time{})
 	if err != nil {
+		// The read deadline stays set: net/http drains or closes the rest of
+		// a stalled body before the error is sent, and must not wait on it.
 		var limit *http.MaxBytesError
 		if errors.As(err, &limit) {
 			bundleError(c, http.StatusRequestEntityTooLarge, bundleTooLarge())
@@ -363,6 +364,7 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context, importRelease *func())
 		}
 		return domain.BundleImportRequest{}, domain.BundleImportPlan{}, false
 	}
+	setBundleImportDeadline(c, true, time.Time{})
 	if len(body.Bundle) > domain.BundleMaxBytes {
 		bundleError(c, http.StatusRequestEntityTooLarge, bundleTooLarge())
 		return domain.BundleImportRequest{}, domain.BundleImportPlan{}, false
@@ -402,11 +404,9 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context, importRelease *func())
 		bundleError(c, http.StatusBadRequest, bundleInvalid("target.projectId is required"))
 		return req, domain.BundleImportPlan{}, false
 	}
-	for _, msg := range []string{domain.BundleLimitError(req.Bundle), domain.BundleIDError(req.Bundle), domain.BundleManifestError(req.Bundle), domain.BundleMCPSizeError(req.Bundle)} {
-		if msg != "" {
-			bundleError(c, http.StatusBadRequest, bundleInvalid(msg))
-			return req, domain.BundleImportPlan{}, false
-		}
+	if msg, _ := domain.BundleImportCheck(req.Bundle); msg != "" {
+		bundleError(c, http.StatusBadRequest, bundleInvalid(msg))
+		return req, domain.BundleImportPlan{}, false
 	}
 	if err := domain.VerifyBundle(req.Bundle); err != nil {
 		h.respondBundleImportError(c, err)
@@ -708,7 +708,7 @@ func bundleImportBounds(shape domain.BundleShape, req domain.BundleImportRequest
 	case len(req.Decisions) > domain.BundleImportMaxEntries, len(req.Secrets) > domain.BundleImportMaxEntries:
 		return fmt.Sprintf("decisions and secrets are limited to %d entries each", domain.BundleImportMaxEntries)
 	}
-	return ""
+	return domain.BundleRequestSizeError(req.Decisions, req.Secrets)
 }
 
 func mcpOwnerKey(opts repo.BundleTargetOptions) string {

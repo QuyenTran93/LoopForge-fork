@@ -3362,8 +3362,12 @@ paths:
                 $ref: "#/components/schemas/BundleError"
         "413":
           description: >-
-            Bundle larger than 64 MiB, or with more than 1000 assets or 2000
-            files (the import limits; export fewer items in several bundles)
+            Bundle larger than 64 MiB, or over another bound an import
+            enforces: more than 1000 assets or 2000 files, more than 1000
+            secrets or requirements, an ID over 256 bytes, a name over 1024
+            bytes, an MCP URL over 8 KiB, an MCP command with arguments over
+            16 KiB, or MCP header/environment entries over the import bounds
+            (export fewer items in several bundles, or shorten the field)
             (code bundle_too_large); the size is checked from the file
             manifest before file contents are read
           content:
@@ -3371,7 +3375,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/BundleError"
         "422":
-          description: Literal secret in free text (code bundle_secret_detected, findings lists the locations)
+          description: >-
+            Literal secret in free text (code bundle_secret_detected, findings
+            lists the locations), or the bundle fails another check an import
+            applies, e.g. an asset ID with surrounding spaces (code
+            bundle_not_importable); export runs every bundle check of an
+            import, so an exported bundle is always importable
           content:
             application/json:
               schema:
@@ -3421,7 +3430,18 @@ paths:
         bindings are dropped and listed in requirements). A bundle has at
         most 1000 assets and 2000 files (binary and skill inline files), and
         declares at most 1000 secrets and 1000 requirements; decisions and
-        secrets at most 1000 entries each (400 bundle_invalid_request). At
+        secrets at most 1000 entries each. Field bounds: asset, reference,
+        LOOP node and decision newId IDs and secret refs up to 256 bytes;
+        asset and node names up to 1024 bytes; file paths up to 1024 bytes;
+        manifest requirement details up to 4096 bytes; an MCP URL up to 8 KiB
+        and its command with arguments up to 16 KiB; an MCP header or
+        environment name up to 256 bytes and value up to 16 KiB (also after
+        the provided secrets are filled in, else the server is invalid), all
+        of them up to 64 KiB per server; a provided secret up to 16 KiB
+        (400 bundle_invalid_request, checked before the secret scan). Each
+        reason and requirement detail of the plan is cut at 2048 bytes, and
+        the reasons, requirements and warnings together at 1 MiB; the rest
+        is replaced by a line saying how many were left out. At
         most two imports are planned at once; further requests wait. An MCP marketId is kept
         only when the market catalog has the item and the server's transport,
         URL and auth match it; otherwise the server is imported as a custom
@@ -6369,7 +6389,7 @@ components:
       type: object
       required: [code, error]
       properties:
-        code: {type: string, enum: [bundle_invalid_request, bundle_item_not_found, bundle_forbidden, bundle_mcp_files_forbidden, bundle_secret_detected, bundle_too_large, bundle_conflict, bundle_format_unsupported, bundle_checksum_mismatch, bundle_asset_checksum_mismatch, bundle_export_failed, bundle_import_invalid, bundle_import_failed, bundle_import_busy]}
+        code: {type: string, enum: [bundle_invalid_request, bundle_item_not_found, bundle_forbidden, bundle_mcp_files_forbidden, bundle_secret_detected, bundle_too_large, bundle_conflict, bundle_format_unsupported, bundle_checksum_mismatch, bundle_asset_checksum_mismatch, bundle_export_failed, bundle_import_invalid, bundle_import_failed, bundle_import_busy, bundle_not_importable]}
         error: {type: string}
         items:
           type: array

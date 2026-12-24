@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 // WeCom gate follow-up messages (plan D5): WeCom cannot edit a sent card,
@@ -474,6 +476,41 @@ func TestWeComGateFollowUpQueuedTooLongIsCancelled(t *testing.T) {
 	}
 	var item domain.BotInteraction
 	if err := store.DB.Where("delivery_id = ? AND action = ?", "w-stale", botinteraction.ActionGateFollowUp).First(&item).Error; err != nil || item.Status != domain.BotCancelled {
+		t.Fatalf("interaction = %+v %v", item, err)
+	}
+}
+
+// When sync retries run out while a chat-origin follow-up is still queued on
+// the bot connection, the queued message is cancelled with the card, so it
+// is never posted after the card ends sync_failed (review F6).
+func TestWeComGateFollowUpRetriesExhaustedCancelsQueued(t *testing.T) {
+	svc, store, _ := wecomFollowUpFixture(t, true, func(b *domain.NotificationBot) { b.InteractionEnabled = true })
+	weComBob := domain.RunActor{Kind: domain.RunActorUser, Name: "Bob", Channel: domain.BotChannelWeCom, UserID: 7}
+	wecomFollowUpCard(t, store, "w-exhaust", weComBob, func(d *domain.NotificationDelivery) { d.Origin = domain.NotificationOriginChat })
+	if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
+		t.Fatalf("sync = %v %v", ok, err)
+	}
+	// The click check fails from now on (a retryable result) and this is
+	// the last sync attempt.
+	failClicks := errors.New("click lookup failed")
+	if err := store.DB.Callback().Query().Before("gorm:query").Register("test:fail_card_clicks", func(db *gorm.DB) {
+		if db.Statement.Table == "bot_interactions" && db.Statement.Distinct {
+			db.AddError(failClicks)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DB.Model(&domain.NotificationDelivery{}).Where("id = ?", "w-exhaust").Updates(map[string]any{"card_next_at": time.Now().UTC().Add(-time.Second), "card_attempts": cardSyncMaxAttempts - 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
+		t.Fatalf("sync = %v %v", ok, err)
+	}
+	if got := cardState(t, store, "w-exhaust"); got.CardState != domain.CardStateSyncFailed || !strings.Contains(got.CardError, "retries exhausted") {
+		t.Fatalf("state = %q (%s)", got.CardState, got.CardError)
+	}
+	var item domain.BotInteraction
+	if err := store.DB.Where("delivery_id = ? AND action = ?", "w-exhaust", botinteraction.ActionGateFollowUp).First(&item).Error; err != nil || item.Status != domain.BotCancelled {
 		t.Fatalf("interaction = %+v %v", item, err)
 	}
 }

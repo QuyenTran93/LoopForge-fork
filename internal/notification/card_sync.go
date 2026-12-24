@@ -133,10 +133,15 @@ func (s *Service) SyncOneCard(ctx context.Context) (bool, error) {
 		return true, err
 	case botinteraction.CardUpdateRetryable:
 		if item.CardAttempts >= cardSyncMaxAttempts {
+			// Given up: drop an update still queued in the channel (a
+			// WeCom follow-up waiting on the bot connection), so it is
+			// not posted after the card ends sync_failed.
+			s.Interactions.CancelCardUpdate(bot, *item)
 			return finish(domain.CardStateSyncFailed, "retries exhausted: "+out.SafeDetail, now)
 		}
 		return finish(domain.CardStateSyncPending, out.SafeDetail, now.Add(cardSyncBackoff[min(item.CardAttempts, len(cardSyncBackoff))-1]))
 	}
+	s.Interactions.CancelCardUpdate(bot, *item)
 	return finish(domain.CardStateSyncFailed, out.SafeDetail, now)
 }
 

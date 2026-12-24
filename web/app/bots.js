@@ -257,8 +257,12 @@ function botRecordsHTML(){
 // Gate card sync state of an action-card delivery (D1 cardState). Plain
 // messages have no cardState and get no badge.
 const BOT_CARD_STATES={open:['卡片待处理','Card awaiting action','info'],sync_pending:['卡片待更新','Card update queued','info'],syncing:['卡片更新中','Updating card','info'],synced:['卡片已更新','Card updated','success'],sync_failed:['卡片更新失败','Card update failed','error'],unsupported:['渠道不支持更新卡片','Channel cannot update cards','neutral']};
-function botCardStateLabel(state){const entry=BOT_CARD_STATES[state];if(!entry)return '';return typeof lfT==='function'?lfT(entry[0],entry[1]):entry[0]}
-function botCardStateBadge(item){const entry=BOT_CARD_STATES[item?.cardState];if(!entry)return '';return `<span class="bot-card-state" data-card-state="${escapeHTML(item.cardState)}">${botBadge(botCardStateLabel(item.cardState),entry[2],item.cardState==='sync_pending'||item.cardState==='syncing',item.cardState==='open'?'unchecked':item.cardState)}</span>`}
+// WeCom cannot edit a sent card (plan D5, Q4): its sync states track the
+// gate follow-up message posted to the chat instead.
+const BOT_WECOM_CARD_STATES={sync_pending:['补发消息待发送','Follow-up message queued','info'],syncing:['正在补发消息','Sending follow-up message','info'],synced:['已补发消息','Follow-up message posted','success'],sync_failed:['补发消息失败','Follow-up message failed','error']};
+function botCardStateEntry(state,bot){return (bot&&botChannel(bot)==='wecom'&&BOT_WECOM_CARD_STATES[state])||BOT_CARD_STATES[state]}
+function botCardStateLabel(state,bot){const entry=botCardStateEntry(state,bot);if(!entry)return '';return typeof lfT==='function'?lfT(entry[0],entry[1]):entry[0]}
+function botCardStateBadge(item){const bot=botUI.items.find(b=>b.id===item?.botId);const entry=botCardStateEntry(item?.cardState,bot);if(!entry)return '';return `<span class="bot-card-state" data-card-state="${escapeHTML(item.cardState)}">${botBadge(botCardStateLabel(item.cardState,bot),entry[2],item.cardState==='sync_pending'||item.cardState==='syncing',item.cardState==='open'?'unchecked':item.cardState)}</span>`}
 function botDeliveryExtraHTML(item){
  const followUp=item.eventType==='waiting_reminder'&&item.status==='pending'&&!item.attempts&&item.nextAttemptAt;
  const due=followUp?escapeHTML(new Date(item.nextAttemptAt).toLocaleString()):'';

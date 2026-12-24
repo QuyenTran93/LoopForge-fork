@@ -390,14 +390,15 @@ func (w *wecomChannel) followUpOverConnection(bot domain.NotificationBot, delive
 
 // CancelCardUpdate cancels the gate follow-up of delivery that is still
 // queued on the live connection, so a card that stops being synced (the
-// bot's gateFollowUp flag turned off, bot chat disabled) does not get its
-// message afterwards. A message already being sent is left to finish.
+// bot's gateFollowUp flag turned off, bot chat disabled, sync retries run
+// out or a permanent failure) does not get its message afterwards. A
+// message already being sent is left to finish.
 func (w *wecomChannel) CancelCardUpdate(bot domain.NotificationBot, delivery domain.NotificationDelivery) {
 	if w.svc == nil || w.svc.Store == nil || delivery.Origin != domain.NotificationOriginChat {
 		return
 	}
 	id := notificationInteractionID(bot.ID, ActionGateFollowUp, delivery)
-	if _, err := w.svc.Store.CancelQueuedBotInteraction(id, ActionGateFollowUp, "gate follow-up messages were turned off"); err != nil {
+	if _, err := w.svc.Store.CancelQueuedBotInteraction(id, ActionGateFollowUp, "the card is no longer synced; gate follow-up not sent"); err != nil {
 		log.Printf("wecom gate follow-up cancel failed delivery=%s", delivery.ID)
 	}
 }

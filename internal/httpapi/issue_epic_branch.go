@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -18,6 +19,10 @@ import (
 // epicBranchSaveBudget caps the total git time one issue save spends on epic
 // branches; each repository is further bounded by the engine's own timeout.
 var epicBranchSaveBudget = 30 * time.Second
+
+// epicBranchConcurrency caps how many repositories one save runs git work for
+// at the same time.
+var epicBranchConcurrency = 8
 
 // ensureRemoteBranchFunc creates branch on repository's remote from the tip of
 // from with userID's credentials, reporting whether it was created.
@@ -131,43 +136,91 @@ func (h issuesHandlers) applyEpicBranches(c *gin.Context, plan epicBranchPlan, i
 	// push, and the whole save gets one bounded budget for git work.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), epicBranchSaveBudget)
 	defer cancel()
-	ensure := func(targets []epicBranchTarget) map[string]string {
+	// Repositories are handled concurrently, each bounded by the engine's
+	// per-repository timeout, so hanging remotes cannot use up the budget of
+	// healthy ones.
+	targets := append(slices.Clone(plan.own), plan.parent...)
+	results := h.ensureEpicBranchTargets(ctx, userID, targets)
+	ensure := func(offset int, targets []epicBranchTarget) map[string]string {
 		added := map[string]string{}
-		for _, target := range targets {
-			repository := target.repository
-			if ctx.Err() != nil {
-				warnings = append(warnings, fmt.Sprintf("Repository %s: epic branch %s was skipped because the save ran out of time for git operations; it was not recorded", repository.Name, target.branch))
-				continue
+		for i, target := range targets {
+			result := results[offset+i]
+			warnings = append(warnings, result.warnings...)
+			if result.ok {
+				added[target.repository.ID] = target.branch
 			}
-			created, err := h.ensureRemoteBranch(ctx, userID, repository, target.branch, strings.TrimSpace(repository.DefaultBranch))
-			if err != nil {
-				log.Printf("ensure epic branch %s on repository %s: %v", target.branch, repository.ID, err)
-				warnings = append(warnings, fmt.Sprintf("Repository %s: epic branch %s could not be created or verified on the remote (remote unreachable or credentials missing); it was not recorded", repository.Name, target.branch))
-				continue
-			}
-			if !created {
-				// Issue numbers are only unique per project and tracker
-				// issues reuse external numbers, so a branch that already
-				// exists may belong to another epic: record it, but say so.
-				warnings = append(warnings, fmt.Sprintf("Repository %s: epic branch %s already existed on the remote and was recorded as is; check that it belongs to this epic", repository.Name, target.branch))
-			}
-			added[repository.ID] = target.branch
 		}
 		return added
 	}
-	if added := ensure(plan.own); len(added) > 0 {
+	if added := ensure(0, plan.own); len(added) > 0 {
 		if err := h.storeEpicBranches(c, issueID, added); err != nil {
 			log.Printf("record epic branches on issue %s: %v", issueID, err)
 			warnings = append(warnings, fmt.Sprintf("Epic branches were created but could not be recorded on this issue: %s", epicBranchList(added)))
 		}
 	}
-	if added := ensure(plan.parent); len(added) > 0 {
+	if added := ensure(len(plan.own), plan.parent); len(added) > 0 {
 		if err := h.storeEpicBranches(c, plan.parentID, added); err != nil {
 			log.Printf("record epic branches on parent issue %s: %v", plan.parentID, err)
 			warnings = append(warnings, fmt.Sprintf("Epic branches were created but could not be recorded on the parent issue: %s", epicBranchList(added)))
 		}
 	}
 	return warnings
+}
+
+type epicBranchResult struct {
+	ok       bool
+	warnings []string
+}
+
+// ensureEpicBranchTargets makes sure each target's epic branch exists on its
+// remote, running at most epicBranchConcurrency repositories at a time. A
+// target that cannot start before ctx ends is skipped with a warning.
+// Results keep the order of targets.
+func (h issuesHandlers) ensureEpicBranchTargets(ctx context.Context, userID int64, targets []epicBranchTarget) []epicBranchResult {
+	results := make([]epicBranchResult, len(targets))
+	limit := max(epicBranchConcurrency, 1)
+	slots := make(chan struct{}, limit)
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		repository := target.repository
+		skipped := epicBranchResult{warnings: []string{fmt.Sprintf("Repository %s: epic branch %s was skipped because the save ran out of time for git operations; it was not recorded", repository.Name, target.branch)}}
+		if ctx.Err() != nil {
+			results[i] = skipped
+			continue
+		}
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			results[i] = skipped
+			continue
+		}
+		if ctx.Err() != nil {
+			<-slots
+			results[i] = skipped
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			created, err := h.ensureRemoteBranch(ctx, userID, repository, target.branch, strings.TrimSpace(repository.DefaultBranch))
+			if err != nil {
+				log.Printf("ensure epic branch %s on repository %s: %v", target.branch, repository.ID, err)
+				results[i] = epicBranchResult{warnings: []string{fmt.Sprintf("Repository %s: epic branch %s could not be created or verified on the remote (remote unreachable or credentials missing); it was not recorded", repository.Name, target.branch)}}
+				return
+			}
+			result := epicBranchResult{ok: true}
+			if !created {
+				// Issue numbers are only unique per project and tracker
+				// issues reuse external numbers, so a branch that already
+				// exists may belong to another epic: record it, but say so.
+				result.warnings = []string{fmt.Sprintf("Repository %s: epic branch %s already existed on the remote and was recorded as is; check that it belongs to this epic", repository.Name, target.branch)}
+			}
+			results[i] = result
+		}()
+	}
+	wg.Wait()
+	return results
 }
 
 func epicBranchList(added map[string]string) string {

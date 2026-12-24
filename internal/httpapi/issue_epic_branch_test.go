@@ -35,18 +35,22 @@ type epicBranchStub struct {
 }
 
 func (s *epicBranchStub) ensure(ctx context.Context, _ int64, repository domain.Repository, branch, from string) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	call := epicBranchCall{repository.ID, branch, from}
+	s.mu.Lock()
 	s.calls = append(s.calls, call)
-	if s.during != nil {
-		s.during(repository.ID)
+	during, withCtx := s.during, s.withCtx
+	s.mu.Unlock()
+	// Hooks run unlocked: saves run repositories concurrently.
+	if during != nil {
+		during(repository.ID)
 	}
-	if s.withCtx != nil {
-		if err := s.withCtx(ctx, repository.ID); err != nil {
+	if withCtx != nil {
+		if err := withCtx(ctx, repository.ID); err != nil {
 			return false, err
 		}
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err := s.fail[repository.ID]; err != nil {
 		return false, err
 	}
@@ -528,9 +532,9 @@ func TestEpicBranchSurvivesClientDisconnect(t *testing.T) { // review f4
 }
 
 func TestEpicBranchSaveBudgetCapsTotalGitTime(t *testing.T) { // review f3
-	previous := epicBranchSaveBudget
-	epicBranchSaveBudget = 50 * time.Millisecond
-	t.Cleanup(func() { epicBranchSaveBudget = previous })
+	previous, previousConcurrency := epicBranchSaveBudget, epicBranchConcurrency
+	epicBranchSaveBudget, epicBranchConcurrency = 50*time.Millisecond, 1
+	t.Cleanup(func() { epicBranchSaveBudget, epicBranchConcurrency = previous, previousConcurrency })
 	st, h, stub := newEpicBranchTestHandler(t)
 	parent := putEpicFixture(t, st, []string{"epic-api", "epic-web"}, nil)
 	stub.withCtx = func(ctx context.Context, _ string) error {
@@ -546,5 +550,41 @@ func TestEpicBranchSaveBudgetCapsTotalGitTime(t *testing.T) { // review f3
 	}
 	if stored, _ := st.Issue(parent.ID); len(stored.RepositoryBranches) != 0 {
 		t.Fatalf("nothing may be recorded: %+v", stored.RepositoryBranches)
+	}
+}
+
+func TestEpicBranchHangingRepositoriesDoNotBlockHealthyOne(t *testing.T) { // review f10
+	previous := epicBranchSaveBudget
+	epicBranchSaveBudget = 500 * time.Millisecond
+	t.Cleanup(func() { epicBranchSaveBudget = previous })
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api", "epic-web", "epic-prefixed"}, nil)
+	stub.withCtx = func(ctx context.Context, repositoryID string) error {
+		if repositoryID == "epic-prefixed" {
+			return nil
+		}
+		// Each hanging remote runs until its per-repository timeout; here
+		// that is the whole save budget.
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	started := time.Now()
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	if elapsed := time.Since(started); elapsed > 2*epicBranchSaveBudget {
+		t.Fatalf("hanging repositories ran one after another: %s", elapsed)
+	}
+	if len(stub.calls) != 3 {
+		t.Fatalf("every repository must get a git call: %+v", stub.calls)
+	}
+	stored, _ := st.Issue(parent.ID)
+	if stored.RepositoryBranches["epic-prefixed"] != fmt.Sprintf("epic/epic-%d", parent.Number) {
+		t.Fatalf("the healthy repository must get its epic branch: %+v", stored.RepositoryBranches)
+	}
+	if stored.RepositoryBranches["epic-api"] != "" || stored.RepositoryBranches["epic-web"] != "" {
+		t.Fatalf("hanging repositories must not be recorded: %+v", stored.RepositoryBranches)
+	}
+	joined := strings.Join(got.Warnings, "\n")
+	if len(got.Warnings) != 2 || !strings.Contains(joined, "Repository api") || !strings.Contains(joined, "Repository web") {
+		t.Fatalf("expected one warning per hanging repository: %+v", got.Warnings)
 	}
 }

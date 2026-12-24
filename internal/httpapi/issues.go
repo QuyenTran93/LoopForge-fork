@@ -107,6 +107,9 @@ func (h issuesHandlers) importTAPD(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	// Explicit branches from the import form must not erase a recorded epic
+	// branch, just like an issue save.
+	h.keepRecordedEpicBranches(&issue, previous)
 	h.invalidateIssueClarifySessionOnRepositoryChange(&issue, previous)
 	if err := h.repo.PutIssue(issue); err != nil {
 		respond(c, err)

@@ -87,12 +87,16 @@ func TestWeComGateFollowUpFlagOff(t *testing.T) {
 	}
 	// Default off: new WeCom cards stay unsupported and never queue.
 	bot, _ := store.NotificationBot("bot-w")
-	if got := svc.wecomSentCardState(bot); got != "" {
+	if got := svc.wecomSentCardState(bot, true); got != "" {
 		t.Fatalf("sent card state with the flag off = %q", got)
 	}
 	bot.GateFollowUp = true
-	if got := svc.wecomSentCardState(bot); got != domain.CardStateOpen {
+	if got := svc.wecomSentCardState(bot, true); got != domain.CardStateOpen {
 		t.Fatalf("sent card state with the flag on = %q", got)
+	}
+	// A waiting/failed delivery sent as plain text has no buttons to retire.
+	if got := svc.wecomSentCardState(bot, false); got != "" {
+		t.Fatalf("plain text delivery state with the flag on = %q", got)
 	}
 }
 

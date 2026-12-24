@@ -321,7 +321,7 @@ Bot 页面的发送记录里，带按钮的通知显示卡片状态：`open`（�
 | Discord | 支持 | 编辑原消息，移除按钮 | — |
 | Slack | 支持 | `chat.update`（`channel` + `ts`，发送时记为 `PlatformMessageID = "<channel>:<ts>"`），blocks 去掉 `actions`，加一行 `context` 显示结果和操作人 | `message_not_found`、`cant_update_message`、`channel_not_found`、`invalid_auth` 等记为 `sync_failed`，不重试；`ratelimited`（`chat.update` 为 Tier 3，约 50 次/分钟）、5xx、网络错误自动重试，错误列记下 `Retry-After` |
 
-**企业微信补发消息（可选，默认关闭）**：企业微信 Bot 的配置页有开关“关卡在别处处理后补发消息”（API 字段 `gateFollowUp`，仅企业微信可设，其他渠道传 `true` 返回 400）。开启后，此后发出的待确认、执行失败卡片记为 `open`；关卡在网页、API、MCP、另一张卡片或其他渠道被处理时，同步任务在卡片所在会话发送一条文字，例如 `Gate "Review" — Handled: approved; the flow continues by Alice (Web). The buttons on the earlier card are no longer needed.`（按运行语言输出中文或英文），然后记为 `synced`。
+**企业微信补发消息（可选，默认关闭）**：企业微信 Bot 的配置页有开关“关卡在别处处理后补发消息”（API 字段 `gateFollowUp`，仅企业微信可设，其他渠道传 `true` 返回 400）。开启后，此后以操作卡片（带按钮）发出的待确认、执行失败通知记为 `open`；以纯文字发出的同类通知（例如节点提问、未开启 Bot 对话）没有按钮，仍记为 `unsupported`，不会补发；关卡在网页、API、MCP、另一张卡片或其他渠道被处理时，同步任务在卡片所在会话发送一条文字，例如 `Gate "Review" — Handled: approved; the flow continues by Alice (Web). The buttons on the earlier card are no longer needed.`（按运行语言输出中文或英文），然后记为 `synced`。
 
 - 每张卡片最多补发一次：卡片同步有租约，成功后记为 `synced`，不会再次排队。
 - 在这张卡片上直接点击处理（操作人渠道为企业微信，且该卡片有按钮点击记录）时不补发，直接记为 `synced`；点击回调已经把卡片改成结果。

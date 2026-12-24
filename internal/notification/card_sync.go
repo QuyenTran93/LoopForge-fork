@@ -49,9 +49,12 @@ func (s *Service) sentCardState(bot domain.NotificationBot, card *botinteraction
 // wecomSentCardState is the card_state of a sent WeCom action card: open
 // when the bot sends gate follow-up messages (plan D5), so the gate closing
 // elsewhere queues it for the sync worker; empty keeps the default
-// (unsupported). WeCom cards have no platform message ID to record.
-func (s *Service) wecomSentCardState(bot domain.NotificationBot) string {
-	if s.Interactions != nil && s.Interactions.SupportsCardUpdate(bot) {
+// (unsupported). Only an action card with gate buttons qualifies: a waiting
+// or failed delivery sent as plain text (node question, interaction off) has
+// no buttons a follow-up could retire. WeCom cards have no platform message
+// ID to record.
+func (s *Service) wecomSentCardState(bot domain.NotificationBot, sentCard bool) string {
+	if sentCard && s.Interactions != nil && s.Interactions.SupportsCardUpdate(bot) {
 		return domain.CardStateOpen
 	}
 	return ""

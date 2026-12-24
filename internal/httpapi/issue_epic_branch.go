@@ -169,7 +169,13 @@ func (h issuesHandlers) epicBranchTargets(number int, epic domain.Issue) ([]epic
 	kept := targets[:0]
 	for _, target := range targets {
 		if owner, ok := h.epicBranchOwner(epic, target.repository, target.branch); ok {
-			warnings = append(warnings, fmt.Sprintf("Repository %s: epic branch %s is already recorded by issue #%d (%s); it was not recorded for this epic", target.repository.Name, target.branch, owner.Number, owner.Title))
+			// Repositories and issues are project-scoped: only name an owner
+			// in the epic's own project, never one the user may not access.
+			ownerRef := "another issue"
+			if owner.ProjectID == epic.ProjectID {
+				ownerRef = fmt.Sprintf("issue #%d (%s)", owner.Number, owner.Title)
+			}
+			warnings = append(warnings, fmt.Sprintf("Repository %s: epic branch %s is already recorded by %s; it was not recorded for this epic", target.repository.Name, target.branch, ownerRef))
 			continue
 		}
 		kept = append(kept, target)

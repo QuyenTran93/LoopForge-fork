@@ -381,8 +381,31 @@ func TestEpicBranchOwnedByAnotherEpicIsNotShared(t *testing.T) { // f8
 	if stored, _ := st.Issue(parent.ID); stored.WorkBranchForRepository("epic-api") != "" {
 		t.Fatalf("branch owned by another epic was recorded: %+v", stored)
 	}
-	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "api") || !strings.Contains(got.Warnings[0], "other epic") {
-		t.Fatalf("expected an ownership warning naming the repository and owner: %+v", got.Warnings)
+	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "api") || !strings.Contains(got.Warnings[0], "another issue") {
+		t.Fatalf("expected an ownership warning naming the repository: %+v", got.Warnings)
+	}
+	// The owner lives in another project: its number and title must not leak.
+	if strings.Contains(got.Warnings[0], "other epic") || strings.Contains(got.Warnings[0], "#") {
+		t.Fatalf("ownership warning leaked an issue from another project: %q", got.Warnings[0])
+	}
+}
+
+func TestEpicBranchOwnedByEpicInSameProjectIsNamed(t *testing.T) { // f10
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	owner := domain.Issue{ID: "same-epic", ProjectID: "platform", Title: "sibling epic", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local", RepositoryIDs: []string{"epic-api"}, RepositoryID: "epic-api", RepositoryBranches: map[string]string{"epic-api": want}, BaseBranch: want}
+	if err := st.PutIssue(owner); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := st.Issue(owner.ID)
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	if len(stub.calls) != 0 {
+		t.Fatalf("a branch owned by another epic must not touch the remote: %+v", stub.calls)
+	}
+	ref := fmt.Sprintf("issue #%d (sibling epic)", stored.Number)
+	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], ref) {
+		t.Fatalf("same-project owner should be named %q: %+v", ref, got.Warnings)
 	}
 }
 

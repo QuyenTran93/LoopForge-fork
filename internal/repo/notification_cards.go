@@ -94,6 +94,7 @@ func (r *NotificationsRepo) ClaimCardSync(now time.Time, token string) (*domain.
 		if result.RowsAffected != 1 {
 			return gorm.ErrRecordNotFound
 		}
+		row.CardSyncReclaimed = row.CardState == domain.CardStateSyncing
 		row.CardState = domain.CardStateSyncing
 		row.CardLeaseToken = token
 		row.CardLeaseUntil = &until

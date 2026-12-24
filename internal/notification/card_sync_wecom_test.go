@@ -1,6 +1,7 @@
 package notification
 
 import (
+	"agentflow/internal/botinteraction"
 	"agentflow/internal/domain"
 	"agentflow/internal/repo"
 	"context"
@@ -13,7 +14,7 @@ import (
 // WeCom gate follow-up messages (plan D5): WeCom cannot edit a sent card,
 // so with the bot flag on the sync worker sends one text message instead.
 
-func wecomFollowUpFixture(t *testing.T, followUp bool) (*Service, *repo.Store, *fakeProvider) {
+func wecomFollowUpFixture(t *testing.T, followUp bool, edit ...func(*domain.NotificationBot)) (*Service, *repo.Store, *fakeProvider) {
 	t.Helper()
 	store, err := repo.OpenTest()
 	if err != nil {
@@ -24,21 +25,28 @@ func wecomFollowUpFixture(t *testing.T, followUp bool) (*Service, *repo.Store, *
 	provider := &fakeProvider{}
 	svc.Provider = provider
 	bot := domain.NotificationBot{ID: "bot-w", ProjectID: "platform", Name: "W", Channel: domain.BotChannelWeCom, BotID: "wecom-app", Enabled: true, GateFollowUp: followUp}
+	for _, f := range edit {
+		f(&bot)
+	}
 	if _, err := store.SaveNotificationBotChecked(bot, "wecom-secret", nil); err != nil {
 		t.Fatal(err)
 	}
 	return svc, store, provider
 }
 
-func wecomFollowUpCard(t *testing.T, store *repo.Store, id string, actor domain.RunActor) {
+func wecomFollowUpCard(t *testing.T, store *repo.Store, id string, actor domain.RunActor, edit ...func(*domain.NotificationDelivery)) {
 	t.Helper()
 	cardSyncRun(t, store, "run-"+id, "running", "succeeded")
 	now := time.Now().UTC()
-	if err := store.CreateNotificationDelivery(domain.NotificationDelivery{
+	item := domain.NotificationDelivery{
 		ID: id, ProjectID: "platform", BotID: "bot-w", RunID: "run-" + id, NodeID: "gate", EventType: "waiting", Attempt: 1, SourceName: "Review",
 		Status: "sent", TargetID: "chat-1", TargetType: "group", Content: "Issue: Ship it", CardState: domain.CardStateOpen,
 		CreatedAt: now, NextAttemptAt: now,
-	}); err != nil {
+	}
+	for _, f := range edit {
+		f(&item)
+	}
+	if err := store.CreateNotificationDelivery(item); err != nil {
 		t.Fatal(err)
 	}
 	res := domain.GateCardResolution{Outcome: domain.CardOutcomeApproved, Language: "en", Actor: actor}
@@ -149,5 +157,132 @@ func TestWeComGateFollowUpUnknownResultNotRetried(t *testing.T) {
 	}
 	if got := cardState(t, store, "w-rejected"); got.CardState != domain.CardStateSyncFailed {
 		t.Fatalf("rejected state = %q (%s)", got.CardState, got.CardError)
+	}
+}
+
+// A disabled bot sends no follow-up, even with the flag on.
+func TestWeComGateFollowUpBotDisabled(t *testing.T) {
+	svc, store, provider := wecomFollowUpFixture(t, true, func(b *domain.NotificationBot) { b.Enabled = false })
+	wecomFollowUpCard(t, store, "w-disabled", webAlice)
+	if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
+		t.Fatalf("sync = %v %v", ok, err)
+	}
+	if provider.sent != 0 {
+		t.Fatalf("disabled bot sent a follow-up: %q", provider.content)
+	}
+	if got := cardState(t, store, "w-disabled"); got.CardState != domain.CardStateUnsupported {
+		t.Fatalf("state = %q (%s)", got.CardState, got.CardError)
+	}
+	bot, _ := store.NotificationBot("bot-w")
+	if got := svc.wecomSentCardState(bot, true); got != "" {
+		t.Fatalf("disabled bot records its cards %q", got)
+	}
+}
+
+// A send that certainly did not go out is retried; it is posted once.
+func TestWeComGateFollowUpNotSentIsRetried(t *testing.T) {
+	svc, store, _ := wecomFollowUpFixture(t, true)
+	pushes, delivered := 0, 0
+	svc.Interactions.ConfigureWeCom(nil, func(context.Context, string, string, string, string) botinteraction.SendResult {
+		pushes++
+		if pushes == 1 {
+			return botinteraction.SendResult{Outcome: botinteraction.NotDelivered, SafeDetail: "wecom-cli did not start"}
+		}
+		delivered++
+		return botinteraction.SendResult{Outcome: botinteraction.Delivered}
+	})
+	wecomFollowUpCard(t, store, "w-retry", webAlice)
+	if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
+		t.Fatalf("sync = %v %v", ok, err)
+	}
+	if got := cardState(t, store, "w-retry"); got.CardState != domain.CardStateSyncPending {
+		t.Fatalf("not-sent state = %q (%s)", got.CardState, got.CardError)
+	}
+	if err := store.DB.Model(&domain.NotificationDelivery{}).Where("id = ?", "w-retry").Update("card_next_at", time.Now().UTC().Add(-time.Second)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
+		t.Fatalf("retry = %v %v", ok, err)
+	}
+	if got := cardState(t, store, "w-retry"); got.CardState != domain.CardStateSynced || pushes != 2 || delivered != 1 {
+		t.Fatalf("state = %q pushes=%d delivered=%d", got.CardState, pushes, delivered)
+	}
+}
+
+// A card taken over after a worker's lease expired mid-send is not resent:
+// wecom-cli has no idempotency key, so the first send may have gone out.
+func TestWeComGateFollowUpReclaimedLeaseNotResent(t *testing.T) {
+	svc, store, provider := wecomFollowUpFixture(t, true)
+	wecomFollowUpCard(t, store, "w-lease", webAlice)
+	if item, err := store.ClaimCardSync(time.Now().UTC(), "crashed-worker"); err != nil || item == nil || item.CardSyncReclaimed {
+		t.Fatalf("first claim = %+v %v", item, err)
+	}
+	if err := store.DB.Model(&domain.NotificationDelivery{}).Where("id = ?", "w-lease").Update("card_lease_until", time.Now().UTC().Add(-time.Second)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
+		t.Fatalf("sync = %v %v", ok, err)
+	}
+	if provider.sent != 0 {
+		t.Fatalf("reclaimed card resent: %q", provider.content)
+	}
+	if got := cardState(t, store, "w-lease"); got.CardState != domain.CardStateSyncFailed || !strings.Contains(got.CardError, "not resent") {
+		t.Fatalf("state = %q (%s)", got.CardState, got.CardError)
+	}
+}
+
+// A card of a run started in a WeCom chat went out over the live
+// connection; its follow-up is queued there too (not wecom-cli), under one
+// interaction per card, so a retry or reclaimed sync waits on the same one.
+func TestWeComGateFollowUpChatOriginOverConnection(t *testing.T) {
+	svc, store, provider := wecomFollowUpFixture(t, true, func(b *domain.NotificationBot) { b.InteractionEnabled = true })
+	wecomFollowUpCard(t, store, "w-chat", webAlice, func(d *domain.NotificationDelivery) { d.Origin = domain.NotificationOriginChat })
+	queued := func() []domain.BotInteraction {
+		var rows []domain.BotInteraction
+		if err := store.DB.Where("delivery_id = ? AND action = ?", "w-chat", botinteraction.ActionGateFollowUp).Find(&rows).Error; err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	// The live worker: fail the first send, deliver the second.
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		failed := false
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(50 * time.Millisecond):
+			}
+			for _, row := range queued() {
+				switch {
+				case row.Status == domain.BotQueued && !failed:
+					store.DB.Model(&domain.BotInteraction{}).Where("id = ?", row.ID).Update("status", domain.BotReplyFailed)
+					failed = true
+				case (row.Status == domain.BotQueued || row.Status == domain.BotReady) && failed:
+					store.DB.Model(&domain.BotInteraction{}).Where("id = ?", row.ID).Update("status", "replied")
+				}
+			}
+		}
+	}()
+	if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
+		t.Fatalf("sync = %v %v", ok, err)
+	}
+	if got := cardState(t, store, "w-chat"); got.CardState != domain.CardStateSyncPending {
+		t.Fatalf("failed-send state = %q (%s)", got.CardState, got.CardError)
+	}
+	if err := store.DB.Model(&domain.NotificationDelivery{}).Where("id = ?", "w-chat").Update("card_next_at", time.Now().UTC().Add(-time.Second)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := svc.SyncOneCard(context.Background()); !ok || err != nil {
+		t.Fatalf("retry = %v %v", ok, err)
+	}
+	if got := cardState(t, store, "w-chat"); got.CardState != domain.CardStateSynced {
+		t.Fatalf("state = %q (%s)", got.CardState, got.CardError)
+	}
+	rows := queued()
+	if provider.sent != 0 || len(rows) != 1 || !strings.Contains(rows[0].Content, `Gate "Review"`) || rows[0].SendRoute != repo.BotSendRoutePushChat {
+		t.Fatalf("wecom-cli sends=%d interactions=%+v", provider.sent, rows)
 	}
 }

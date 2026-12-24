@@ -317,7 +317,7 @@ Bot 页面的发送记录里，带按钮的通知显示卡片状态：`open`（�
 | --- | --- | --- | --- |
 | 飞书 | 支持 | `PATCH /open-apis/im/v1/messages/{message_id}`，卡片为共享卡片（`config.update_multi=true`） | 本版本之前发出的卡片没有 `update_multi`，飞书拒绝修改，记为 `sync_failed`；超过飞书的卡片更新期限同样记为 `sync_failed`。两者都不重试。限流、5xx、网络错误自动重试 |
 | 钉钉 | 支持（需配置互动卡片模板） | `PUT /v1.0/card/instances`，`outTrackId` 为发送时的卡片实例 ID，`cardUpdateOptions.updateCardDataByKey=true`，写入 `show_*=false` 和 `status` | 模板必须定义 `status` 和 `show_*` 变量（第 8.5 节）；未配置模板时通知是文字，发送时即记为 `unsupported`。访问令牌失效（401）时刷新一次后重试；应用缺少权限（403，如 `Forbidden.AccessDenied.AccessTokenPermissionDenied`）记为 `sync_failed`，不重试 |
-| 企业微信 | 不支持修改；可选补发消息 | 默认无；开启“关卡在别处处理后补发消息”时，经 wecom-cli 主动发送（`aibot_send_msg`）一条文字到卡片所在会话 | 智能机器人只能用 `aibot_respond_update_msg` 更新卡片，且必须带点击回调的 `req_id`，平台无法在事后主动修改。默认卡片记为 `unsupported`；补发开关见下文。点击时的即时更新不受影响 |
+| 企业微信 | 不支持修改；可选补发消息 | 默认无；开启“关卡在别处处理后补发消息”时，发送（`aibot_send_msg`）一条文字到卡片所在会话：经 wecom-cli 发出的卡片仍经 wecom-cli 补发；在企业微信会话中发起的运行，其卡片经 Bot 长连接发出，补发也经长连接 | 智能机器人只能用 `aibot_respond_update_msg` 更新卡片，且必须带点击回调的 `req_id`，平台无法在事后主动修改。默认卡片记为 `unsupported`；补发开关见下文。点击时的即时更新不受影响 |
 | Discord | 支持 | 编辑原消息，移除按钮 | — |
 | Slack | 支持 | `chat.update`（`channel` + `ts`，发送时记为 `PlatformMessageID = "<channel>:<ts>"`），blocks 去掉 `actions`，加一行 `context` 显示结果和操作人 | `message_not_found`、`cant_update_message`、`channel_not_found`、`invalid_auth` 等记为 `sync_failed`，不重试；`ratelimited`（`chat.update` 为 Tier 3，约 50 次/分钟）、5xx、网络错误自动重试，错误列记下 `Retry-After` |
 
@@ -325,7 +325,10 @@ Bot 页面的发送记录里，带按钮的通知显示卡片状态：`open`（�
 
 - 每张卡片最多补发一次：卡片同步有租约，成功后记为 `synced`，不会再次排队。
 - 在这张卡片上直接点击处理（操作人渠道为企业微信，且该卡片有按钮点击记录）时不补发，直接记为 `synced`；点击回调已经把卡片改成结果。
-- 发送结果不确定（wecom-cli 未确认）或被企业微信拒绝时记为 `sync_failed`，不重试，宁可少发也不重复发；确认未发出的失败按普通重试规则重试。
+- 发送结果不确定（wecom-cli 未确认、长连接结果未知）或被企业微信拒绝时记为 `sync_failed`，不重试，宁可少发也不重复发；确认未发出的失败（包括 wecom-cli 未启动、长连接发送失败）按普通重试规则重试（最多 3 次）。
+- 在企业微信会话中发起的运行：补发消息经 Bot 长连接排队发送，每张卡片只对应一条排队消息，重试或租约过期后重新认领都等待同一条消息，不会重复发送；需要开启 Bot 对话，否则记为 `unsupported`。
+- 同步租约过期后被另一个进程重新认领的卡片（上一次 wecom-cli 发送可能已经发出）不再经 wecom-cli 补发，记为 `sync_failed`。
+- Bot 被停用时不补发：已 `open` 的卡片在同步时记为 `unsupported`。
 - 开关关闭后，已 `open` 的卡片在关卡关闭时记为 `unsupported`，不发送；开关之前发出的卡片保持 `unsupported`，不会补发。
 - 该开关会在会话中增加消息，按需开启。
 

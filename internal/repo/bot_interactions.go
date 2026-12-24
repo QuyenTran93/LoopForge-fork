@@ -549,7 +549,7 @@ func (r *BotInteractionsRepo) FailBotReply(id string, lease BotLease, detail str
 // RequeueBotCard re-sends a failed notification card or chat post as a new
 // generation.
 func (r *BotInteractionsRepo) RequeueBotCard(id string) error {
-	return r.DB.Model(&domain.BotInteraction{}).Where("id = ? AND action IN ? AND status = ?", id, []string{"notification", "chat_post"}, domain.BotReplyFailed).Updates(map[string]any{"status": domain.BotReady, "last_error": "", "terminal_reason": "", "send_key": randomHex(16), "delivery_generation": gorm.Expr("delivery_generation + 1"), "send_started_at_us": 0, "send_attempts": 0, "undelivered_retries": 0, "next_send_at_us": 0, "updated_at": time.Now().UTC()}).Error
+	return r.DB.Model(&domain.BotInteraction{}).Where("id = ? AND action IN ? AND status = ?", id, []string{"notification", "chat_post", "gate_follow_up"}, domain.BotReplyFailed).Updates(map[string]any{"status": domain.BotReady, "last_error": "", "terminal_reason": "", "send_key": randomHex(16), "delivery_generation": gorm.Expr("delivery_generation + 1"), "send_started_at_us": 0, "send_attempts": 0, "undelivered_retries": 0, "next_send_at_us": 0, "updated_at": time.Now().UTC()}).Error
 }
 
 // Serializes registering the same external Bot across project configs. The

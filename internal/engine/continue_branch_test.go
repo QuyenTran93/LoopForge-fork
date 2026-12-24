@@ -88,9 +88,9 @@ func TestContinueExistingBranchResumePreservesDirtyNamesakeCheckout(t *testing.T
 
 func TestContinueExistingBranchMRUsesSameSourceAndConfiguredTarget(t *testing.T) {
 	t.Parallel()
-	run := domain.Run{Repositories: []domain.RepositoryContext{{RepositoryID: "repo", Name: "Service", BaseBranch: "release/main", WorkBranch: "feature/continue", RequireExistingWorkBranch: true}}}
+	run := domain.Run{ExecutionContext: domain.TelemetryContext{Language: "en"}, Repositories: []domain.RepositoryContext{{RepositoryID: "repo", Name: "Service", BaseBranch: "release/main", WorkBranch: "feature/continue", RequireExistingWorkBranch: true}}}
 	hint := existingMRBlurb(nil, run)
-	for _, want := range []string{"without creating or renaming", "existing MR", "feature/continue", "release/main"} {
+	for _, want := range []string{"Do not create or rename it", "Find and update a PR/MR", "feature/continue", "release/main"} {
 		if !strings.Contains(hint, want) {
 			t.Fatalf("continuation MR guidance missing %q: %s", want, hint)
 		}

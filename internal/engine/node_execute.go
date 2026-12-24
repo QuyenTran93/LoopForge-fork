@@ -543,7 +543,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	// node (a resume, rework or takeover racing a winding-down attempt) waits.
 	unlock := e.lockNodeExec(runID, node.ID)
 	defer unlock()
-	lang := locale.Language(currentLease.ExecutionContext.Language)
+	lang := locale.Language(currentLease.ExecutionContext.Language).Resolved()
 	executionGeneration := currentLease.Generation
 	executionAttempt := 0
 	var checkedRole *domain.AgentDefinition
@@ -862,7 +862,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		var inputs []domain.RunnerInputFile
 		var staleInputs []string
 		artifactContext, inputs, staleInputs = runnerArtifactInputs(wf, node, current, runner.SupportsArtifactTransfer())
-		issueAssetCtx, issueAssetFiles := runnerIssueAssetInputs(issueAssets, runner.SupportsArtifactTransfer())
+		issueAssetCtx, issueAssetFiles := runnerIssueAssetInputs(lang, issueAssets, runner.SupportsArtifactTransfer())
 		artifactContext = joinArtifactContexts(artifactContext, issueAssetCtx)
 		inputs = append(inputs, issueAssetFiles...)
 		reported = sb.beginReportedOutputs(node.ID, inputs)
@@ -886,7 +886,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			failNode(fmt.Errorf("artifact handoff: %w", err), nodeRejects(node))
 			return
 		}
-		issueAssetCtx, err := materializeIssueAssets(sb.Workspace(), issueAssets)
+		issueAssetCtx, err := materializeIssueAssets(lang, sb.Workspace(), issueAssets)
 		if err != nil {
 			failNode(fmt.Errorf("issue attachments handoff: %w", err), nodeRejects(node))
 			return
@@ -1236,7 +1236,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			for _, ref := range assets.MissingMCPServers {
 				warnMCPSkipped("Role MCP " + ref + " is not configured for this project or the responsible user (checked: project MCP with this key, personal MCP with this key, the referenced asset); skipped")
 			}
-			options := runtime.InvocationOptions{Language: current.ExecutionContext.Language, LocalizeBuiltinAssets: wf.Generic, RunID: runID, NodeID: node.ID, ResumeSessionID: resumeSessionID, Repositories: current.RepositoryContexts()}
+			options := runtime.InvocationOptions{Language: string(lang.Resolved()), LocalizeBuiltinAssets: wf.Generic, RunID: runID, NodeID: node.ID, ResumeSessionID: resumeSessionID, Repositories: current.RepositoryContexts()}
 			if ex.Kind == "codex" {
 				options.CodexContextWindow = runtime.CodexModelContextWindow(sb.credentialSnapshot().Codex.Models, ex.Model)
 			}

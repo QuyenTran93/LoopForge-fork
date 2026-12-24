@@ -169,7 +169,7 @@ func TestResumeInterruptedRunsResumesScheduledRunSoIntegrateCanFinish(t *testing
 	run := domain.Run{
 		ID: "run-align-orphan", WorkflowID: wf.ID, WorkflowSnapshot: wf, Status: "running",
 		OwnerInstanceID: "dead-worker", LeaseUntil: now.Add(-time.Minute), Generation: 1,
-		ExecutionContext: domain.TelemetryContext{ScheduleJobID: "job-align"},
+		ExecutionContext: domain.TelemetryContext{ScheduleJobID: "job-align", Language: "en"},
 		Repository: domain.RepositoryContext{
 			RepositoryID: "skillhub", WorkBranch: "agentflow/align-default", IntegrateBranch: "agentflow/integration",
 		},
@@ -200,7 +200,7 @@ func TestResumeInterruptedRunsResumesScheduledRunSoIntegrateCanFinish(t *testing
 	}
 	found := false
 	for _, ev := range got.Events {
-		if ev.Type == "run.failed" && strings.Contains(ev.Message, "merge into integration") {
+		if ev.Type == "run.failed" && strings.Contains(ev.Message, "merge into the integration branch") {
 			found = true
 			break
 		}
@@ -314,10 +314,21 @@ func TestFinishInterruptedSettlesCompletedGraphInsteadOfParking(t *testing.T) {
 
 func TestCancelSettlesOrphanedRunWithoutScheduler(t *testing.T) {
 	t.Parallel()
+	// The outcome must not depend on the language of the recorded reason.
+	for _, language := range []string{"", "en", "zh"} {
+		t.Run("language="+language, func(t *testing.T) {
+			t.Parallel()
+			testCancelSettlesOrphanedRun(t, language)
+		})
+	}
+}
+
+func testCancelSettlesOrphanedRun(t *testing.T, language string) {
 	e, s := newRecoveryEngine(t)
 	now := time.Now().UTC()
 	if err := s.PutRun(domain.Run{ID: "run-stale", WorkflowID: "wf", Status: "running", CreatedAt: now, UpdatedAt: now,
-		Nodes: map[string]*domain.NodeRun{"a": {NodeID: "a", Status: "running"}}}); err != nil {
+		ExecutionContext: domain.TelemetryContext{Language: language},
+		Nodes:            map[string]*domain.NodeRun{"a": {NodeID: "a", Status: "running"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Cancel("run-stale"); err != nil {

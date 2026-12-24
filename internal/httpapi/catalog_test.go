@@ -705,6 +705,9 @@ func TestRunListFallsBackToIssueProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
+	if err := s.PutProject(domain.Project{ID: "gslb", Key: "GSLB", Name: "GSLB"}); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().UTC()
 	if err := s.PutIssue(domain.Issue{ID: "iss-legacy", ProjectID: "gslb", Title: "legacy"}); err != nil {
 		t.Fatal(err)

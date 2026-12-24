@@ -24,9 +24,15 @@ func TestContinuingInterruptedAttempt(t *testing.T) {
 	if continuingInterruptedAttempt(retry) {
 		t.Fatal("failed retry must increment")
 	}
-	parked := &domain.NodeRun{Attempt: 4, StartedAt: time.Now().UTC(), Activity: "Execution instance exited; waiting to recover"}
-	if !continuingInterruptedAttempt(parked) {
-		t.Fatal("parked node must keep the same attempt")
+	for _, activity := range []string{
+		"Execution instance exited; waiting to recover",
+		"Sandbox execution interrupted; waiting to recover",
+		"执行实例退出，等待恢复", // parked by an older version
+	} {
+		parked := &domain.NodeRun{Attempt: 4, StartedAt: time.Now().UTC(), Activity: activity}
+		if !continuingInterruptedAttempt(parked) {
+			t.Fatalf("parked node must keep the same attempt: %q", activity)
+		}
 	}
 	rejected := &domain.NodeRun{Attempt: 1, StartedAt: time.Now().UTC(), Feedback: "needs changes"}
 	if continuingInterruptedAttempt(rejected) {

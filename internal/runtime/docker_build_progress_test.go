@@ -81,7 +81,7 @@ func TestDockerBuildReportsProgressAndKeepsOnlyTheTail(t *testing.T) {
 	}
 	events := <-during
 	if len(events) < 2 || events[0].Stage != "image" || events[0].Kind != procwatch.Started || events[1].Kind != procwatch.Progress ||
-		!strings.Contains(events[1].Message, "Build sandbox image backend：#5 [2/3] RUN apt-get update") {
+		!strings.Contains(events[1].Message, "Build sandbox image backend: #5 [2/3] RUN apt-get update") {
 		t.Fatalf("no visible progress while building: %+v", events)
 	}
 	// More lines were printed than the error keeps; it carries the last 20 at most.

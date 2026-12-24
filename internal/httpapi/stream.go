@@ -508,7 +508,7 @@ func (h *streamHandlers) executeClarify(ctx context.Context, issue domain.Issue,
 	prompt.WriteString(issue.Title)
 	prompt.WriteString(lang.Text("\n描述：", "\nDescription: "))
 	prompt.WriteString(issue.Description)
-	if assets := issueAssetsClarifySummary(h.repo, issue.ID); assets != "" {
+	if assets := issueAssetsClarifySummary(lang, h.repo, issue.ID); assets != "" {
 		prompt.WriteString(assets)
 	}
 	if len(request.History) > 0 {

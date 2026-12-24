@@ -22,7 +22,9 @@ func continuingInterruptedAttempt(nr *domain.NodeRun) bool {
 	if nr == nil || nr.Attempt <= 0 || strings.TrimSpace(nr.Error) != "" {
 		return false
 	}
-	return strings.Contains(nr.Activity, "Waiting to recover")
+	// resetNodeForResume records "...; waiting to recover". The Chinese wording
+	// is what runs parked by older versions carry.
+	return strings.Contains(strings.ToLower(nr.Activity), "waiting to recover") || strings.Contains(nr.Activity, "等待恢复")
 }
 
 func resetNodeForResume(r *domain.Run, nr *domain.NodeRun, activity string) {

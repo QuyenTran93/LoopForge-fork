@@ -13,6 +13,7 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/gitwork"
+	"agentflow/internal/locale"
 	"agentflow/internal/preview"
 	"agentflow/internal/runtime"
 )
@@ -272,7 +273,7 @@ func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run do
 		RunID:                         run.ID,
 		NodeID:                        node.ID,
 		InvocationID:                  invocationID,
-		Language:                      run.ExecutionContext.Language,
+		Language:                      string(locale.Language(run.ExecutionContext.Language).Resolved()),
 		ResumeSessionID:               resumeSessionID,
 		Executor:                      ex,
 		Agent:                         agent,

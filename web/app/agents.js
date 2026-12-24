@@ -678,7 +678,7 @@ async function deleteAgent(id){
 async function cloneAgent(id){
   const src=id?(state.data.agents||[]).find(a=>a.id===id):state.data.agents.find(a=>a.id===state.selectedAgent);
   if(!src?.id)return toast('先选择一个角色');
-  const name=await afPrompt({title:'复制角色',message:'请输入复制后的角色名称：',defaultValue:`${src.name} - 副本`});
+  const name=await afPrompt({title:'复制角色',message:'请输入复制后的角色名称：',defaultValue:lfT(`${src.name} - 副本`,`${src.name} - copy`,`${src.name} - bản sao`)});
   if(!name)return;
   try{
     const copied=await api(`/api/agents/${encodeURIComponent(src.id)}/clone`,{method:'POST',body:JSON.stringify({id:uid('agent'),name,projectId:state.projectFilter||''})});

@@ -30,13 +30,13 @@ func TestRunContextReachesRolesAndNodeTaskPromptDoesNot(t *testing.T) {
 func TestNodePromptAppendsOnlyToAgentTaskbook(t *testing.T) {
 	t.Parallel()
 	role := &domain.AgentDefinition{Name: "同一角色", Prompt: "负责通用检查"}
-	run := domain.Run{}
+	run := domain.Run{ExecutionContext: domain.TelemetryContext{Language: "en"}}
 	first := applyPromptPlaceholders(nil, domain.WorkflowDefinition{}, domain.WorkflowNode{ID: "small", Type: "agent", NodePrompt: "只检查小流量配置"}, role, run)
 	second := applyPromptPlaceholders(nil, domain.WorkflowDefinition{}, domain.WorkflowNode{ID: "large", Type: "agent", NodePrompt: "只检查大流量配置"}, role, run)
-	if !strings.Contains(first, "## Additional requirements for this node\n\n只检查小流量配置") || strings.Contains(first, "只检查大流量配置") {
+	if !strings.Contains(first, "## Additional instructions for this node\n\n只检查小流量配置") || strings.Contains(first, "只检查大流量配置") {
 		t.Fatalf("first node prompt was not isolated: %s", first)
 	}
-	if !strings.Contains(second, "## Additional requirements for this node\n\n只检查大流量配置") || strings.Contains(second, "只检查小流量配置") {
+	if !strings.Contains(second, "## Additional instructions for this node\n\n只检查大流量配置") || strings.Contains(second, "只检查小流量配置") {
 		t.Fatalf("second node prompt was not isolated: %s", second)
 	}
 	approval := applyPromptPlaceholders(nil, domain.WorkflowDefinition{}, domain.WorkflowNode{ID: "review", Type: "approval", TaskPrompt: "确认结果", NodePrompt: "不应注入"}, role, run)

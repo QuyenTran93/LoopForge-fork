@@ -87,6 +87,17 @@ func FromContext(ctx context.Context) Language {
 	return Default()
 }
 
+// Resolved returns l, or Default for an unset or unknown value. Code that
+// compares a language (lang == English) must resolve it first: a run started
+// without a language would otherwise take the Chinese branch even on an
+// English deployment.
+func (l Language) Resolved() Language {
+	if l == English || l == Chinese {
+		return l
+	}
+	return Default()
+}
+
 // Text picks the copy for l; an unset language follows Default.
 func (l Language) Text(zh, en string) string {
 	if l == "" {

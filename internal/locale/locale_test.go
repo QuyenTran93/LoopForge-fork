@@ -74,3 +74,17 @@ func TestDefaultLanguageSetting(t *testing.T) {
 		t.Fatalf("unknown default should fall back to Chinese")
 	}
 }
+
+func TestResolvedFollowsDefault(t *testing.T) {
+	t.Cleanup(func() { SetDefault(Chinese) })
+	SetDefault(English)
+	if got := Language("").Resolved(); got != English {
+		t.Fatalf("unset language resolved = %q, want en", got)
+	}
+	if got := Language("vi").Resolved(); got != English {
+		t.Fatalf("unknown language resolved = %q, want en", got)
+	}
+	if got := Chinese.Resolved(); got != Chinese {
+		t.Fatalf("explicit Chinese resolved = %q", got)
+	}
+}

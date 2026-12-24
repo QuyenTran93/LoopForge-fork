@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 )
 
@@ -37,7 +38,7 @@ func TestMaterializeAndRunnerIssueAssets(t *testing.T) {
 	}
 
 	ws := t.TempDir()
-	manifest, err := materializeIssueAssets(ws, assets)
+	manifest, err := materializeIssueAssets(locale.Chinese, ws, assets)
 	if err != nil {
 		t.Fatalf("materializeIssueAssets: %v", err)
 	}
@@ -53,7 +54,7 @@ func TestMaterializeAndRunnerIssueAssets(t *testing.T) {
 	}
 
 	// Runner with transfer=true streams all 4 files by ArtifactID.
-	rManifest, rFiles := runnerIssueAssetInputs(assets, true)
+	rManifest, rFiles := runnerIssueAssetInputs(locale.Chinese, assets, true)
 	if len(rFiles) != 4 || !strings.Contains(rManifest, proto.Name) {
 		t.Fatalf("expected 4 runner input files, got %d (%+v)", len(rFiles), rFiles)
 	}
@@ -78,7 +79,7 @@ func TestMaterializeAndRunnerIssueAssets(t *testing.T) {
 	}
 
 	// Legacy runner with transfer=false inlines UTF-8 text attachments (md + html) and skips binary.
-	_, inlineFiles := runnerIssueAssetInputs(assets, false)
+	_, inlineFiles := runnerIssueAssetInputs(locale.Chinese, assets, false)
 	if len(inlineFiles) != 2 {
 		t.Fatalf("expected 2 inline text files for legacy runner, got %d (%+v)", len(inlineFiles), inlineFiles)
 	}
@@ -113,16 +114,16 @@ func TestHTMLArtifactInferenceAndHandoffExtension(t *testing.T) {
 	if got := joinArtifactContexts("", "   ", "first", " second "); got != "first\n\nsecond" {
 		t.Fatalf("joinArtifactContexts = %q", got)
 	}
-	if got := issueAssetKindLabel(repo.IssueAttachmentKindImage); got != "图片" {
+	if got := issueAssetKindLabel(locale.Chinese, repo.IssueAttachmentKindImage); got != "图片" {
 		t.Fatalf("issueAssetKindLabel(image) = %q", got)
 	}
-	if got := issueAssetKindLabel("other"); got != "附件" {
+	if got := issueAssetKindLabel(locale.Chinese, "other"); got != "附件" {
 		t.Fatalf("issueAssetKindLabel(other) = %q", got)
 	}
-	if got, err := materializeIssueAssets(t.TempDir(), nil); err != nil || got != "" {
+	if got, err := materializeIssueAssets(locale.English, t.TempDir(), nil); err != nil || got != "" {
 		t.Fatalf("materializeIssueAssets(nil) = %q %v", got, err)
 	}
-	if m, files := runnerIssueAssetInputs(nil, true); m != "" || len(files) != 0 {
+	if m, files := runnerIssueAssetInputs(locale.English, nil, true); m != "" || len(files) != 0 {
 		t.Fatalf("runnerIssueAssetInputs(nil) = %q %+v", m, files)
 	}
 }

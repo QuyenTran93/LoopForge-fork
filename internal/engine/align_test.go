@@ -99,7 +99,7 @@ func TestParseConflictMarkersLongSideClipped(t *testing.T) {
 	if len(blocks) != 1 {
 		t.Fatalf("expected 1 block, got %d", len(blocks))
 	}
-	if !strings.Contains(blocks[0].Ours, "截断") {
+	if !strings.Contains(blocks[0].Ours, "(truncated)") {
 		t.Fatalf("long side must be clipped: %q", blocks[0].Ours)
 	}
 }

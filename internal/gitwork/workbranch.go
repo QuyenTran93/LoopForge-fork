@@ -13,7 +13,7 @@ import (
 	"agentflow/internal/procwatch"
 )
 
-var ErrWorkBranchExists = errors.New("远端已存在分支")
+var ErrWorkBranchExists = errors.New("Remote branch already exists")
 
 // RequireNewRemoteWorkBranch prevents checkout from attaching a new run to
 // work already published under the requested name.
@@ -95,7 +95,7 @@ func verifyNewRemoteWorkBranch(branch, out string, err error) error {
 	for _, line := range strings.Split(out, "\n") {
 		_, name, ok := strings.Cut(strings.TrimSpace(line), "\t")
 		if ok && name == ref {
-			return fmt.Errorf("%w %s，请选择继续已有分支或调整命名设置", ErrWorkBranchExists, branch)
+			return fmt.Errorf("%w: %s. Continue the existing branch or change the branch naming settings", ErrWorkBranchExists, branch)
 		}
 	}
 	return nil

@@ -24,7 +24,7 @@ func renderPromptWithStore(st *repo.Store, wf domain.WorkflowDefinition, node do
 }
 
 func applyPromptPlaceholders(st *repo.Store, wf domain.WorkflowDefinition, node domain.WorkflowNode, role *domain.AgentDefinition, run domain.Run) string {
-	lang := locale.Language(run.ExecutionContext.Language)
+	lang := locale.Language(run.ExecutionContext.Language).Resolved()
 	if wf.Generic {
 		wf = wf.LocalizedTemplate(lang)
 		for _, translated := range wf.Nodes {
@@ -194,7 +194,7 @@ func upstreamNodeOutputs(wf domain.WorkflowDefinition, node domain.WorkflowNode,
 }
 
 func sshDeliveryHint(run domain.Run) string {
-	lang := locale.Language(run.ExecutionContext.Language)
+	lang := locale.Language(run.ExecutionContext.Language).Resolved()
 	var sshRepos []string
 	for _, repository := range run.RepositoryContexts() {
 		if domain.GitOnlyRepositoryProvider(repository.Provider) {

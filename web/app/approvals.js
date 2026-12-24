@@ -17,7 +17,7 @@ function withHumanContext(payload){
   const context=String(payload?.context||'').trim();
   if(!context)return payload;
   const reason=String(payload.reason||'').trim();
-  return {...payload, context, reason:reason?`${reason}\n\n人工补充上下文：\n${context}`:context};
+  return {...payload, context, reason:reason?`${reason}\n\nHuman-provided context:\n${context}`:context};
 }
 function reworkTarget(node,nodes,workflow){
   const id=String(node?.rejectTo||'').trim();
@@ -817,7 +817,7 @@ async function retryWaitingNode(runId,nodeId,fromEl){
   const issue=(state.data.issues||[]).find(i=>i.id===issueIdForRun(runId))||state.issueDetailData?.issue;
   const blocked=issueExecutionBlocked(issue);if(blocked)return toast(blocked,'err');
   const nr=cachedRun(runId)?.nodes?.[nodeId];
-  const reason=turnsExhausted(nr)?'对话轮次用尽后人工确认重试':(nr?.status==='failed'||runRecoveryKind(nr)?'恢复执行，重试当前节点':'人工确认重试本节点');
+  const reason=turnsExhausted(nr)?lfT('对话轮次用尽后人工确认重试','Retry confirmed after the conversation turn limit was reached','Xác nhận thử lại sau khi hết lượt hội thoại'):(nr?.status==='failed'||runRecoveryKind(nr)?lfT('恢复执行，重试当前节点','Resume execution and retry the current step','Tiếp tục chạy, thử lại bước hiện tại'):lfT('人工确认重试本节点','Retry of this step confirmed by a person','Người dùng xác nhận thử lại bước này'));
   const context=readHumanContext(fromEl);
   try{await requestRunActivation(runId,'retry',withHumanContext({nodeId,reason,context}));const run=await syncRunControlState(runId);toast(runControlToast(run,'已确认重试本节点'),'ok');renderApprovals(true);if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}
 }

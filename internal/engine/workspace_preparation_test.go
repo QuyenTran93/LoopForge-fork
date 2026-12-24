@@ -41,7 +41,7 @@ func TestWorkspacePreparationRejectsFrozenLocalSandbox(t *testing.T) {
 			ID: "previous-sandbox", Driver: domain.SandboxDriverLocal,
 		}},
 	}}
-	if _, _, err := e.workspaceSandboxProfile(run); err == nil || !strings.Contains(err.Error(), "start a new run") {
+	if _, _, err := e.workspaceSandboxProfile(run); err == nil || !strings.Contains(err.Error(), "removed local type") {
 		t.Fatalf("frozen local sandbox accepted for workspace operations: %v", err)
 	}
 }

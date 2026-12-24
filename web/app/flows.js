@@ -396,7 +396,7 @@ function duplicateNode(id){
   if(flowReadOnly()){toast(flowReadOnlyReason());return null}
   flowHistory.record();
   const copy=clone(n);
-  Object.assign(copy,{id:uid(n.type||'node'),name:`${n.name} 副本`,position:{x:(n.position?.x||0)+40,y:(n.position?.y||0)+40},rejectTo:''});
+  Object.assign(copy,{id:uid(n.type||'node'),name:lfT(`${n.name} 副本`,`${n.name} copy`,`${n.name} bản sao`),position:{x:(n.position?.x||0)+40,y:(n.position?.y||0)+40},rejectTo:''});
   if(copy.onFailure==='reject')copy.onFailure='fail';
   wf.nodes.push(copy);
   dirty();openNodeDrawer(copy.id);
@@ -1832,7 +1832,7 @@ async function cloneWorkflow(id){
     title:lfT('复制 LOOP','Copy LOOP'),
     message:lfT(`副本将保存到「${destination}」，仅该项目可见，可以独立编辑。请输入副本名称。`,`This creates an independently editable copy visible to the “${destination}” project. Enter a name for the copy.`),
     messageData:true,
-    defaultValue:`${src.name} - ${lfT('副本','copy')}`
+    defaultValue:`${src.name} - ${lfT('副本','copy','bản sao')}`
   });
   if(!name)return;
   const owner=await afPrompt({title:lfT('LOOP 负责人','LOOP maintainer'),message:lfT('请输入负责人（可留空）','Enter a maintainer (optional)'),defaultValue:src.owner||''});

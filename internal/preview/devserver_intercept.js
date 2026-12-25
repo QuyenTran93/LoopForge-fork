@@ -38,28 +38,61 @@
     }
     return changed ? u.href : href;
   }
+  // The page is sandboxed into an opaque origin, so its requests to the
+  // preview are cross-origin and the platform answers them with
+  // Access-Control-Allow-Origin: * (the path token is the credential).
+  // Browsers reject that answer for credentialed requests, and the platform
+  // sends no cookie to the dev server anyway (namespaced cookies aside), so
+  // "include" is lowered to "same-origin" for preview requests.
+  function preview(href) {
+    try {
+      var u = new URL(String(href), loc.href);
+      return u.origin === loc.origin && inside(u.pathname);
+    } catch (e) {
+      return false;
+    }
+  }
   var ofetch = window.fetch;
   if (ofetch) {
     window.fetch = function (input, init) {
       try {
-        if (typeof Request !== "undefined" && input instanceof Request) {
+        var isRequest = typeof Request !== "undefined" && input instanceof Request;
+        if (isRequest) {
           var next = fix(input.url);
           if (next !== input.url) input = new Request(next, input);
         } else if (input != null) {
           input = fix(input instanceof URL ? input.href : input);
+        }
+        if (preview(isRequest ? input.url : input)) {
+          if (init && init.credentials === "include") {
+            var copy = {};
+            for (var k in init) copy[k] = init[k];
+            copy.credentials = "same-origin";
+            init = copy;
+          } else if (isRequest && input.credentials === "include" && !(init && init.credentials)) {
+            input = new Request(input, { credentials: "same-origin" });
+          }
         }
       } catch (e) {}
       return ofetch.call(this, input, init);
     };
   }
   var oopen = XMLHttpRequest.prototype.open;
+  var osend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function (m, u) {
     if (arguments.length > 1 && u != null) {
       try {
         arguments[1] = fix(u instanceof URL ? u.href : u);
+        this.__afPreview = preview(arguments[1]);
       } catch (e) {}
     }
     return oopen.apply(this, arguments);
+  };
+  XMLHttpRequest.prototype.send = function () {
+    try {
+      if (this.__afPreview && this.withCredentials) this.withCredentials = false;
+    } catch (e) {}
+    return osend.apply(this, arguments);
   };
   if (navigator.sendBeacon) {
     var obeacon = navigator.sendBeacon.bind(navigator);
@@ -70,7 +103,9 @@
   if (window.EventSource) {
     var ES = window.EventSource;
     var PatchedES = function (u, o) {
-      return new ES(fix(u), o);
+      var next = fix(u instanceof URL ? u.href : u);
+      if (o && o.withCredentials && preview(next)) o = { withCredentials: false };
+      return new ES(next, o);
     };
     PatchedES.prototype = ES.prototype;
     PatchedES.CONNECTING = ES.CONNECTING;
@@ -217,6 +252,80 @@
   ].forEach(function (pair) {
     patchProperty(pair[0], pair[1]);
   });
+  // Markup inserted from script (innerHTML and friends) resolves root paths
+  // against the bare origin, and the sandboxed page sends no Referer that
+  // would let the gateway move them back, so its resource URLs are fixed
+  // before the browser parses it for real. The markup is first parsed into
+  // an inert template, which loads nothing.
+  var resourceSelector = "[src],[href],[poster],[data]";
+  var fixAttrs = ["src", "href", "poster", "data"];
+  var innerHTML = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+  function fixMarkup(markup) {
+    if (typeof markup !== "string" || markup.indexOf("/") < 0 || !innerHTML || !innerHTML.get || !innerHTML.set) return markup;
+    try {
+      var t = document.createElement("template");
+      innerHTML.set.call(t, markup);
+      var changed = false;
+      var found = t.content.querySelectorAll(resourceSelector);
+      for (var i = 0; i < found.length; i++) {
+        for (var j = 0; j < fixAttrs.length; j++) {
+          var name = fixAttrs[j];
+          var value = found[i].getAttribute(name);
+          if (value == null || value.charAt(0) !== "/" || !resource(found[i], name)) continue;
+          var next = fix(value);
+          if (next !== value) {
+            osetAttribute.call(found[i], name, next);
+            changed = true;
+          }
+        }
+      }
+      return changed ? innerHTML.get.call(t) : markup;
+    } catch (e) {
+      return markup;
+    }
+  }
+  function patchMarkupSetter(proto, prop) {
+    var desc = proto && Object.getOwnPropertyDescriptor(proto, prop);
+    if (!desc || !desc.set || desc.configurable === false) return;
+    Object.defineProperty(proto, prop, {
+      configurable: true,
+      enumerable: desc.enumerable,
+      get: desc.get,
+      set: function (value) {
+        return desc.set.call(this, fixMarkup(value));
+      },
+    });
+  }
+  patchMarkupSetter(Element.prototype, "innerHTML");
+  patchMarkupSetter(Element.prototype, "outerHTML");
+  if (window.ShadowRoot) patchMarkupSetter(ShadowRoot.prototype, "innerHTML");
+  var oinsertHTML = Element.prototype.insertAdjacentHTML;
+  if (oinsertHTML) {
+    Element.prototype.insertAdjacentHTML = function (where, markup) {
+      return oinsertHTML.call(this, where, fixMarkup(markup));
+    };
+  }
+  // Forms submit to their action; a root one would leave the preview the
+  // same way. The submit event covers buttons and requestSubmit(), the
+  // patched submit() the rest.
+  function fixForm(form, submitter) {
+    try {
+      var action = form.getAttribute("action");
+      if (action && action.charAt(0) === "/") osetAttribute.call(form, "action", fix(action));
+      var own = submitter && submitter.getAttribute && submitter.getAttribute("formaction");
+      if (own && own.charAt(0) === "/") osetAttribute.call(submitter, "formaction", fix(own));
+    } catch (e) {}
+  }
+  document.addEventListener("submit", function (e) {
+    if (e.target && e.target.tagName === "FORM") fixForm(e.target, e.submitter);
+  }, true);
+  if (window.HTMLFormElement) {
+    var osubmit = HTMLFormElement.prototype.submit;
+    HTMLFormElement.prototype.submit = function () {
+      fixForm(this, null);
+      return osubmit.apply(this, arguments);
+    };
+  }
   var oopenWindow = window.open;
   window.open = function (u) {
     if (arguments.length > 0 && u != null && u !== "") {

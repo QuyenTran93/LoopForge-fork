@@ -216,6 +216,50 @@ describe("AgentBrowser", () => {
     );
   });
 
+  test("validates bridge messages and forgets the bridge when the frame loads", async () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    const added = vi.fn();
+    const { container } = render(
+      <AgentBrowser runId="run-8" request={{ id: "b2", url: "http://localhost:5173/" }} onRequestHandled={() => {}} onAddElement={added} />,
+    );
+    const frame = container.querySelector("iframe.agent-browser-frame");
+    const fromFrame = (data) =>
+      act(() => {
+        window.dispatchEvent(new MessageEvent("message", { data: { __afDevPreview: 1, ...data }, source: frame.contentWindow, origin: "null" }));
+      });
+    fromFrame({ type: "ready" });
+    // Paths that would leave the preview prefix, or are not paths, are dropped.
+    for (const path of ["/../../../api/anything", "/a/%2e%2e/b", "//evil.test/x", "x", { toString: () => "/x" }, "/a\\..\\b"])
+      fromFrame({ type: "location", path });
+    expect(screen.getByLabelText("网址")).toHaveValue("http://localhost:5173/");
+    fireEvent.click(screen.getByLabelText("在新窗口打开"));
+    expect(open).toHaveBeenLastCalledWith("/devpreview/run-8/5173/", "_blank", "noopener");
+    // Picks the user did not start are ignored; malformed ones never render.
+    fromFrame({ type: "picked", box: { x: 1, y: 2, width: 3, height: 4 }, label: "unasked", element: { tag: "div" } });
+    expect(screen.queryByText("加入对话框")).toBeNull();
+    fireEvent.click(screen.getByTitle("在页面上标记元素，加入对话框"));
+    fromFrame({ type: "hover", box: { x: 1, y: 2, width: 3, height: 4 }, label: { evil: true } });
+    fromFrame({ type: "picked", box: { x: "1", y: 2, width: 3, height: 4 }, label: "bad box", element: { tag: "div" } });
+    expect(screen.queryByText("加入对话框")).toBeNull();
+    fromFrame({ type: "picked", box: { x: 1, y: 2, width: 3, height: 4 }, label: "x".repeat(5000), element: { tag: "div", selector: "#a", html: 7 } });
+    fireEvent.click(screen.getByText("加入对话框"));
+    const ref = added.mock.calls.at(-1)[0];
+    expect(ref.name.length).toBeLessThanOrEqual(201);
+    expect(ref.element).toEqual(expect.objectContaining({ tag: "div", selector: "#a", html: "" }));
+    // A new document without a bridge must not inherit the old one: after the
+    // load the panel waits for the reply to hello.
+    const posted = vi.spyOn(frame.contentWindow, "postMessage");
+    fireEvent.load(frame);
+    expect(posted).toHaveBeenCalledWith({ type: "hello", __afDevPreview: 1 }, "*");
+    posted.mockClear();
+    fireEvent.click(screen.getByLabelText("后退"));
+    expect(posted).not.toHaveBeenCalled();
+    fromFrame({ type: "location", path: "/next" });
+    expect(screen.getByLabelText("网址")).toHaveValue("http://localhost:5173/next");
+    fireEvent.click(screen.getByLabelText("后退"));
+    expect(posted).toHaveBeenCalledWith({ type: "history", step: -1, __afDevPreview: 1 }, "*");
+  });
+
   test("opens workspace files natively", async () => {
     const handled = vi.fn();
     const { container } = render(

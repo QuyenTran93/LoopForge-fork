@@ -60,6 +60,7 @@ func TestDevServerPreviewProxiesTheSandboxPort(t *testing.T) {
 		case "/":
 			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "1", Path: "/", Domain: "localhost"})
 			w.Header().Set("X-Frame-Options", "DENY")
+			w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 			w.Header().Set("Content-Type", "text/html")
 			_, _ = w.Write([]byte(`<!doctype html><html><head><title>app</title></head><body><script type="module" src="/src/main.ts"></script></body></html>`))
 		case "/login":
@@ -120,7 +121,7 @@ func TestDevServerPreviewProxiesTheSandboxPort(t *testing.T) {
 	if !strings.Contains(body, `src="`+prefix+`/src/main.ts"`) || strings.Contains(body, "<base") {
 		t.Fatalf("module references must move under the prefix: %s", body)
 	}
-	if rec.Header().Get("X-Frame-Options") != "" || rec.Header().Get("Referrer-Policy") != "same-origin" {
+	if rec.Header().Get("X-Frame-Options") != "" || rec.Header().Get("Referrer-Policy") != "same-origin" || rec.Header().Get("Cross-Origin-Resource-Policy") != "" {
 		t.Fatalf("headers: %v", rec.Header())
 	}
 	// The dev server page runs workspace code: it must be sandboxed into an
@@ -144,6 +145,19 @@ func TestDevServerPreviewProxiesTheSandboxPort(t *testing.T) {
 	if rec := serve("GET", "/src/main.ts", map[string]string{"Referer": "http://evil.test" + prefix + "/", "Sec-Fetch-Site": "cross-site"}); rec.Code != 404 {
 		t.Fatalf("cross-site request rerouted: %d", rec.Code)
 	}
+	// The opaque page's own frame navigations to root paths carry no
+	// Referer; they get the recovery page, which repeats them from the
+	// preview's address.
+	stray := map[string]string{"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe", "Sec-Fetch-Site": "cross-site"}
+	rec = serve("GET", "/login?next=%2F", stray)
+	if rec.Code != 404 || !strings.Contains(rec.Body.String(), "history.replaceState") || strings.Contains(rec.Body.String(), "next=") ||
+		!strings.Contains(rec.Header().Get("Content-Security-Policy"), "script-src 'sha256-") || rec.Header().Get("Referrer-Policy") != "same-origin" {
+		t.Fatalf("stray frame navigation: %d %v %s", rec.Code, rec.Header(), rec.Body.String())
+	}
+	stray["Sec-Fetch-Dest"] = "document"
+	if rec := serve("GET", "/login", stray); rec.Body.String() != "platform" {
+		t.Fatalf("top-level navigation must reach the platform: %d", rec.Code)
+	}
 
 	if rec := serve("GET", prefix+"/src/app.ts", nil); !strings.Contains(rec.Body.String(), `import "`+prefix+`/src/b.ts"`) {
 		t.Fatalf("module imports: %s", rec.Body.String())
@@ -160,6 +174,7 @@ func TestDevServerPreviewProxiesTheSandboxPort(t *testing.T) {
 		"Cookie": preview.DevServerCookiePrefix(prefix) + "sid=1; " + authCookieName + "=secret; " +
 			"af_devpreview_other-run_" + devPort + "_leak=2; afdev" + devPort + "_old=3",
 		"Origin":           "http://platform.test",
+		"Sec-Fetch-Site":   "cross-site",
 		"Referer":          "http://platform.test" + prefix + "/admin?a=1",
 		"Staffname":        "bob",
 		"X-Forwarded-For":  "10.0.0.1",
@@ -174,6 +189,11 @@ func TestDevServerPreviewProxiesTheSandboxPort(t *testing.T) {
 	}
 	if seen.Host != "localhost:"+devPort || seen.Header.Get("Origin") != "http://localhost:"+devPort || seen.Header.Get("Referer") != "http://localhost:"+devPort+"/admin?a=1" {
 		t.Fatalf("upstream host/origin/referer: %q %q %q", seen.Host, seen.Header.Get("Origin"), seen.Header.Get("Referer"))
+	}
+	// The sandbox makes the page's requests cross-site; the dev server must
+	// see them as its own page's (Next.js rejects cross-site /_next loads).
+	if got := seen.Header.Get("Sec-Fetch-Site"); got != "same-origin" {
+		t.Fatalf("upstream Sec-Fetch-Site %q", got)
 	}
 	for _, name := range []string{"Staffname", "X-Forwarded-For", "Authorization"} {
 		if seen.Header.Get(name) != "" {
@@ -193,7 +213,8 @@ func TestDevServerPreviewProxiesTheSandboxPort(t *testing.T) {
 	closed.Close()
 	idle := devServerTokenPrefix("shared-run", h.issueDevServerToken("shared-run", idlePort, owner.ID, time.Now()), mustAtoi(t, idlePort))
 	rec = serve("GET", idle+"/", map[string]string{"Sec-Fetch-Mode": "navigate"})
-	if rec.Code != 502 || !strings.Contains(rec.Body.String(), "没有正在监听") || !strings.Contains(rec.Body.String(), `http-equiv="refresh"`) {
+	if rec.Code != 502 || !strings.Contains(rec.Body.String(), "没有正在监听") || !strings.Contains(rec.Body.String(), `http-equiv="refresh"`) ||
+		!strings.Contains(rec.Body.String(), "data-af-preview-bridge") {
 		t.Fatalf("idle port: %d %s", rec.Code, rec.Body.String())
 	}
 	rec = serve("GET", idle+"/", map[string]string{
@@ -464,5 +485,53 @@ func TestParseDevServerTokenPath(t *testing.T) {
 	}
 	if run, token, file, ok := parseDevFileTokenPath("/devpreview/run-1~tok/file/workspace/a.html"); !ok || run != "run-1" || token != "tok" || file != "/workspace/a.html" {
 		t.Fatalf("file: %q %q %q %v", run, token, file, ok)
+	}
+}
+
+func TestDevServerTokensAreStableWithinAWindow(t *testing.T) {
+	a, owner, _, _, _ := sharedWorkbenchFixture(t)
+	h := &browserHandlers{deps: a.deps}
+	start := time.Unix(1_800_000_000, 0).Truncate(devServerTokenWindow)
+	first := h.issueDevServerToken("shared-run", "3000", owner.ID, start.Add(time.Second))
+	if again := h.issueDevServerToken("shared-run", "3000", owner.ID, start.Add(devServerTokenWindow-time.Second)); again != first {
+		t.Fatalf("reloads within a window must reuse the token: %q != %q", again, first)
+	}
+	if next := h.issueDevServerToken("shared-run", "3000", owner.ID, start.Add(devServerTokenWindow+time.Second)); next == first {
+		t.Fatal("the next window must issue a new token")
+	}
+	// Every token stays valid for at least the TTL, and not much longer.
+	at := start.Add(devServerTokenWindow - time.Second)
+	if _, ok := h.verifyDevServerToken(first, "shared-run", "3000", at.Add(devServerTokenTTL-time.Second)); !ok {
+		t.Fatal("token expired before its TTL")
+	}
+	if _, ok := h.verifyDevServerToken(first, "shared-run", "3000", start.Add(devServerTokenTTL+devServerTokenWindow+time.Second)); ok {
+		t.Fatal("token outlived TTL plus one window")
+	}
+}
+
+func TestDevServerRequestHeaderFetchMetadata(t *testing.T) {
+	cases := []struct {
+		site     string
+		viaToken bool
+		want     string
+	}{
+		{"cross-site", true, "same-origin"},
+		{"same-site", true, "same-origin"},
+		{"none", true, "none"},
+		{"", true, ""},
+		{"cross-site", false, "cross-site"},
+	}
+	for _, tc := range cases {
+		r := httptest.NewRequest("GET", "http://platform.test/devpreview/run/3000/_next/static/a.js", nil)
+		if tc.site != "" {
+			r.Header.Set("Sec-Fetch-Site", tc.site)
+		}
+		got := ""
+		if v := devServerRequestHeader(r, "/devpreview/run/3000", 3000, tc.viaToken)["Sec-Fetch-Site"]; len(v) > 0 {
+			got = v[0]
+		}
+		if got != tc.want {
+			t.Fatalf("site %q viaToken %v: got %q want %q", tc.site, tc.viaToken, got, tc.want)
+		}
 	}
 }

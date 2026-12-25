@@ -4,6 +4,7 @@ import { api } from "./api";
 import { uiText } from "./display-copy.js";
 import { devServerAddress, devServerLabel, devServerOrigin, devServerTarget, devServerURL } from "./agent-browser-links.js";
 import { elementLabel, elementReference, inspectionReference } from "./element-context.js";
+import { bridgeMessage } from "./preview-bridge.js";
 import "./agent-browser.css";
 
 const modifiers = (e) =>
@@ -190,6 +191,9 @@ function DevServerFrame({ runId, port, path, onOpen, onScreencast, onAddElement 
             setLoads((n) => n + 1);
             const location = current();
             if (location) showAddress(devServerAddress(runId, port, location));
+            // A new document may have no bridge (an error page, a non-HTML
+            // file); only its answer to hello counts.
+            bridge.reset();
             bridge.post({ type: "hello" });
           }}
         />
@@ -225,9 +229,10 @@ function DevServerFrame({ runId, port, path, onOpen, onScreencast, onAddElement 
 }
 
 // usePreviewBridge listens to the bridge script of a sandboxed preview frame.
-// Messages count only when they come from that frame's window; the frame's
-// origin is opaque ("null"), so commands go out with target "*" and carry
-// nothing secret.
+// Messages count only when they come from that frame's window and pass
+// bridgeMessage (the frame runs workspace code); the frame's origin is opaque
+// ("null"), so commands go out with target "*" and carry nothing secret.
+// reset forgets the bridge when the frame loads another document.
 function usePreviewBridge(frameRef) {
   const [ready, setReady] = useState(false);
   const [path, setPath] = useState(null);
@@ -235,9 +240,10 @@ function usePreviewBridge(frameRef) {
   useEffect(() => {
     const onMessage = (event) => {
       const frame = frameRef.current;
-      const data = event.data;
-      if (!frame || event.source !== frame.contentWindow || !data || data.__afDevPreview !== 1) return;
+      if (!frame || event.source !== frame.contentWindow) return;
       if (event.origin !== "null" && event.origin !== window.location.origin) return;
+      const data = bridgeMessage(event.data);
+      if (!data) return;
       setReady(true);
       if (data.type === "location" && typeof data.path === "string") setPath(data.path);
       listeners.current.forEach((listener) => listener(data));
@@ -259,7 +265,11 @@ function usePreviewBridge(frameRef) {
     listeners.current.add(listener);
     return () => listeners.current.delete(listener);
   }, []);
-  return { ready, path, post, subscribe };
+  const reset = useCallback(() => {
+    setReady(false);
+    setPath(null);
+  }, []);
+  return { ready, path, post, subscribe, reset };
 }
 
 // useBridgePicker selects elements of a sandboxed preview through its
@@ -270,11 +280,17 @@ function useBridgePicker(bridge, loads) {
   const [hover, setHover] = useState(null);
   const [picked, setPicked] = useState(null);
   const { post, subscribe } = bridge;
+  // The page may send hover and picked at any time; they only count while
+  // the user is picking.
+  const pickingRef = useRef(false);
+  pickingRef.current = picking;
   useEffect(
     () =>
       subscribe((data) => {
+        if ((data.type === "hover" || data.type === "picked") && !pickingRef.current) return;
         if (data.type === "hover") setHover(data.box ? { box: data.box, label: data.label || "" } : null);
         else if (data.type === "picked") {
+          pickingRef.current = false;
           setPicked({ box: data.box, label: data.label || "", element: data.element || {} });
           setHover(null);
           setPicking(false);
@@ -307,6 +323,7 @@ function useBridgePicker(bridge, loads) {
     setPicked(null);
     setHover(null);
     setPicking(on);
+    pickingRef.current = on;
     post({ type: "pick", on });
   };
   return {

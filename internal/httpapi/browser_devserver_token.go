@@ -33,6 +33,10 @@ import (
 const (
 	devServerTokenSeparator = "~"
 	devServerTokenTTL       = 2 * time.Hour
+	// devServerTokenWindow rounds expiries up, so every navigation within
+	// one window gets the same token: reloads keep the page's URLs, and with
+	// them the browser cache of its scripts and assets.
+	devServerTokenWindow = 30 * time.Minute
 )
 
 // devServerScope names what a token grants inside a run: one port or the
@@ -54,9 +58,16 @@ func devServerTokenMAC(key []byte, runID, scope, user, expires string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:18])
 }
 
-// issueDevServerToken mints a token for userID on runID/scope.
+// issueDevServerToken mints a token for userID on runID/scope. Tokens issued
+// within the same devServerTokenWindow are identical; each stays valid for
+// at least devServerTokenTTL.
 func (h *browserHandlers) issueDevServerToken(runID, scope string, userID int64, now time.Time) string {
-	expires := strconv.FormatInt(now.Add(devServerTokenTTL).Unix(), 36)
+	window := int64(devServerTokenWindow / time.Second)
+	deadline := now.Add(devServerTokenTTL).Unix()
+	if rem := deadline % window; rem != 0 {
+		deadline += window - rem
+	}
+	expires := strconv.FormatInt(deadline, 36)
 	user := strconv.FormatInt(userID, 36)
 	return expires + "." + user + "." + devServerTokenMAC(h.devServerTokenKey(), runID, scope, user, expires)
 }

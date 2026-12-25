@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -253,9 +254,24 @@ var bundleSecretPatterns = []bundleSecretPattern{
 // sanitized assets and in the text files. Generated ${bundle-secret:...}
 // placeholders are ignored. files are the raw file contents by asset.
 func ScanBundleSecrets(b Bundle, files map[BundleItemRef]map[string][]byte) []BundleSecretFinding {
+	out, _ := scanBundleSecrets(context.Background(), b, files, 0)
+	return out
+}
+
+// scanBundleSecrets is ScanBundleSecrets that stops once it has limit
+// findings (0: no limit) and returns ctx.Err() when ctx ends between assets
+// or files.
+func scanBundleSecrets(ctx context.Context, b Bundle, files map[BundleItemRef]map[string][]byte, limit int) ([]BundleSecretFinding, error) {
 	var out []BundleSecretFinding
+	full := func() bool { return limit > 0 && len(out) >= limit }
 	index := bundleAssetIndex(b.Assets)
 	for _, ref := range sortedBundleRefs(index) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if full() {
+			return out[:limit], nil
+		}
 		asset := index[ref]
 		raw, err := json.Marshal(asset)
 		if err != nil {
@@ -266,17 +282,31 @@ func ScanBundleSecrets(b Bundle, files map[BundleItemRef]map[string][]byte) []Bu
 			continue
 		}
 		walkBundleStrings(tree, "", func(field, value string) {
-			out = append(out, scanBundleText(ref, field, value)...)
+			if !full() && ctx.Err() == nil {
+				out = append(out, scanBundleTextLimit(ctx, ref, field, value, bundleScanRoom(limit, len(out)))...)
+			}
 		})
 	}
 	for _, f := range b.Manifest.Files {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if full() {
+			break
+		}
 		raw := files[BundleItemRef{f.AssetType, f.AssetID}][f.Path]
 		if !utf8.Valid(raw) {
 			continue
 		}
-		out = append(out, scanBundleText(BundleItemRef{f.AssetType, f.AssetID}, "files/"+f.Path, string(raw))...)
+		out = append(out, scanBundleTextLimit(ctx, BundleItemRef{f.AssetType, f.AssetID}, "files/"+f.Path, string(raw), bundleScanRoom(limit, len(out)))...)
 	}
-	return out
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if full() {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 func walkBundleStrings(node any, path string, visit func(field, value string)) {
@@ -303,10 +333,37 @@ func walkBundleStrings(node any, path string, visit func(field, value string)) {
 	}
 }
 
+// bundleScanRoom is how many more findings a scan with limit (0: none) and
+// found findings may add (0: no limit).
+func bundleScanRoom(limit, found int) int {
+	if limit <= 0 {
+		return 0
+	}
+	return max(limit-found, 1)
+}
+
+// bundleScanCheckLines is how often (in lines) scanBundleText checks ctx.
+const bundleScanCheckLines = 4096
+
 func scanBundleText(ref BundleItemRef, field, text string) []BundleSecretFinding {
+	return scanBundleTextLimit(context.Background(), ref, field, text, 0)
+}
+
+// scanBundleTextLimit scans text line by line. It stops after limit findings
+// (0: no limit) or when ctx ends.
+func scanBundleTextLimit(ctx context.Context, ref BundleItemRef, field, text string, limit int) []BundleSecretFinding {
 	text = bundleSecretPlaceholder.ReplaceAllString(text, "")
+	multiline := strings.Contains(text, "\n")
 	var out []BundleSecretFinding
-	for i, line := range strings.Split(text, "\n") {
+	i := -1
+	for line := range strings.SplitSeq(text, "\n") {
+		i++
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+		if i%bundleScanCheckLines == bundleScanCheckLines-1 && ctx.Err() != nil {
+			break
+		}
 		for _, p := range bundleSecretPatterns {
 			m := p.re.FindStringSubmatch(line)
 			if m == nil {
@@ -319,7 +376,7 @@ func scanBundleText(ref BundleItemRef, field, text string) []BundleSecretFinding
 				continue // ${secret:NAME} reference
 			}
 			finding := BundleSecretFinding{AssetType: ref.Type, AssetID: ref.ID, Field: field, Kind: p.kind}
-			if strings.Contains(text, "\n") {
+			if multiline {
 				finding.Line = i + 1
 			}
 			out = append(out, finding)

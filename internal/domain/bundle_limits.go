@@ -19,6 +19,12 @@ const (
 	BundleImportMaxNameBytes = 1024
 	// BundleImportMaxPathBytes caps file paths (manifest and inline skill files).
 	BundleImportMaxPathBytes = 1024
+	// BundleImportMaxStoredNameRunes caps the name of an imported role, rule,
+	// skill, LOOP or MCP server: the name columns hold 255 characters.
+	BundleImportMaxStoredNameRunes = 255
+	// BundleImportMaxStoredPathRunes caps an imported skill or MCP file path:
+	// the path columns of skill_files and mcp_files hold 512 characters.
+	BundleImportMaxStoredPathRunes = 512
 	// BundleImportMaxDetailBytes caps a manifest requirement's detail.
 	BundleImportMaxDetailBytes = 4096
 	// BundleImportMaxMCPKeyBytes caps an MCP header or environment name (and
@@ -84,6 +90,14 @@ func BundleFieldSizeError(b Bundle) string {
 		}
 		return ""
 	}
+	// Stored names and paths are also bounded by their column size, in
+	// characters as MySQL counts them.
+	overRunes := func(what, value string, limit int) string {
+		if utf8.RuneCountInString(value) > limit {
+			return fmt.Sprintf("%s %s exceeds %d characters", what, bundleQuote(value), limit)
+		}
+		return ""
+	}
 	first := func(msgs ...string) string {
 		for _, m := range msgs {
 			if m != "" {
@@ -94,7 +108,8 @@ func BundleFieldSizeError(b Bundle) string {
 	}
 	for ref, asset := range bundleAssetIndex(b.Assets) {
 		if msg := first(over(ref.Type+" ID", ref.ID, BundleImportMaxIDBytes),
-			over("the name of "+ref.Type, bundleAssetName(asset), BundleImportMaxNameBytes)); msg != "" {
+			over("the name of "+ref.Type, bundleAssetName(asset), BundleImportMaxNameBytes),
+			overRunes("the name of "+ref.Type, bundleAssetName(asset), BundleImportMaxStoredNameRunes)); msg != "" {
 			return msg
 		}
 		for _, dep := range bundleAssetRefs(asset) {
@@ -113,7 +128,8 @@ func BundleFieldSizeError(b Bundle) string {
 	}
 	for _, skill := range b.Assets.Skills {
 		for name := range skill.Files {
-			if msg := over("inline file path of skill "+bundleQuote(skill.ID)+":", name, BundleImportMaxPathBytes); msg != "" {
+			if msg := first(over("inline file path of skill "+bundleQuote(skill.ID)+":", name, BundleImportMaxPathBytes),
+				overRunes("inline file path of skill "+bundleQuote(skill.ID)+":", name, BundleImportMaxStoredPathRunes)); msg != "" {
 				return msg
 			}
 		}
@@ -141,7 +157,8 @@ func BundleFieldSizeError(b Bundle) string {
 	}
 	for _, f := range m.Files {
 		if msg := first(over("manifest.files asset type", f.AssetType, BundleImportMaxIDBytes), over("manifest.files asset ID", f.AssetID, BundleImportMaxIDBytes),
-			over("manifest.files path", f.Path, BundleImportMaxPathBytes)); msg != "" {
+			over("manifest.files path", f.Path, BundleImportMaxPathBytes),
+			overRunes("manifest.files path", f.Path, BundleImportMaxStoredPathRunes)); msg != "" {
 			return msg
 		}
 	}

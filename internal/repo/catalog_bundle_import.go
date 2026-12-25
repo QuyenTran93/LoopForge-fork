@@ -157,15 +157,22 @@ func (r *CatalogRepo) bundleTemplateIDs(refs []domain.BundleItemRef) map[domain.
 	if !need {
 		return out
 	}
+	// IDs compare case-insensitively, like the ID columns.
+	ids := map[domain.BundleItemRef]bool{}
 	for _, template := range r.GenericTemplates() {
 		for _, v := range template.Agents {
-			out[domain.BundleItemRef{Type: domain.BundleAssetAgent, ID: v.ID}] = true
+			ids[domain.BundleItemRef{Type: domain.BundleAssetAgent, ID: strings.ToLower(v.ID)}] = true
 		}
 		for _, v := range template.Rules {
-			out[domain.BundleItemRef{Type: domain.BundleAssetRule, ID: v.ID}] = true
+			ids[domain.BundleItemRef{Type: domain.BundleAssetRule, ID: strings.ToLower(v.ID)}] = true
 		}
 		for _, v := range template.Skills {
-			out[domain.BundleItemRef{Type: domain.BundleAssetSkill, ID: v.ID}] = true
+			ids[domain.BundleItemRef{Type: domain.BundleAssetSkill, ID: strings.ToLower(v.ID)}] = true
+		}
+	}
+	for _, ref := range refs {
+		if ids[domain.BundleItemRef{Type: ref.Type, ID: strings.ToLower(ref.ID)}] {
+			out[ref] = true
 		}
 	}
 	return out
@@ -233,6 +240,9 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 			}
 		}
 		for _, item := range w.Rules {
+			if strings.TrimSpace(item.Def.Name) == "" {
+				return bundleInvalidWrite(item.Ref, errBundleNameRequired)
+			}
 			previous, err := lockBundleTarget(&catalog, item.Ref, "rules", item.Def.ID, item.Overwrite, item.Previous)
 			if err != nil {
 				return err
@@ -256,6 +266,9 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 			}
 		}
 		for _, item := range w.Skills {
+			if strings.TrimSpace(item.Def.Name) == "" {
+				return bundleInvalidWrite(item.Ref, errBundleNameRequired)
+			}
 			previous, err := lockBundleTarget(&catalog, item.Ref, "skills", item.Def.ID, item.Overwrite, item.Previous)
 			if err != nil {
 				return err
@@ -387,6 +400,9 @@ func (r *CatalogRepo) importBundleAgent(item domain.BundleImportWrite[domain.Age
 	}
 	return r.putAgent(item.Def, true)
 }
+
+// errBundleNameRequired: a rule or skill save requires a name.
+var errBundleNameRequired = errors.New("name is required")
 
 func bundleTargetChanged(ref domain.BundleItemRef) error {
 	return &domain.BundleError{Code: domain.BundleErrConflict, Message: ref.String() + ": the target changed during the import; preview again", Items: []domain.BundleItemRef{ref}}

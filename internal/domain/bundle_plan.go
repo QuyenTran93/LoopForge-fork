@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"regexp"
@@ -271,7 +272,14 @@ func validBundleTargetID(assetType, id string) bool {
 	if assetType == BundleAssetMCP {
 		return id != "" && id == NormalizeMCPKey(id) && bundleMCPKeyPattern.MatchString(id)
 	}
-	return id != "" && ValidateResourceID(id) == nil
+	return id != "" && ValidateResourceID(id) == nil && !bundleRefSuffixID(assetType, id)
+}
+
+// bundleRefSuffixID reports a rule or skill ID that a role could not
+// reference: a role save strips ".md" from its rule and skill references
+// (normalizeRefs), so the stored reference would name another ID.
+func bundleRefSuffixID(assetType, id string) bool {
+	return (assetType == BundleAssetRule || assetType == BundleAssetSkill) && strings.HasSuffix(id, ".md")
 }
 
 // BundleLimitError reports a bundle with more assets or files than an import
@@ -674,6 +682,14 @@ type bundlePlanner struct {
 // target, applies the decisions, remaps references, resolves secrets and
 // lists what a commit writes. It does no I/O.
 func PlanBundleImport(b Bundle, state BundleTargetState, decisions map[string]BundleImportDecision, secrets map[string]string) BundleImportPlan {
+	warnings, _ := BundleImportWarnings(context.Background(), b)
+	return PlanBundleImportWithWarnings(b, state, decisions, secrets, warnings)
+}
+
+// PlanBundleImportWithWarnings is PlanBundleImport with the secret-scan
+// warnings computed by the caller (BundleImportWarnings), so a caller that
+// plans more than once scans the bundle once.
+func PlanBundleImportWithWarnings(b Bundle, state BundleTargetState, decisions map[string]BundleImportDecision, secrets map[string]string, warnings []string) BundleImportPlan {
 	b, derived := sanitizeImportedBundle(b)
 	p := &bundlePlanner{b: b, state: state, decisions: decisions, index: bundleAssetIndex(b.Assets),
 		items: map[BundleItemRef]*BundleImportItem{}, targets: map[BundleItemRef]string{},
@@ -726,7 +742,7 @@ func PlanBundleImport(b Bundle, state BundleTargetState, decisions map[string]Bu
 		plan.Requirements = append(plan.Requirements, req)
 	}
 	plan.Writes, plan.Requirements = p.writes(refs, secrets, plan.Requirements)
-	plan.Warnings = p.warnings()
+	plan.Warnings = append(plan.Warnings, warnings...)
 	capPlanText(&plan)
 	return plan
 }
@@ -822,10 +838,20 @@ func (p *bundlePlanner) classify(ref BundleItemRef) {
 		case ref.Type == BundleAssetMCP && NormalizeMCPKey(ref.ID) != ref.ID && validBundleTargetID(ref.Type, NormalizeMCPKey(ref.ID)):
 			item.Status = BundleImportInvalid
 			reason("MCP key %q is not normalized; rename it to %q", ref.ID, NormalizeMCPKey(ref.ID))
+		case bundleRefSuffixID(ref.Type, ref.ID):
+			item.Status = BundleImportInvalid
+			reason("a %s ID must not end in .md, which roles drop from their references; rename it", ref.Type)
 		case !validBundleTargetID(ref.Type, ref.ID):
 			item.Status = BundleImportInvalid
 			reason("ID %q is not a valid ID; rename it", ref.ID)
 		}
+	}
+	if ref.Type != BundleAssetMCP && exists && existing.ID != "" &&
+		(item.Status == BundleImportOverwrite || item.Status == BundleImportSkip) {
+		// The ID column compares case-insensitively, so the stored asset may
+		// spell the ID differently: an overwrite keeps the stored ID and a
+		// skip points references at it.
+		item.TargetID = existing.ID
 	}
 	p.targets[ref] = item.TargetID
 	if ref.Type == BundleAssetMCP {
@@ -885,11 +911,12 @@ func BundleImportMCPIDs(b Bundle, decisions map[string]BundleImportDecision, sco
 }
 
 // checkTargetIDs rejects two bundle assets that end up with one target ID,
-// or two MCP servers with one row ID (compared like the case-insensitive ID
-// column).
+// or two MCP servers with one row ID. IDs are compared like the
+// case-insensitive ID columns, so r1 and R1 are one row.
 func (p *bundlePlanner) checkTargetIDs(refs []BundleItemRef) {
 	owner := map[BundleItemRef]BundleItemRef{}
-	claim := func(ref, to BundleItemRef) {
+	claim := func(ref BundleItemRef, kind, id string) {
+		to := BundleItemRef{kind, strings.ToLower(id)}
 		other, dup := owner[to]
 		if !dup {
 			owner[to] = ref
@@ -898,16 +925,16 @@ func (p *bundlePlanner) checkTargetIDs(refs []BundleItemRef) {
 		for _, r := range []BundleItemRef{other, ref} {
 			item := p.items[r]
 			item.Status = BundleImportInvalid
-			item.Reasons = append(item.Reasons, fmt.Sprintf("%s and %s would both be imported as %s", other.ID, ref.ID, to.ID))
+			item.Reasons = append(item.Reasons, fmt.Sprintf("%s and %s would both be imported as %s", other.ID, ref.ID, id))
 		}
 	}
 	for _, ref := range refs {
 		if !p.written(ref) {
 			continue
 		}
-		claim(ref, BundleItemRef{ref.Type, p.targets[ref]})
+		claim(ref, ref.Type, p.targets[ref])
 		if id := p.items[ref].StoredID; ref.Type == BundleAssetMCP && id != "" {
-			claim(ref, BundleItemRef{"mcp-row", strings.ToLower(id)})
+			claim(ref, "mcp-row", id)
 		}
 	}
 }
@@ -992,7 +1019,13 @@ func (p *bundlePlanner) validate(ref BundleItemRef) {
 			invalid("%s, which the manifest does not declare for this MCP server, field and name", u)
 		}
 	}
+	if v, ok := p.index[ref].(RuleDefinition); ok && strings.TrimSpace(v.Name) == "" {
+		invalid("name is required") // as on a rule save
+	}
 	if v, ok := p.index[ref].(SkillDefinition); ok {
+		if strings.TrimSpace(v.Name) == "" {
+			invalid("name is required") // as on a skill save
+		}
 		if msg := p.inlineSkillFilesError(ref, v); msg != "" {
 			invalid("%s", msg)
 		}
@@ -1309,11 +1342,14 @@ func bundleRuleWorkflowIDs(v RuleDefinition) []string {
 	return ids
 }
 
-// warnings re-runs the export secret scan on the bundle (import only warns).
-func (p *bundlePlanner) warnings() []string {
+// BundleImportWarnings re-runs the export secret scan on the sanitized bundle
+// (import only warns). It lists at most BundleImportMaxWarnings findings and
+// stops scanning once there are more; it checks ctx between assets and files.
+func BundleImportWarnings(ctx context.Context, b Bundle) ([]string, error) {
+	b, _ = sanitizeImportedBundle(b)
 	files := map[BundleItemRef]map[string][]byte{}
-	for _, f := range p.b.Manifest.Files {
-		raw, err := base64.StdEncoding.DecodeString(p.b.Files[BundleFileKey(f.AssetType, f.AssetID, f.Path)])
+	for _, f := range b.Manifest.Files {
+		raw, err := base64.StdEncoding.DecodeString(b.Files[BundleFileKey(f.AssetType, f.AssetID, f.Path)])
 		if err != nil {
 			continue
 		}
@@ -1323,11 +1359,14 @@ func (p *bundlePlanner) warnings() []string {
 		}
 		files[ref][f.Path] = raw
 	}
+	findings, err := scanBundleSecrets(ctx, b, files, BundleImportMaxWarnings+1)
+	if err != nil {
+		return nil, err
+	}
 	out := []string{}
-	findings := ScanBundleSecrets(p.b, files)
 	for i, f := range findings {
 		if i == BundleImportMaxWarnings {
-			out = append(out, fmt.Sprintf("and %d more possible secrets", len(findings)-i))
+			out = append(out, fmt.Sprintf("more possible secrets not listed: only the first %d are reported", BundleImportMaxWarnings))
 			break
 		}
 		where := f.Field
@@ -1336,7 +1375,7 @@ func (p *bundlePlanner) warnings() []string {
 		}
 		out = append(out, fmt.Sprintf("possible %s in %s/%s %s", f.Kind, f.AssetType, f.AssetID, where))
 	}
-	return out
+	return out, nil
 }
 
 // sanitizeImportedBundle applies the export sanitizers again: the bundle

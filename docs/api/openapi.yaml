@@ -6317,7 +6317,7 @@ components:
           type: object
           properties:
             projectId: {type: string, description: Target project; required unless the bundle has only MCP servers imported with mcpScope personal}
-            shared: {type: boolean, description: Share every imported role, rule, skill and LOOP (existing sharing rules apply)}
+            shared: {type: boolean, description: "Share every imported role, rule, skill and LOOP (existing sharing rules apply)"}
             mcpScope: {type: string, enum: [project, personal], default: project, description: personal applies to MCP servers only}
             sandboxProfileId: {type: string, description: Sandbox profile visible in the target project for imported LOOPs}
             autoSelectSandbox: {type: boolean, description: Imported LOOPs pick a sandbox per run}
@@ -6374,8 +6374,8 @@ components:
               assetType: {type: string}
               assetId: {type: string}
               detail: {type: string}
-        warnings: {type: array, maxItems: 101, items: {type: string}, description: Possible literal secrets found in free text; at most 100, then one entry counting the rest}
-        ok: {type: boolean, description: No item is conflict, reserved, missing, forbidden or invalid}
+        warnings: {type: array, maxItems: 101, items: {type: string}, description: "Possible literal secrets found in free text; at most 100, then one entry saying more were not listed"}
+        ok: {type: boolean, description: "No item is conflict, reserved, missing, forbidden or invalid"}
     BundleImportResultItem:
       type: object
       required: [type, id, targetId]
@@ -6424,7 +6424,7 @@ components:
             properties:
               assetType: {type: string}
               assetId: {type: string}
-              field: {type: string, description: JSON path inside the asset, or files/<path>}
+              field: {type: string, description: "JSON path inside the asset, or files/<path>"}
               line: {type: integer}
               kind: {type: string}
         details:

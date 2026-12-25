@@ -270,13 +270,14 @@ func TestBundleManifestErrorRejectsDuplicateAndStrayEntries(t *testing.T) {
 }
 
 // Review 52a0adaa F3: the plan carries at most BundleImportMaxWarnings
-// secret warnings, then a count of the rest.
+// secret warnings, then one line saying more were left out (review 28a25e8d
+// F3: the scan stops at the cap, so the rest is not counted).
 func TestPlanBundleImportCapsWarnings(t *testing.T) {
 	b := planTestBundle(t)
 	line := "use token ghp_" + strings.Repeat("a", 30)
 	b.Assets.Agents[0].Prompt = strings.Repeat(line+"\n", BundleImportMaxWarnings+50)
 	plan := PlanBundleImport(b, planTestState(), nil, nil)
-	if len(plan.Warnings) != BundleImportMaxWarnings+1 || !strings.Contains(plan.Warnings[BundleImportMaxWarnings], "50 more") {
+	if len(plan.Warnings) != BundleImportMaxWarnings+1 || !strings.Contains(plan.Warnings[BundleImportMaxWarnings], "more possible secrets not listed") {
 		t.Fatalf("%d warnings, last %q", len(plan.Warnings), plan.Warnings[len(plan.Warnings)-1])
 	}
 }

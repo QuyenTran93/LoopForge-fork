@@ -283,6 +283,7 @@ func (h *bundleHandlers) importCommit(c *gin.Context) {
 		h.respondBundleImportError(c, err)
 		return
 	}
+	h.recordBundleAssetEdits(c, plan.Writes)
 	result.Skipped = []domain.BundleImportResultItem{}
 	for _, item := range plan.Items {
 		if item.Status == domain.BundleImportSkip {
@@ -437,10 +438,17 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context, importRelease *func())
 		return req, domain.BundleImportPlan{}, false
 	}
 	state := h.repo.BundleTargetState(refs, opts)
+	unshare := bundleUnshareGuard{h: h}
 	for ref, asset := range state.Existing {
 		asset.Writable = h.bundleAssetWritable(c, ref, asset)
-		if asset.Shared && !req.Target.Shared {
-			blocker, err := h.bundleUnshareBlocker(ref)
+		// Only an overwrite writes the target's sharing onto a stored asset.
+		d, decided := req.Decisions[domain.BundleDecisionKey(ref)]
+		if asset.Shared && !req.Target.Shared && decided && d.Action == domain.BundleActionOverwrite {
+			id := asset.ID // the stored spelling of the ID
+			if id == "" {
+				id = ref.ID
+			}
+			blocker, err := unshare.blocker(ref.Type, id)
 			if err != nil {
 				h.respondBundleImportError(c, err)
 				return req, domain.BundleImportPlan{}, false
@@ -461,7 +469,14 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context, importRelease *func())
 	if len(req.Bundle.Assets.Workflows) > 0 {
 		h.bundleImportSandbox(c, req.Target, &state)
 	}
-	plan := domain.PlanBundleImport(req.Bundle, state, req.Decisions, req.Secrets)
+	// The secret scan does not depend on the target: it runs once, even when
+	// the plan is computed again below.
+	warnings, err := domain.BundleImportWarnings(c.Request.Context(), req.Bundle)
+	if err != nil {
+		h.respondBundleImportError(c, err)
+		return req, domain.BundleImportPlan{}, false
+	}
+	plan := domain.PlanBundleImportWithWarnings(req.Bundle, state, req.Decisions, req.Secrets, warnings)
 	// The save checks that need the remapped definitions and the store run on
 	// the planned writes; their failures re-plan as invalid items.
 	invalid, err := h.bundleWriteChecks(c, plan.Writes, state)
@@ -473,7 +488,7 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context, importRelease *func())
 		for ref, msg := range invalid {
 			state.Invalid[ref] = msg
 		}
-		plan = domain.PlanBundleImport(req.Bundle, state, req.Decisions, req.Secrets)
+		plan = domain.PlanBundleImportWithWarnings(req.Bundle, state, req.Decisions, req.Secrets, warnings)
 	}
 	sharer := h.bundleSharerName(c)
 	for i := range plan.Writes.Workflows {
@@ -706,38 +721,127 @@ func bundleBuiltInOrDefaultExecutor(agent domain.AgentDefinition) bool {
 	return ok
 }
 
-// bundleUnshareBlocker reports why a shared target asset cannot be unshared,
+// bundleUnshareGuard reports why a shared target asset cannot be unshared,
 // with the reference checks of a normal save: shared LOOPs using a role,
-// shared roles using a rule or skill, and shared schedule tasks.
-func (h *bundleHandlers) bundleUnshareBlocker(ref domain.BundleItemRef) (string, error) {
-	catalog := h.catalog
+// shared roles using a rule or skill, and shared schedule tasks. It loads the
+// shared roles, LOOPs and tasks once per import, on first use.
+type bundleUnshareGuard struct {
+	h         *bundleHandlers
+	loaded    bool
+	agents    []domain.AgentDefinition    // shared roles
+	workflows []domain.WorkflowDefinition // shared, non-generic LOOPs
+	tasks     []domain.SharedScheduleVersion
+}
+
+func (g *bundleUnshareGuard) load() error {
+	if g.loaded {
+		return nil
+	}
+	for _, agent := range g.h.repo.Agents() {
+		if agent.Shared {
+			g.agents = append(g.agents, agent)
+		}
+	}
+	for _, wf := range g.h.repo.Workflows() {
+		if wf.Shared && !wf.Generic {
+			g.workflows = append(g.workflows, wf)
+		}
+	}
+	tasks, err := g.h.repo.SharedScheduleTasks()
+	if err != nil {
+		return err
+	}
+	g.tasks, g.loaded = tasks, true
+	return nil
+}
+
+// blocker checks the stored asset id of type assetType ("" when it may be
+// unshared).
+func (g *bundleUnshareGuard) blocker(assetType, id string) (string, error) {
 	var scheduleKind string
-	switch ref.Type {
+	switch assetType {
+	case domain.BundleAssetAgent, domain.BundleAssetRule, domain.BundleAssetSkill, domain.BundleAssetWorkflow:
+	default:
+		return "", nil
+	}
+	if err := g.load(); err != nil {
+		return "", err
+	}
+	switch assetType {
 	case domain.BundleAssetAgent:
-		if agent, ok := h.repo.Agent(ref.ID); ok && catalog.sharedWorkflowUsesAgent(agent) {
+		if agent, ok := g.h.repo.Agent(id); ok && g.sharedWorkflowUsesAgent(agent) {
 			return "it is still used by a shared LOOP", nil
 		}
 		scheduleKind = "agent"
 	case domain.BundleAssetRule:
-		if catalog.sharedAgentReferences("rule", ref.ID) {
+		if g.sharedAgentReferences("rule", id) {
 			return "it is still used by a shared role", nil
 		}
 		return "", nil
 	case domain.BundleAssetSkill:
-		if catalog.sharedAgentReferences("skill", ref.ID) {
+		if g.sharedAgentReferences("skill", id) {
 			return "it is still used by a shared role", nil
 		}
 		scheduleKind = "skill"
 	case domain.BundleAssetWorkflow:
 		scheduleKind = "sop"
-	default:
-		return "", nil
 	}
-	referenced, err := catalog.sharedScheduleReferences(scheduleKind, ref.ID)
-	if err != nil || !referenced {
-		return "", err
+	for _, task := range g.tasks {
+		if task.HasAsset(scheduleKind, id) {
+			return "it is still used by a shared task", nil
+		}
 	}
-	return "it is still used by a shared task", nil
+	return "", nil
+}
+
+// sharedWorkflowUsesAgent is catalogHandlers.sharedWorkflowUsesAgent on the
+// loaded LOOPs.
+func (g *bundleUnshareGuard) sharedWorkflowUsesAgent(agent domain.AgentDefinition) bool {
+	for _, workflow := range g.workflows {
+		uses := slices.ContainsFunc(workflow.Nodes, func(node domain.WorkflowNode) bool {
+			return node.Type == "agent" && strings.TrimSpace(node.AgentID) == agent.ID
+		})
+		if uses && !g.h.repo.AgentShadowsTemplateOutside(agent, workflow.ProjectID) {
+			return true
+		}
+	}
+	return false
+}
+
+// sharedAgentReferences is catalogHandlers.sharedAgentReferences on the
+// loaded roles.
+func (g *bundleUnshareGuard) sharedAgentReferences(kind, id string) bool {
+	for _, agent := range g.agents {
+		refs := agent.Rules
+		if kind == "skill" {
+			refs = agent.Skills
+		}
+		if slices.Contains(refs, id) {
+			return true
+		}
+	}
+	return false
+}
+
+// recordBundleAssetEdits records, as a role or rule save does, the asset
+// history of each overwritten role whose prompt or rule whose content changed.
+func (h *bundleHandlers) recordBundleAssetEdits(c *gin.Context, w domain.BundleImportWrites) {
+	source, _ := catalogEditSource(c.Request.Context())
+	const note = "Bundle import"
+	var uid int64
+	if user, ok := h.requestUser(c.Request, true); ok {
+		uid = user.ID
+	}
+	for _, item := range w.Agents {
+		if item.Overwrite && item.Previous.Prompt != item.Def.Prompt {
+			_, _, _ = h.repo.RecordAssetEdit(domain.EvoAssetAgent, item.Def.ID, item.Previous.Prompt, item.Def.Prompt, source, note, uid)
+		}
+	}
+	for _, item := range w.Rules {
+		if item.Overwrite && item.Previous.Content != item.Def.Content {
+			_, _, _ = h.repo.RecordAssetEdit(domain.EvoAssetRule, item.Def.ID, item.Previous.Content, item.Def.Content, source, note, uid)
+		}
+	}
 }
 
 // bundleImportBounds caps the request size in items from the streaming count

@@ -517,6 +517,14 @@ func recordedEpicBranchName(number int, branch string) bool {
 	return number > 0 && strings.HasSuffix(strings.TrimSpace(branch), "epic-"+strconv.Itoa(number))
 }
 
+// Hints for keepRecordedEpicBranches warnings. Clearing a recorded epic branch
+// only sticks once the issue has no children; while it still has children the
+// same save records (and if needed pushes) the epic branch again.
+const (
+	epicBranchClearHintSave       = "send clearEpicBranches: true to clear it (while the issue has children the save records the epic branch again; pick a different branch to replace it)"
+	epicBranchClearHintTAPDImport = "TAPD import cannot clear it; pick a different branch, or save the issue with clearEpicBranches: true"
+)
+
 // keepRecordedEpicBranches restores the epic branches recorded on existing
 // that an edit leaves blank. The web form always resends the branches it
 // loaded, so a form opened before the epic branch was recorded would otherwise
@@ -536,14 +544,6 @@ func recordedEpicBranchName(number int, branch string) bool {
 // restored, so the client learns why its blank branch came back. clearHint
 // tells the client how to clear it from the endpoint it called; an endpoint
 // without clearEpicBranches must not advise sending it.
-// Hints for keepRecordedEpicBranches warnings. Clearing a recorded epic branch
-// only sticks once the issue has no children; while it still has children the
-// same save records (and if needed pushes) the epic branch again.
-const (
-	epicBranchClearHintSave       = "send clearEpicBranches: true to clear it (while the issue has children the save records the epic branch again; pick a different branch to replace it)"
-	epicBranchClearHintTAPDImport = "TAPD import cannot clear it; pick a different branch, or save the issue with clearEpicBranches: true"
-)
-
 func (h issuesHandlers) keepRecordedEpicBranches(v *domain.Issue, existing domain.Issue, clear bool, clearHint string) []string {
 	if !h.epicBranchesEnabled || existing.Number <= 0 || clear {
 		return nil

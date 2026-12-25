@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 
 	"agentflow/internal/domain"
@@ -85,9 +86,17 @@ func TestImportTAPDKeepsRecordedEpicBranch(t *testing.T) {
 
 	payload["baseBranch"] = ""
 	payload["repositoryBranches"] = map[string]string{}
-	reimported := requestJSON[domain.Issue](t, h, http.MethodPost, "/api/issues/import-tapd", payload, http.StatusOK)
+	reimported := requestJSON[struct {
+		domain.Issue
+		Warnings []string `json:"warnings"`
+	}](t, h, http.MethodPost, "/api/issues/import-tapd", payload, http.StatusOK)
 	if reimported.ID != imported.ID || reimported.WorkBranchForRepository("tapd-epic-repo") != epicBranch {
 		t.Fatalf("reimport with blank explicit branches erased the epic branch: %+v", reimported)
+	}
+	// TAPD import has no clearEpicBranches option, so its warning must not
+	// advise sending one to this endpoint (review f4).
+	if len(reimported.Warnings) != 1 || !strings.Contains(reimported.Warnings[0], "TAPD import cannot clear it") || strings.Contains(reimported.Warnings[0], "send clearEpicBranches") {
+		t.Fatalf("reimport warning must give advice TAPD import can follow: %+v", reimported.Warnings)
 	}
 
 	payload["baseBranch"] = "feature/other-work"

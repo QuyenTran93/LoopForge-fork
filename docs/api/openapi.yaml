@@ -5569,7 +5569,7 @@ components:
                     enum: [gongfeng, tapd]
                   clearEpicBranches:
                     type: boolean
-                    description: Only with AGENTFLOW_EPIC_BRANCHES enabled. Marks blank branches on an issue with children as a deliberate clear of its recorded epic branches. Without it, a recorded epic branch that the request leaves blank is kept and the response carries a warning; the empty-object clear of repositoryBranches does not apply to recorded epic branches.
+                    description: Only with AGENTFLOW_EPIC_BRANCHES enabled. Marks blank branches on an issue with children as a deliberate clear of its recorded epic branches. Without it, a recorded epic branch that the request leaves blank is kept and the response carries a warning; the empty-object clear of repositoryBranches does not apply to recorded epic branches. While the issue still has children, the same save ensures the epic branch again, so it is recorded again (and pushed again if it no longer exists on the remote); set a different branch to replace it instead.
     ChatClarify:
       required: true
       content:

@@ -471,7 +471,7 @@ func TestEpicBranchStaleFormKeepsRecordedEpicBranch(t *testing.T) { // review f1
 		t.Fatalf("kept epic branch must not be pushed again: %+v", stub.calls)
 	}
 	// review-auto 9a8470d9 f1: the restore is reported, not silent.
-	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "Repository api") || !strings.Contains(got.Warnings[0], want) || !strings.Contains(got.Warnings[0], "clearEpicBranches") {
+	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "Repository api") || !strings.Contains(got.Warnings[0], want) || !strings.Contains(got.Warnings[0], "clearEpicBranches") || !strings.Contains(got.Warnings[0], "records the epic branch again") {
 		t.Fatalf("restoring a blank epic branch must warn: %+v", got.Warnings)
 	}
 	// A save that leaves the branches out keeps them without a warning.

@@ -533,8 +533,18 @@ func recordedEpicBranchName(number int, branch string) bool {
 // the epic branch again.
 //
 // It returns one save warning per branch the edit left blank and that was
-// restored, so the client learns why its blank branch came back.
-func (h issuesHandlers) keepRecordedEpicBranches(v *domain.Issue, existing domain.Issue, clear bool) []string {
+// restored, so the client learns why its blank branch came back. clearHint
+// tells the client how to clear it from the endpoint it called; an endpoint
+// without clearEpicBranches must not advise sending it.
+// Hints for keepRecordedEpicBranches warnings. Clearing a recorded epic branch
+// only sticks once the issue has no children; while it still has children the
+// same save records (and if needed pushes) the epic branch again.
+const (
+	epicBranchClearHintSave       = "send clearEpicBranches: true to clear it (while the issue has children the save records the epic branch again; pick a different branch to replace it)"
+	epicBranchClearHintTAPDImport = "TAPD import cannot clear it; pick a different branch, or save the issue with clearEpicBranches: true"
+)
+
+func (h issuesHandlers) keepRecordedEpicBranches(v *domain.Issue, existing domain.Issue, clear bool, clearHint string) []string {
 	if !h.epicBranchesEnabled || existing.Number <= 0 || clear {
 		return nil
 	}
@@ -569,7 +579,7 @@ func (h issuesHandlers) keepRecordedEpicBranches(v *domain.Issue, existing domai
 		if repository, ok := h.repo.Repository(id); ok && strings.TrimSpace(repository.Name) != "" {
 			name = repository.Name
 		}
-		warnings = append(warnings, fmt.Sprintf("Repository %s: epic branch %s was left blank and was kept; send clearEpicBranches: true to clear it", name, branch))
+		warnings = append(warnings, fmt.Sprintf("Repository %s: epic branch %s was left blank and was kept; %s", name, branch, clearHint))
 	}
 	slices.Sort(warnings)
 	return warnings

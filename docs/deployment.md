@@ -308,6 +308,23 @@ unset account_password
 
 Use `-admin` only when granting platform administration. Running the command again rotates that account's password. `-disable` and `-enable` change only whether an existing account can sign in. Password hashes use bcrypt. Browser sessions use signed HttpOnly, SameSite cookies and expire after seven days. No named person receives an implicit administrator role; additional administrators can be managed through the existing platform administration UI.
 
+## Front-end previews and the preview host
+
+Run previews (`/preview/<token>/`), dev server previews and workspace files (`/devpreview/…`) show pages that anyone who can write to a run's workspace authored. Unless they come from a separate preview host, these pages are sandboxed into an opaque origin (CSP `sandbox` without `allow-same-origin`), so their scripts can't act with the viewer's platform session. That's the default, and it has consequences for preview apps:
+
+- `localStorage`, `sessionStorage`, IndexedDB and `document.cookie` throw `SecurityError`. Cookies the app's server sets are not stored or sent back.
+- The app's requests to its own server are cross-origin (`Origin: null`). The platform answers them with `Access-Control-Allow-Origin: *`, and for dev server previews it answers CORS preflights itself.
+- Dev server previews and workspace files load their assets through a short-lived path token (`/devpreview/<run>~<token>/…`). The token is bound to the viewer, the run and the port, and expires after two hours. Refresh the preview in the panel to get a new one.
+
+Apps that need storage or cookies must be previewed from a separate preview host that shares no cookies with the platform:
+
+| Variable | Meaning |
+| --- | --- |
+| `AGENTFLOW_PUBLIC_URL` | The platform's own address. Required: without it, every preview host counts as shared. |
+| `AGENTFLOW_PREVIEW_PUBLIC_URL` | Address run previews are served from, for example `https://preview-usercontent.example.net`. Its host must differ from the platform's (a different port is not enough) and must not be, or sit under, `AGENTFLOW_APP_DOMAIN` when that is set, because the session cookie covers that whole domain. |
+
+Run previews opened on that host keep their own origin (`allow-same-origin`), so storage and cookies work there. Only preview paths are served on that host; platform pages and APIs return 404. Dev server previews and workspace files are always served by the platform host and always stay opaque.
+
 ## Workers and runners
 
 The upstream process roles remain `-role api`, `-role worker` and `-role all`. API and worker instances must share the MySQL database and configuration appropriate to their deployment. Set `AGENTFLOW_CONTROL_TOKEN`, `AGENTFLOW_CONTROL_URL` and `AGENTFLOW_WORKER_URL` when separating control and execution. Set `AGENTFLOW_PLATFORM_MCP_URL` to the actual platform URL reachable from execution containers.

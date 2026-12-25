@@ -30,7 +30,11 @@ type Config struct {
 	PublicURL    string
 	// PlatformHost is the platform's own host (AGENTFLOW_PUBLIC_URL). A
 	// preview keeps its origin only on a PublicHost different from it.
-	PlatformHost        string
+	PlatformHost string
+	// CookieDomain is the Domain the platform session cookie is set for
+	// (AGENTFLOW_APP_DOMAIN): every host equal to or under it receives the
+	// session, so a preview host there shares it with the platform.
+	CookieDomain        string
 	FrameAncestors      string
 	MaxFiles            int
 	MaxCompressed       int64
@@ -77,7 +81,17 @@ func LoadConfig() Config {
 	if _, host, ok := SplitPublicURL(os.Getenv("AGENTFLOW_PUBLIC_URL")); ok {
 		cfg.PlatformHost = host
 	}
+	cfg.CookieDomain = firstEnv("AGENTFLOW_APP_DOMAIN", "APP_DOMAIN")
 	return cfg
+}
+
+func firstEnv(keys ...string) string {
+	for _, key := range keys {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func intFromEnv(key string, fallback int) int {

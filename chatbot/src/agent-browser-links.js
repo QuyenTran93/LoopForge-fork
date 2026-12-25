@@ -124,9 +124,14 @@ export const devServerURL = (runId, port, path = "/") =>
 
 // devServerAddress maps a proxied page location back to the address the
 // dev server has on the execution machine.
+// Pages the platform serves under a path token (/devpreview/{run}~{token}/…)
+// map back the same way.
 export function devServerAddress(runId, port, location) {
-  const prefix = devServerPrefix(runId, port);
   const path = location?.pathname || "/";
+  const run = encodeURIComponent(runId);
+  let prefix = devServerPrefix(runId, port);
+  const tokenized = path.match(/^\/devpreview\/([^/~]+)~[^/]+\/([^/]+)(?=\/|$)/);
+  if (tokenized && tokenized[1] === run && tokenized[2] === String(port)) prefix = tokenized[0];
   const rest = path === prefix ? "/" : path.startsWith(`${prefix}/`) ? path.slice(prefix.length) : path;
   return `${devServerOrigin(port)}${rest}${location?.search || ""}${location?.hash || ""}`;
 }

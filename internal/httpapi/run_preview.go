@@ -33,6 +33,12 @@ func (h *previewsHandlers) previewHost() gin.HandlerFunc {
 				c.Abort()
 				return
 			}
+			if svc.OnDedicatedHost(c.Request) {
+				// The preview host keeps archive pages' origin; platform
+				// routes must not be reachable under it.
+				c.AbortWithStatus(http.StatusNotFound)
+				return
+			}
 			c.Next()
 			return
 		}

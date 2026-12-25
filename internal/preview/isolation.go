@@ -49,22 +49,47 @@ func SetIsolationHeaders(h http.Header, csp string) {
 }
 
 // separateOrigin reports whether a request reached the preview through its
-// own public host (AGENTFLOW_PREVIEW_PUBLIC_URL) and that host is not the
-// platform's (AGENTFLOW_PUBLIC_URL). Only then can a preview keep its origin
-// without sharing it, and the session cookie, with the platform. Unknown
-// platform hosts count as shared.
+// own public host (AGENTFLOW_PREVIEW_PUBLIC_URL) and that host shares no
+// cookies with the platform: it is not the platform's host
+// (AGENTFLOW_PUBLIC_URL) and not under the session cookie's domain
+// (AGENTFLOW_APP_DOMAIN). Only then can a preview keep its origin without
+// receiving the platform session. Unknown platform hosts count as shared.
 func (c Config) separateOrigin(r *http.Request) bool {
-	preview := hostname(c.PublicHost)
-	platform := hostname(c.PlatformHost)
-	if preview == "" || platform == "" || r == nil {
+	if r == nil || !c.dedicatedHost() {
 		return false
 	}
-	if !strings.EqualFold(hostname(r.Host), preview) {
+	return strings.EqualFold(hostname(r.Host), hostname(c.PublicHost))
+}
+
+// dedicatedHost reports whether the configured preview host is isolated from
+// the platform session (see separateOrigin).
+func (c Config) dedicatedHost() bool {
+	preview := strings.ToLower(strings.TrimSuffix(hostname(c.PublicHost), "."))
+	platform := strings.ToLower(strings.TrimSuffix(hostname(c.PlatformHost), "."))
+	if preview == "" || platform == "" {
 		return false
 	}
 	// Cookies ignore ports, so a different port on the same host still
 	// receives the platform session.
-	return !strings.EqualFold(preview, platform)
+	if preview == platform {
+		return false
+	}
+	if domain := strings.ToLower(strings.Trim(hostname(c.CookieDomain), ".")); domain != "" {
+		if preview == domain || strings.HasSuffix(preview, "."+domain) {
+			return false
+		}
+	}
+	return true
+}
+
+// OnDedicatedHost reports whether a request arrived on the dedicated preview
+// host. Only previews are served there: platform pages and APIs on that host
+// would run with the preview origin, which archives are allowed to share.
+func (s *Service) OnDedicatedHost(r *http.Request) bool {
+	if s == nil || r == nil || !s.cfg.dedicatedHost() {
+		return false
+	}
+	return strings.EqualFold(hostname(r.Host), hostname(s.cfg.PublicHost))
 }
 
 func hostname(hostport string) string {

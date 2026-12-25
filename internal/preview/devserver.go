@@ -12,6 +12,9 @@ import (
 //go:embed devserver_intercept.js
 var devServerInterceptJS string
 
+//go:embed preview_bridge.js
+var previewBridgeJS string
+
 // devServerScriptMax bounds rewritten scripts; pre-bundled dependencies of a
 // dev server are larger than built HTML.
 const devServerScriptMax = 16 << 20
@@ -48,7 +51,37 @@ func RewriteDevServerHTML(body []byte, prefix string, port int) []byte {
 	html = rewriteCSSURLs(html, prefix)
 	html = injectDevServerIntercept(html, prefix, port)
 	html = injectPreviewHistory(html, prefix, true)
+	html = injectPreviewBridge(html, prefix)
 	return []byte(html)
+}
+
+// InjectPreviewBridge adds the side panel bridge (preview_bridge.js) to a
+// workspace HTML file served under prefix. The page is sandboxed into an
+// opaque origin, so the panel reaches its location, history and elements
+// only through the bridge. Nothing else of the file changes.
+func InjectPreviewBridge(body []byte, prefix string) []byte {
+	if len(body) > maxRewrittenHTML {
+		return body
+	}
+	return []byte(injectPreviewBridge(string(body), strings.TrimRight(prefix, "/")))
+}
+
+func injectPreviewBridge(html, prefix string) string {
+	if strings.Contains(html, `data-af-preview-bridge`) || strings.Contains(previewBridgeJS, "</script>") {
+		return html
+	}
+	prefixJSON, err := json.Marshal(prefix)
+	if err != nil {
+		return html
+	}
+	tag := `<script data-af-preview-bridge>` + strings.Replace(previewBridgeJS, "__AF_PREFIX__", string(prefixJSON), 1) + `</script>`
+	if out, ok := insertBeforeHeadClose(html, tag); ok {
+		return out
+	}
+	if i := strings.LastIndex(strings.ToLower(html), "</body>"); i >= 0 {
+		return html[:i] + tag + html[i:]
+	}
+	return html + tag
 }
 
 // RewriteDevServerScript moves root-absolute module specifiers of a dev

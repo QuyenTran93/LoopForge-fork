@@ -65,6 +65,11 @@ describe("devServerTarget", () => {
       expect(devServerTarget(value)).toBeNull();
     expect(devServerAddress("run-1", 5173, { pathname: "/devpreview/run-1/5173/x", search: "?q", hash: "" })).toBe("http://localhost:5173/x?q");
     expect(devServerAddress("run-1", 5173, { pathname: "/x", search: "", hash: "" })).toBe("http://localhost:5173/x");
+    // Sandboxed pages are served under a path token.
+    expect(devServerAddress("run-1", 5173, { pathname: "/devpreview/run-1~a.b.C_d/5173/x", search: "", hash: "#h" })).toBe("http://localhost:5173/x#h");
+    expect(devServerAddress("run-1", "file", { pathname: "/devpreview/run-1~tok/file/workspace/a.html", search: "", hash: "" })).toBe(
+      "file:///workspace/a.html",
+    );
   });
 
   test("maps workspace files to the file channel", () => {
@@ -170,6 +175,45 @@ describe("AgentBrowser", () => {
     fireEvent.click(screen.getByLabelText("切换到 Agent 浏览器画面"));
     expect(container.querySelector("iframe.agent-browser-frame")).toBeNull();
     expect(lastSocket().url).toContain("/api/runs/run-5/browser/stream");
+  });
+
+  test("drives a sandboxed dev server frame through its bridge", async () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    const added = vi.fn();
+    const { container } = render(
+      <AgentBrowser runId="run-7" request={{ id: "b1", url: "http://localhost:5173/" }} onRequestHandled={() => {}} onAddElement={added} />,
+    );
+    const frame = container.querySelector("iframe.agent-browser-frame");
+    const posted = vi.spyOn(frame.contentWindow, "postMessage");
+    const fromFrame = (data, source = frame.contentWindow, origin = "null") =>
+      act(() => {
+        window.dispatchEvent(new MessageEvent("message", { data: { __afDevPreview: 1, ...data }, source, origin }));
+      });
+    // Messages from other windows are ignored.
+    fromFrame({ type: "location", path: "/evil" }, window);
+    expect(screen.getByLabelText("网址")).toHaveValue("http://localhost:5173/");
+    fromFrame({ type: "ready" });
+    fromFrame({ type: "location", path: "/admin?tab=3" });
+    expect(screen.getByLabelText("网址")).toHaveValue("http://localhost:5173/admin?tab=3");
+    fireEvent.click(screen.getByLabelText("后退"));
+    expect(posted).toHaveBeenCalledWith({ type: "history", step: -1, __afDevPreview: 1 }, "*");
+    // Reload and new windows reopen the reported page through the plain
+    // address, which renews the path token.
+    fireEvent.click(screen.getByLabelText("刷新"));
+    expect(frame.getAttribute("src") === "/devpreview/run-7/5173/admin?tab=3" || frame.src.endsWith("/devpreview/run-7/5173/admin?tab=3")).toBe(true);
+    fireEvent.click(screen.getByLabelText("在新窗口打开"));
+    expect(open).toHaveBeenCalledWith("/devpreview/run-7/5173/admin?tab=3", "_blank", "noopener");
+    // Element marking runs in the frame and is reported back. (Reloading
+    // gave the frame a new window.)
+    const reloaded = vi.spyOn(frame.contentWindow, "postMessage");
+    fromFrame({ type: "ready" });
+    fireEvent.click(screen.getByTitle("在页面上标记元素，加入对话框"));
+    expect(reloaded).toHaveBeenCalledWith({ type: "pick", on: true, __afDevPreview: 1 }, "*");
+    fromFrame({ type: "picked", box: { x: 1, y: 2, width: 30, height: 10 }, label: "button 「Save」", element: { tag: "button", selector: "#save" } });
+    fireEvent.click(screen.getByText("加入对话框"));
+    expect(added).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "element", name: "button 「Save」", element: expect.objectContaining({ selector: "#save", url: "http://localhost:5173/admin?tab=3" }) }),
+    );
   });
 
   test("opens workspace files natively", async () => {

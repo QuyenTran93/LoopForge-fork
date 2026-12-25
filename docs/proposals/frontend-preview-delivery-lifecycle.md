@@ -405,14 +405,20 @@ Studio 调用 `POST /api/runs/:id/preview/session`。服务端验证用户对 Ru
 ```html
 <iframe
   src="/preview/<token>/"
-  sandbox="allow-scripts allow-forms allow-modals allow-downloads allow-same-origin"
+  sandbox="allow-scripts allow-forms allow-modals allow-downloads"
   referrerpolicy="no-referrer"
 ></iframe>
 ```
 
-路径托管下必须开 `allow-same-origin`，否则 Vite ESM 无法加载。不要添加 `allow-top-navigation`。剪贴板、摄像头、麦克风和定位默认不授权。
+预览页由响应头 CSP `sandbox allow-scripts allow-forms allow-modals allow-downloads` 隔离到不透明 origin：预览脚本不能以当前登录用户身份调平台接口，也读不到平台的 Cookie 和存储。只有经独立预览域名（`AGENTFLOW_PREVIEW_PUBLIC_URL`）访问、且该域名与平台（`AGENTFLOW_PUBLIC_URL`）不同、不在会话 Cookie 域（`AGENTFLOW_APP_DOMAIN`）之下时，才额外加 `allow-same-origin`；该域名上只提供预览路径，平台页面和接口一律 404。不要添加 `allow-top-navigation`。剪贴板、摄像头、麦克风和定位默认不授权。
 
-代价是预览与平台同源：预览脚本可以操作外层 Studio 页面（读写 DOM、借 `parent.fetch` 以当前登录用户身份调平台接口），CSP 的 `connect-src` 只约束预览文档自身。
+不透明 origin 的代价：
+
+- `localStorage`、`sessionStorage`、IndexedDB 和 `document.cookie` 会抛 `SecurityError`。需要这些能力的应用必须配置上述独立预览域名。
+- ESM、字体和 `fetch` 都变成跨源请求。路径里的 token 是唯一凭据、不读 Cookie，所以网关返回 `Access-Control-Allow-Origin: *`。
+- 外层页面与预览互发 postMessage 时，预览一侧的 origin 是 `"null"`：外层只认 `event.source` 为该 iframe 的消息，发给预览的主题消息用 `"*"`（不含敏感信息）。
+
+开发服务器预览和工作区文件（`/devpreview/…`）始终由平台域名提供、始终不透明。它们的子资源由路径里的短期 token（`/devpreview/<run>~<token>/…`）授权：token 绑定查看者、run 和端口，两小时过期。侧栏的地址栏、前进后退和标记元素经平台注入的 `preview_bridge.js` 走 postMessage。
 
 ### 13.4 静态响应
 

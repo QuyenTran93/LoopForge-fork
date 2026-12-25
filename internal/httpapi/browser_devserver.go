@@ -43,26 +43,52 @@ const (
 var devServerRunIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 
 func devServerPrefix(runID string, port int) string {
-	return devServerPathPrefix + runID + "/" + strconv.Itoa(port)
+	return devServerTokenPrefix(runID, "", port)
 }
+
+// devServerTokenPrefix is the path prefix of a page served under a token
+// (see browser_devserver_token.go); token may be empty.
+func devServerTokenPrefix(runID, token string, port int) string {
+	return devServerPathPrefix + devServerRunSegment(runID, token) + "/" + strconv.Itoa(port)
+}
+
+// devServerPath is a parsed /devpreview/{runID}[~{token}]/{port}/{rest}.
+type devServerPath struct {
+	runID, token string
+	port         int
+	rest         string
+	slash        bool
+}
+
+func (p devServerPath) prefix() string { return devServerTokenPrefix(p.runID, p.token, p.port) }
 
 // parseDevServerPath splits /devpreview/{runID}/{port}/{rest}. rest keeps its
 // escaping; slash reports whether anything, even "/", follows the port.
 func parseDevServerPath(escaped string) (runID string, port int, rest string, slash, ok bool) {
+	p, ok := parseDevServerTokenPath(escaped)
+	return p.runID, p.port, p.rest, p.slash, ok
+}
+
+// parseDevServerTokenPath is parseDevServerPath keeping the path token.
+func parseDevServerTokenPath(escaped string) (devServerPath, bool) {
 	tail, found := strings.CutPrefix(escaped, devServerPathPrefix)
 	if !found {
-		return "", 0, "", false, false
+		return devServerPath{}, false
 	}
-	runID, tail, found = strings.Cut(tail, "/")
-	if !found || !devServerRunIDPattern.MatchString(runID) {
-		return "", 0, "", false, false
+	segment, tail, found := strings.Cut(tail, "/")
+	if !found {
+		return devServerPath{}, false
+	}
+	runID, token, ok := splitDevServerRunSegment(segment)
+	if !ok {
+		return devServerPath{}, false
 	}
 	rawPort, rest, slash := strings.Cut(tail, "/")
 	port, err := strconv.Atoi(rawPort)
 	if err != nil || port <= 0 || port > 65535 || strconv.Itoa(port) != rawPort {
-		return "", 0, "", false, false
+		return devServerPath{}, false
 	}
-	return runID, port, rest, slash, true
+	return devServerPath{runID: runID, token: token, port: port, rest: rest, slash: slash}, true
 }
 
 // devServerHost runs before routing, like the build preview host: it serves
@@ -70,12 +96,12 @@ func parseDevServerPath(escaped string) (runID string, port int, rest string, sl
 func (h *browserHandlers) devServerHost() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		r := c.Request
-		if runID, file, ok := parseDevFilePath(r.URL.Path); ok {
-			h.serveDevFile(c, runID, file)
+		if runID, token, file, ok := parseDevFileTokenPath(r.URL.Path); ok {
+			h.serveDevFile(c, runID, token, file)
 			c.Abort()
 			return
 		}
-		runID, port, rest, slash, ok := parseDevServerPath(r.URL.EscapedPath())
+		p, ok := parseDevServerTokenPath(r.URL.EscapedPath())
 		if !ok {
 			if target, stray := devServerStrayTarget(r); stray {
 				c.Redirect(http.StatusTemporaryRedirect, target)
@@ -85,8 +111,8 @@ func (h *browserHandlers) devServerHost() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		if !slash {
-			target := devServerPrefix(runID, port) + "/"
+		if !p.slash {
+			target := p.prefix() + "/"
 			if r.URL.RawQuery != "" {
 				target += "?" + r.URL.RawQuery
 			}
@@ -94,7 +120,7 @@ func (h *browserHandlers) devServerHost() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		h.proxyDevServer(c, runID, port, "/"+rest)
+		h.proxyDevServer(c, p, "/"+p.rest)
 		c.Abort()
 	}
 }
@@ -111,7 +137,7 @@ func devServerStrayTarget(r *http.Request) (string, bool) {
 	if err != nil || ref.Host == "" {
 		return "", false
 	}
-	runID, port, _, _, ok := parseDevServerPath(ref.EscapedPath())
+	p, ok := parseDevServerTokenPath(ref.EscapedPath())
 	if !ok {
 		return "", false
 	}
@@ -125,29 +151,31 @@ func devServerStrayTarget(r *http.Request) (string, bool) {
 	default:
 		return "", false
 	}
-	target := devServerPrefix(runID, port) + r.URL.EscapedPath()
+	target := p.prefix() + r.URL.EscapedPath()
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
 	return target, true
 }
 
-func (h *browserHandlers) proxyDevServer(c *gin.Context, runID string, port int, path string) {
+func (h *browserHandlers) proxyDevServer(c *gin.Context, p devServerPath, path string) {
+	runID, port := p.runID, p.port
 	r := c.Request
 	if websocket.IsWebSocketUpgrade(r) {
 		devServerFail(c, http.StatusNotImplemented, "Real-time connections to the development server (such as hot updates) are not currently supported. Please refresh the page after modifying the code.", false)
 		return
 	}
-	run, ok := h.devServerRun(c, runID)
+	run, ok := h.devServerRun(c, runID, p.token, devServerScope(port))
 	if !ok {
 		return
 	}
+	r = c.Request
 	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, r.Body, devServerRequestLimit))
 	if err != nil {
 		devServerFail(c, http.StatusRequestEntityTooLarge, "The request body is too large", false)
 		return
 	}
-	prefix := devServerPrefix(runID, port)
+	prefix := p.prefix()
 	target := path
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
@@ -163,22 +191,44 @@ func (h *browserHandlers) proxyDevServer(c *gin.Context, runID string, port int,
 }
 
 // devServerRun resolves the run of a preview request for a user who may
-// drive its workspace; otherwise it answers the request itself.
-func (h *browserHandlers) devServerRun(c *gin.Context, runID string) (domain.Run, bool) {
-	r := c.Request
+// drive its workspace; otherwise it answers the request itself. A request
+// under a valid path token acts as the user the token was issued to (the
+// sandboxed page sends no cookie); a navigation authorized by the session
+// cookie is redirected under a fresh token, so the page it loads can reach
+// its own resources. scope is the port or "file" the request is for.
+func (h *browserHandlers) devServerRun(c *gin.Context, runID, token, scope string) (domain.Run, bool) {
 	run, ok := h.repo.RunState(runID)
 	if !ok {
 		devServerFail(c, http.StatusNotFound, "run not found", false)
 		return domain.Run{}, false
 	}
+	viaToken := token != "" && h.devServerTokenUser(c, runID, scope, token)
+	r := c.Request
 	user, ok := h.requestUser(r, false)
 	if !ok {
+		if token != "" {
+			devServerFail(c, http.StatusUnauthorized, "The preview link has expired. Refresh the preview.", false)
+			return domain.Run{}, false
+		}
 		devServerFail(c, http.StatusUnauthorized, "Please log in to the platform first", false)
 		return domain.Run{}, false
 	}
 	if !h.canControl(r, run, user.ID) {
 		devServerFail(c, http.StatusForbidden, "Do not have access to the development server for this task", false)
 		return domain.Run{}, false
+	}
+	if !viaToken && user.ID > 0 && (r.Method == http.MethodGet || r.Method == http.MethodHead) && devServerNavigation(r) {
+		h.devServerTokenRedirect(c, runID, scope, user.ID)
+		return domain.Run{}, false
+	}
+	if viaToken {
+		// The token is the only credential and no cookie is read, so the
+		// opaque page (origin "null") may read what the token grants: module
+		// scripts, fonts and fetches are CORS requests from there.
+		c.Header("Access-Control-Allow-Origin", "*")
+		if devServerPreflight(c) {
+			return domain.Run{}, false
+		}
 	}
 	h.touchWorkspace(run.ID)
 	return run, true
@@ -285,8 +335,8 @@ func devServerRequestHeader(r *http.Request, prefix string, port int) map[string
 		out["Origin"] = []string{local}
 	}
 	if ref, err := url.Parse(r.Referer()); err == nil {
-		if refRun, refPort, rest, _, ok := parseDevServerPath(ref.EscapedPath()); ok && devServerPrefix(refRun, refPort) == prefix {
-			referer := local + "/" + rest
+		if refPath, ok := parseDevServerTokenPath(ref.EscapedPath()); ok && refPath.prefix() == prefix {
+			referer := local + "/" + refPath.rest
 			if ref.RawQuery != "" {
 				referer += "?" + ref.RawQuery
 			}
@@ -503,33 +553,47 @@ const devServerFileSegment = "file"
 // parseDevFilePath splits /devpreview/{runID}/file/{path} of an unescaped
 // request path; file is absolute and cleaned, keeping a trailing slash.
 func parseDevFilePath(p string) (runID, file string, ok bool) {
+	runID, _, file, ok = parseDevFileTokenPath(p)
+	return runID, file, ok
+}
+
+// parseDevFileTokenPath is parseDevFilePath keeping the path token of
+// /devpreview/{runID}~{token}/file/{path}.
+func parseDevFileTokenPath(p string) (runID, token, file string, ok bool) {
 	tail, found := strings.CutPrefix(p, devServerPathPrefix)
 	if !found {
-		return "", "", false
+		return "", "", "", false
 	}
-	runID, tail, found = strings.Cut(tail, "/")
-	if !found || !devServerRunIDPattern.MatchString(runID) {
-		return "", "", false
+	segment, tail, found := strings.Cut(tail, "/")
+	if !found {
+		return "", "", "", false
+	}
+	if runID, token, ok = splitDevServerRunSegment(segment); !ok {
+		return "", "", "", false
 	}
 	rest, found := strings.CutPrefix(tail, devServerFileSegment+"/")
 	if !found || rest == "" {
-		return "", "", false
+		return "", "", "", false
 	}
 	file = path.Clean("/" + rest)
 	if strings.HasSuffix(rest, "/") && file != "/" {
 		file += "/"
 	}
-	return runID, file, true
+	return runID, token, file, true
 }
 
-func (h *browserHandlers) serveDevFile(c *gin.Context, runID, file string) {
-	r := c.Request
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+func (h *browserHandlers) serveDevFile(c *gin.Context, runID, token, file string) {
+	if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead && c.Request.Method != http.MethodOptions {
 		devServerFail(c, http.StatusMethodNotAllowed, "Workspace files only support reading", false)
 		return
 	}
-	run, ok := h.devServerRun(c, runID)
+	run, ok := h.devServerRun(c, runID, token, devServerScope(0))
 	if !ok {
+		return
+	}
+	r := c.Request
+	if r.Method == http.MethodOptions {
+		devServerFail(c, http.StatusMethodNotAllowed, "Workspace files only support reading", false)
 		return
 	}
 	res, ok := h.devServerFetch(c, run, domain.BrowserRequest{Operation: "file", File: file}, "Workspace files are temporarily unavailable")
@@ -560,6 +624,11 @@ func (h *browserHandlers) serveDevFile(c *gin.Context, runID, file string) {
 		status = http.StatusBadGateway
 	}
 	body := res.Body
+	if status == http.StatusOK && strings.EqualFold(strings.TrimSpace(strings.Split(header.Get("Content-Type"), ";")[0]), "text/html") {
+		// The sandboxed page is opaque to the side panel; the bridge lets it
+		// show the address, drive history and mark elements.
+		body = preview.InjectPreviewBridge(body, devServerPathPrefix+devServerRunSegment(runID, token)+"/"+devServerFileSegment)
+	}
 	if status >= 400 {
 		lang := locale.Request(r)
 		body = []byte(devServerErrorMessage(lang, string(body), status))

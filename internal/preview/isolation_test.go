@@ -42,6 +42,9 @@ func TestPreviewCSPKeepsOriginOnlyOnASeparateHost(t *testing.T) {
 		{"same host other port", Config{PublicHost: "app.example:8443", PlatformHost: "app.example"}, "app.example:8443", false},
 		{"preview link opened on the platform host", Config{PublicHost: "preview.example", PlatformHost: "app.example"}, "app.example", false},
 		{"dedicated preview host", Config{PublicHost: "preview.example", PlatformHost: "app.example"}, "PREVIEW.example", true},
+		{"sibling under the cookie domain", Config{PublicHost: "preview.corp.example", PlatformHost: "app.corp.example", CookieDomain: ".corp.example"}, "preview.corp.example", false},
+		{"preview host is the cookie domain", Config{PublicHost: "corp.example", PlatformHost: "app.corp.example", CookieDomain: "corp.example"}, "corp.example", false},
+		{"outside the cookie domain", Config{PublicHost: "preview-usercontent.example", PlatformHost: "app.corp.example", CookieDomain: "corp.example"}, "preview-usercontent.example", true},
 	}
 	for _, tc := range cases {
 		s := &Service{cfg: tc.cfg}
@@ -54,5 +57,29 @@ func TestPreviewCSPKeepsOriginOnlyOnASeparateHost(t *testing.T) {
 		if acao := rr.Header().Get("Access-Control-Allow-Origin"); (acao == "*") == tc.sameOrig {
 			t.Fatalf("%s: Access-Control-Allow-Origin = %q", tc.name, acao)
 		}
+	}
+}
+
+// Platform routes are refused on a dedicated preview host, and only there.
+func TestOnDedicatedHost(t *testing.T) {
+	req := func(host string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/api/platform/admins", nil)
+		r.Host = host
+		return r
+	}
+	dedicated := &Service{cfg: Config{PublicHost: "preview.example", PlatformHost: "app.example"}}
+	if !dedicated.OnDedicatedHost(req("preview.example:443")) {
+		t.Fatal("dedicated preview host not recognised")
+	}
+	if dedicated.OnDedicatedHost(req("app.example")) {
+		t.Fatal("platform host treated as preview host")
+	}
+	shared := &Service{cfg: Config{PublicHost: "preview.corp.example", PlatformHost: "app.corp.example", CookieDomain: "corp.example"}}
+	if shared.OnDedicatedHost(req("preview.corp.example")) {
+		t.Fatal("preview host under the cookie domain must not count as dedicated")
+	}
+	var none *Service
+	if none.OnDedicatedHost(req("preview.example")) {
+		t.Fatal("nil service")
 	}
 }

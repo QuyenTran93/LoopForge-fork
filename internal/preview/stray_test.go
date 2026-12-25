@@ -59,3 +59,30 @@ func TestStrayFrameRecoveryScriptMatchesItsCSP(t *testing.T) {
 		t.Fatal("HEAD must have no body")
 	}
 }
+
+func TestStandaloneFrame(t *testing.T) {
+	for _, tc := range []struct {
+		method, dest, mode string
+		want               bool
+	}{
+		{"GET", "document", "navigate", true},
+		{"HEAD", "document", "navigate", true},
+		{"POST", "document", "navigate", false},
+		{"GET", "iframe", "navigate", false},
+		{"GET", "", "", false},
+	} {
+		r := httptest.NewRequest(tc.method, "/preview/t/", nil)
+		r.Header.Set("Sec-Fetch-Dest", tc.dest)
+		r.Header.Set("Sec-Fetch-Mode", tc.mode)
+		if got := StandaloneNavigation(r); got != tc.want {
+			t.Fatalf("%+v: %v", tc, got)
+		}
+	}
+	rec := httptest.NewRecorder()
+	WriteStandaloneFrame(rec, httptest.NewRequest("GET", "/preview/t/", nil), `/preview/t/a?x=1&y="2"`)
+	body := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, `<iframe src="/preview/t/a?x=1&amp;y=&#34;2&#34;"`) || strings.Contains(body, "<script") ||
+		rec.Header().Get("Content-Security-Policy") != standaloneFrameCSP || rec.Header().Get("X-Frame-Options") != "SAMEORIGIN" {
+		t.Fatalf("frame: %d %v %s", rec.Code, rec.Header(), body)
+	}
+}

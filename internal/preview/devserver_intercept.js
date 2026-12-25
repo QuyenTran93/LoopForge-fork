@@ -7,7 +7,11 @@
   var port = String(__AF_PORT__);
   var loc = window.location;
   if (window.__AGENTFLOW_DEV_SERVER__) return;
-  window.__AGENTFLOW_DEV_SERVER__ = { prefix: root, port: Number(port) };
+  var info = (window.__AGENTFLOW_DEV_SERVER__ = { prefix: root, port: Number(port) });
+  // The worker shim (worker_shim.js) moves worker scripts with fix().
+  info.fix = function (href) {
+    return fix(href);
+  };
   var localHosts = { localhost: 1, "127.0.0.1": 1, "0.0.0.0": 1, "[::1]": 1 };
   function inside(path) {
     return path === root || path.indexOf(root + "/") === 0;
@@ -206,22 +210,60 @@
   // paths resolve against the bare origin and requests carry no usable
   // Referer, so resource URLs set from script are moved here. Anchors are
   // left alone: routers read them, and the shim routes their clicks.
-  var resourceAttrs = { src: 1, href: 1, poster: 1, data: 1 };
+  var resourceAttrs = { src: 1, href: 1, poster: 1, data: 1, srcset: 1, imagesrcset: 1 };
   function resource(el, name) {
     var tag = el && el.tagName;
     if (!tag || !resourceAttrs[name]) return false;
     if (name === "href") return tag === "LINK" || tag === "use" || tag === "image";
+    if (name === "srcset") return tag === "IMG" || tag === "SOURCE";
+    if (name === "imagesrcset") return tag === "LINK";
     return tag !== "A" && tag !== "AREA" && tag !== "FORM" && tag !== "BASE";
+  }
+  // srcset lists image candidates ("/a.png 1x, /b.png 2x"). A URL runs to
+  // the next whitespace and commas only separate candidates after one, as
+  // browsers parse it, so data: URLs keep their commas.
+  function fixSrcset(value) {
+    if (typeof value !== "string" || value.indexOf("/") < 0) return value;
+    var out = "";
+    var i = 0;
+    var n = value.length;
+    var space = /[ \t\n\r\f]/;
+    while (i < n) {
+      var start = i;
+      while (i < n && (space.test(value.charAt(i)) || value.charAt(i) === ",")) i++;
+      out += value.slice(start, i);
+      if (i >= n) break;
+      start = i;
+      while (i < n && !space.test(value.charAt(i))) i++;
+      var u = value.slice(start, i);
+      var trail = "";
+      while (u.length && u.charAt(u.length - 1) === ",") {
+        u = u.slice(0, -1);
+        trail += ",";
+      }
+      if ((u.charAt(0) === "/" && u.charAt(1) !== "/") || /^(?:https?:)?\/\//i.test(u)) u = fix(u);
+      out += u + trail;
+      if (trail) continue;
+      start = i;
+      while (i < n && value.charAt(i) !== ",") i++;
+      out += value.slice(start, i);
+    }
+    return out;
+  }
+  function fixAttr(name, value) {
+    if (typeof value !== "string") return value;
+    if (name === "srcset" || name === "imagesrcset") return fixSrcset(value);
+    return value.charAt(0) === "/" ? fix(value) : value;
   }
   var osetAttribute = Element.prototype.setAttribute;
   Element.prototype.setAttribute = function (name, value) {
     try {
       var lower = String(name).toLowerCase();
-      if (resource(this, lower) && typeof value === "string" && value.charAt(0) === "/") value = fix(value);
+      if (resource(this, lower)) value = fixAttr(lower, value);
     } catch (e) {}
     return osetAttribute.call(this, name, value);
   };
-  function patchProperty(Ctor, prop) {
+  function patchProperty(Ctor, prop, fixer) {
     var proto = Ctor && Ctor.prototype;
     var desc = proto && Object.getOwnPropertyDescriptor(proto, prop);
     if (!desc || !desc.set || desc.configurable === false) return;
@@ -231,7 +273,8 @@
       get: desc.get,
       set: function (value) {
         try {
-          if (typeof value === "string" || value instanceof URL) value = fix(String(value));
+          if (fixer) value = fixer(value);
+          else if (typeof value === "string" || value instanceof URL) value = fix(String(value));
         } catch (e) {}
         return desc.set.call(this, value);
       },
@@ -252,13 +295,16 @@
   ].forEach(function (pair) {
     patchProperty(pair[0], pair[1]);
   });
+  patchProperty(window.HTMLImageElement, "srcset", fixSrcset);
+  patchProperty(window.HTMLSourceElement, "srcset", fixSrcset);
+  patchProperty(window.HTMLLinkElement, "imageSrcset", fixSrcset);
   // Markup inserted from script (innerHTML and friends) resolves root paths
   // against the bare origin, and the sandboxed page sends no Referer that
   // would let the gateway move them back, so its resource URLs are fixed
   // before the browser parses it for real. The markup is first parsed into
   // an inert template, which loads nothing.
-  var resourceSelector = "[src],[href],[poster],[data]";
-  var fixAttrs = ["src", "href", "poster", "data"];
+  var resourceSelector = "[src],[href],[poster],[data],[srcset],[imagesrcset]";
+  var fixAttrs = ["src", "href", "poster", "data", "srcset", "imagesrcset"];
   var innerHTML = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
   function fixMarkup(markup) {
     if (typeof markup !== "string" || markup.indexOf("/") < 0 || !innerHTML || !innerHTML.get || !innerHTML.set) return markup;
@@ -271,8 +317,8 @@
         for (var j = 0; j < fixAttrs.length; j++) {
           var name = fixAttrs[j];
           var value = found[i].getAttribute(name);
-          if (value == null || value.charAt(0) !== "/" || !resource(found[i], name)) continue;
-          var next = fix(value);
+          if (value == null || !resource(found[i], name)) continue;
+          var next = fixAttr(name, value);
           if (next !== value) {
             osetAttribute.call(found[i], name, next);
             changed = true;

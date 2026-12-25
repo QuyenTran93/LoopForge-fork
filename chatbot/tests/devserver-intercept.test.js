@@ -148,3 +148,30 @@ test("root POST forms stay inside the preview when a handler stops propagation",
     vi.useRealTimers();
   }
 });
+
+test("root candidates of srcset move under the prefix", () => {
+  const at = (p) => `${location.origin}${prefix}${p}`;
+  const img = document.createElement("img");
+  img.setAttribute("srcset", "/a.png 1x, /b.png 2x");
+  expect(img.getAttribute("srcset")).toBe(`${at("/a.png")} 1x, ${at("/b.png")} 2x`);
+  // Other origins, protocol-relative URLs and data: URLs (with their commas)
+  // are left alone; descriptors and separators are kept.
+  img.setAttribute("srcset", "data:image/png;base64,AA== 1x,//cdn.test/c.png 2x,/d.png, /e.png 3x");
+  expect(img.getAttribute("srcset")).toBe(`data:image/png;base64,AA== 1x,//cdn.test/c.png 2x,${at("/d.png")}, ${at("/e.png")} 3x`);
+  img.srcset = "/f.png 480w";
+  expect(img.getAttribute("srcset")).toBe(`${at("/f.png")} 480w`);
+  const div = document.createElement("div");
+  div.innerHTML = '<picture><source srcset="/g.webp"><img srcset="/h.png 2x"></picture><link rel="preload" as="image" imagesrcset="/i.png 1x">';
+  expect(div.querySelector("source").getAttribute("srcset")).toBe(at("/g.webp"));
+  expect(div.querySelector("img").getAttribute("srcset")).toBe(`${at("/h.png")} 2x`);
+  expect(div.querySelector("link").getAttribute("imagesrcset")).toBe(`${at("/i.png")} 1x`);
+  // Already prefixed candidates are not prefixed twice (the test page's
+  // origin is localhost:3000, the dev server's own address, so fix() makes
+  // them absolute).
+  img.setAttribute("srcset", `${prefix}/j.png 1x`);
+  expect(img.getAttribute("srcset")).toBe(`${at("/j.png")} 1x`);
+});
+
+test("the intercept exposes its URL fix to the worker shim", () => {
+  expect(window.__AGENTFLOW_DEV_SERVER__.fix("/w.js")).toBe(`${location.origin}${prefix}/w.js`);
+});

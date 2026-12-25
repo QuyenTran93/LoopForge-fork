@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"agentflow/internal/preview"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -130,7 +132,13 @@ func (h *browserHandlers) devServerTokenUser(c *gin.Context, runID, scope, token
 // devServerTokenRedirect sends a navigation authorized by the session cookie
 // to the same address under a fresh token.
 func (h *browserHandlers) devServerTokenRedirect(c *gin.Context, runID, scope string, userID int64) {
-	r := c.Request
+	c.Header("Cache-Control", "no-store")
+	c.Redirect(http.StatusFound, h.devServerTokenTarget(c.Request, runID, scope, userID))
+}
+
+// devServerTokenTarget is the request's address under a fresh token of
+// userID; any token the address carried is replaced.
+func (h *browserHandlers) devServerTokenTarget(r *http.Request, runID, scope string, userID int64) string {
 	escaped := r.URL.EscapedPath()
 	tail := escaped[len(devServerPathPrefix):]
 	_, tail, _ = strings.Cut(tail, "/")
@@ -138,8 +146,25 @@ func (h *browserHandlers) devServerTokenRedirect(c *gin.Context, runID, scope st
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
-	c.Header("Cache-Control", "no-store")
-	c.Redirect(http.StatusFound, target)
+	return target
+}
+
+// devServerTopLevel reports a navigation of a browser window itself (the
+// preview opened in a new window, a pasted link), as opposed to the panel's
+// frame or the page's own resources. Only browsers sending fetch metadata
+// are recognized.
+func devServerTopLevel(r *http.Request) bool {
+	return preview.StandaloneNavigation(r)
+}
+
+// devServerWindow answers a top-level navigation with a platform page that
+// frames the preview under the viewer's own token. The path token alone
+// never authorizes a window: a tokenized address copied from somewhere opens
+// only for a signed-in user who may drive the run, under their own token.
+// Inside the frame, the page's root navigations reach the stray recovery as
+// they do in the panel.
+func (h *browserHandlers) devServerWindow(c *gin.Context, runID, scope string, userID int64) {
+	preview.WriteStandaloneFrame(c.Writer, c.Request, h.devServerTokenTarget(c.Request, runID, scope, userID))
 }
 
 // devServerPreflight answers a CORS preflight of a token-authorized request

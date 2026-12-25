@@ -15,6 +15,9 @@ var devServerInterceptJS string
 //go:embed preview_bridge.js
 var previewBridgeJS string
 
+//go:embed worker_shim.js
+var workerShimJS string
+
 // devServerScriptMax bounds rewritten scripts; pre-bundled dependencies of a
 // dev server are larger than built HTML.
 const devServerScriptMax = 16 << 20
@@ -50,6 +53,7 @@ func RewriteDevServerHTML(body []byte, prefix string, port int) []byte {
 	html = rewriteRootRelativeRefs(html, prefix)
 	html = rewriteCSSURLs(html, prefix)
 	html = injectDevServerIntercept(html, prefix, port)
+	html = injectWorkerShim(html)
 	html = injectPreviewHistory(html, prefix, true)
 	html = injectPreviewBridge(html, prefix)
 	return []byte(html)
@@ -63,7 +67,28 @@ func InjectPreviewBridge(body []byte, prefix string) []byte {
 	if len(body) > maxRewrittenHTML {
 		return body
 	}
-	return []byte(injectPreviewBridge(string(body), strings.TrimRight(prefix, "/")))
+	return []byte(injectWorkerShim(injectPreviewBridge(string(body), strings.TrimRight(prefix, "/"))))
+}
+
+// injectWorkerShim adds worker_shim.js, which lets a page in an opaque
+// origin start Web Workers from its own scripts. It does nothing in a page
+// that kept its origin. It goes at the start of <head>, before any script
+// of the page.
+func injectWorkerShim(html string) string {
+	if strings.Contains(html, `data-af-preview-worker`) || strings.Contains(workerShimJS, "</script>") {
+		return html
+	}
+	tag := `<script data-af-preview-worker>` + workerShimJS + `</script>`
+	if out, ok := insertAfterHeadOpen(html, tag); ok {
+		return out
+	}
+	if i := strings.Index(strings.ToLower(html), "<html"); i >= 0 {
+		if end := strings.Index(html[i:], ">"); end >= 0 {
+			at := i + end + 1
+			return html[:at] + tag + html[at:]
+		}
+	}
+	return tag + html
 }
 
 func injectPreviewBridge(html, prefix string) string {

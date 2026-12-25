@@ -42,6 +42,9 @@ type Service struct {
 	archiving map[string]struct{}
 	routedMu  sync.Mutex
 	routed    map[string]bool
+	// extraPlatformURLs returns platform addresses that can change at run
+	// time (see SetPlatformURLs).
+	extraPlatformURLs func() []string
 }
 
 func NewService(st Repository, store Store, cfg Config) *Service {

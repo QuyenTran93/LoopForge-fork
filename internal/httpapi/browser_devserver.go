@@ -211,8 +211,26 @@ func (h *browserHandlers) devServerRun(c *gin.Context, runID, token, scope strin
 		devServerFail(c, http.StatusNotFound, "run not found", false)
 		return domain.Run{}, false, false
 	}
-	viaToken = token != "" && h.devServerTokenUser(c, runID, scope, token)
 	r := c.Request
+	if devServerTopLevel(r) {
+		// A window needs the viewer's own session, whatever token its
+		// address carries (see devServerWindow).
+		user, ok := h.requestUser(r, false)
+		if !ok {
+			devServerFail(c, http.StatusUnauthorized, "Please log in to the platform first", false)
+			return domain.Run{}, false, false
+		}
+		if !h.canControl(r, run, user.ID) {
+			devServerFail(c, http.StatusForbidden, "Do not have access to the development server for this task", false)
+			return domain.Run{}, false, false
+		}
+		if user.ID > 0 {
+			h.devServerWindow(c, runID, scope, user.ID)
+			return domain.Run{}, false, false
+		}
+	}
+	viaToken = token != "" && h.devServerTokenUser(c, runID, scope, token)
+	r = c.Request
 	user, ok := h.requestUser(r, false)
 	if !ok {
 		if token != "" {
@@ -235,6 +253,9 @@ func (h *browserHandlers) devServerRun(c *gin.Context, runID, token, scope strin
 		// opaque page (origin "null") may read what the token grants: module
 		// scripts, fonts and fetches are CORS requests from there.
 		c.Header("Access-Control-Allow-Origin", "*")
+		// Without this the page could read only CORS-safelisted response
+		// headers of its own dev server (X-Total-Count, ETag, ...).
+		c.Header("Access-Control-Expose-Headers", "*")
 		if devServerPreflight(c) {
 			return domain.Run{}, false, false
 		}
@@ -435,6 +456,7 @@ var devServerDroppedResponseHeaders = map[string]bool{
 	"X-Frame-Options": true, "Strict-Transport-Security": true, "Clear-Site-Data": true,
 	"Service-Worker-Allowed": true, "Referrer-Policy": true, "Set-Cookie": true, "Location": true,
 	"Alt-Svc": true, "Access-Control-Allow-Origin": true, "Access-Control-Allow-Credentials": true,
+	"Access-Control-Expose-Headers": true,
 	// The sandboxed page is cross-origin to its own assets; a same-origin
 	// or same-site policy written for localhost would block them.
 	"Cross-Origin-Resource-Policy": true,

@@ -287,6 +287,61 @@ func TestDevServerPreviewProxiesTheSandboxPort(t *testing.T) {
 	if rec := serve("GET", plain+"/", nil); rec.Code != 403 {
 		t.Fatalf("outsider: %d", rec.Code)
 	}
+
+	// A browser window (the preview opened in a new window, a pasted link)
+	// gets a platform page framing the preview under the viewer's own token,
+	// so root navigations reach the stray recovery as in the panel.
+	window := map[string]string{"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", "Sec-Fetch-Site": "none"}
+	user = owner
+	for _, address := range []string{plain + "/app?q=1", prefix + "/app?q=1"} {
+		rec = serve("GET", address, window)
+		body := rec.Body.String()
+		if rec.Code != 200 || !strings.Contains(body, `<iframe src="`+prefix+`/app?q=1"`) || strings.Contains(body, "<script") ||
+			!strings.Contains(rec.Header().Get("Content-Security-Policy"), "frame-src 'self'") || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("window %s: %d %v %s", address, rec.Code, rec.Header(), body)
+		}
+	}
+	// The path token alone never opens a window: a copied tokenized address
+	// needs a signed-in viewer who may drive the run.
+	user = domain.User{}
+	if rec := serve("GET", prefix+"/app", window); rec.Code != 401 || strings.Contains(rec.Body.String(), "<iframe") {
+		t.Fatalf("token-only window: %d %s", rec.Code, rec.Body.String())
+	}
+	user = outsider
+	if rec := serve("GET", prefix+"/app", window); rec.Code != 403 {
+		t.Fatalf("outsider window with the owner's token: %d", rec.Code)
+	}
+	// Frames and subresources keep working with the token alone.
+	user = domain.User{}
+	if rec := serve("GET", prefix+"/src/main.ts", map[string]string{"Sec-Fetch-Dest": "script", "Sec-Fetch-Mode": "cors"}); rec.Code != 200 ||
+		rec.Header().Get("Access-Control-Expose-Headers") != "*" {
+		t.Fatalf("token subresource: %d %v", rec.Code, rec.Header())
+	}
+}
+
+// A window opened on another member's tokenized address is reframed under
+// the viewer's own token.
+func TestDevServerWindowUsesTheViewersToken(t *testing.T) {
+	a, owner, _, _, _ := sharedWorkbenchFixture(t)
+	h := &browserHandlers{deps: a.deps}
+	h.engine = engine.New(h.repo, runtime.NewManager(t.TempDir()))
+	other := owner
+	other.ID = owner.ID + 1000
+	theirs := devServerTokenPrefix("shared-run", h.issueDevServerToken("shared-run", "3000", other.ID, time.Now()), 3000)
+	req := httptest.NewRequest("GET", "http://platform.test"+theirs+"/app", nil)
+	req.Header.Set("Sec-Fetch-Mode", "navigate")
+	req.Header.Set("Sec-Fetch-Dest", "document")
+	g := gin.New()
+	g.Use(func(c *gin.Context) {
+		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), requestUserContextKey{}, domainUserToAuth(owner)))
+	})
+	g.Use(h.devServerHost())
+	rec := httptest.NewRecorder()
+	g.ServeHTTP(rec, req)
+	mine := devServerTokenPrefix("shared-run", h.issueDevServerToken("shared-run", "3000", owner.ID, time.Now()), 3000)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `<iframe src="`+mine+`/app"`) || strings.Contains(rec.Body.String(), theirs) {
+		t.Fatalf("window: %d %s", rec.Code, rec.Body.String())
+	}
 }
 
 func mustAtoi(t *testing.T, s string) int {
@@ -382,9 +437,10 @@ func TestDevServerPreviewServesWorkspaceFiles(t *testing.T) {
 	prefix := "/devpreview/shared-run/file" + ws
 
 	rec := serve("GET", prefix+"/demo.html")
-	// The file is served as written, plus the side panel bridge: the page is
-	// opaque to the panel.
-	if rec.Code != 200 || !strings.HasPrefix(rec.Body.String(), `<link href="style.css"><h1>demo</h1><script data-af-preview-bridge>`) ||
+	// The file is served as written, plus the worker shim and the side panel
+	// bridge: the page is opaque to the panel.
+	if rec.Code != 200 || !strings.HasPrefix(rec.Body.String(), `<script data-af-preview-worker>`) ||
+		!strings.Contains(rec.Body.String(), `</script><link href="style.css"><h1>demo</h1><script data-af-preview-bridge>`) ||
 		!strings.Contains(rec.Body.String(), `var root = "/devpreview/shared-run/file";`) || rec.Header().Get("Content-Type") != "text/html; charset=utf-8" ||
 		rec.Header().Get("Content-Length") != strconv.Itoa(rec.Body.Len()) {
 		t.Fatalf("page: %d %q %v", rec.Code, rec.Body.String(), rec.Header())
@@ -406,7 +462,7 @@ func TestDevServerPreviewServesWorkspaceFiles(t *testing.T) {
 	if rec := serve("GET", prefix+"/site"); rec.Code != 301 || rec.Header().Get("Location") != prefix+"/site/" {
 		t.Fatalf("directory: %d %q", rec.Code, rec.Header().Get("Location"))
 	}
-	if rec := serve("GET", prefix+"/site/"); rec.Code != 200 || !strings.HasPrefix(rec.Body.String(), "<p>site</p><script data-af-preview-bridge>") {
+	if rec := serve("GET", prefix+"/site/"); rec.Code != 200 || !strings.HasPrefix(rec.Body.String(), "<script data-af-preview-worker>") || !strings.Contains(rec.Body.String(), "</script><p>site</p><script data-af-preview-bridge>") {
 		t.Fatalf("index: %d %q", rec.Code, rec.Body.String())
 	}
 	if rec := serve("HEAD", prefix+"/site/"); rec.Code != 200 || rec.Body.Len() != 0 {

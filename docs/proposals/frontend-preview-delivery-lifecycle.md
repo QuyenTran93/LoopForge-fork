@@ -410,7 +410,7 @@ Studio 调用 `POST /api/runs/:id/preview/session`。服务端验证用户对 Ru
 ></iframe>
 ```
 
-预览页由响应头 CSP `sandbox allow-scripts allow-forms allow-modals allow-downloads` 隔离到不透明 origin：预览脚本不能以当前登录用户身份调平台接口，也读不到平台的 Cookie 和存储。只有经独立预览域名（`AGENTFLOW_PREVIEW_PUBLIC_URL`）访问、且该域名与平台（`AGENTFLOW_PUBLIC_URL`）不同、不在会话 Cookie 域（`AGENTFLOW_APP_DOMAIN`）之下时，才额外加 `allow-same-origin`；该域名上只提供预览路径，平台页面和接口一律 404。不要添加 `allow-top-navigation`。剪贴板、摄像头、麦克风和定位默认不授权。
+预览页由响应头 CSP `sandbox allow-scripts allow-forms allow-modals allow-downloads` 隔离到不透明 origin：预览脚本不能以当前登录用户身份调平台接口，也读不到平台的 Cookie 和存储。只有显式开启 `AGENTFLOW_PREVIEW_DEDICATED_HOST=true`、经独立预览域名（`AGENTFLOW_PREVIEW_PUBLIC_URL`）访问、且该域名与平台地址（`AGENTFLOW_PUBLIC_URL` 及平台管理中保存的对外地址）不同、不共享可注册域（eTLD+1）、不在会话 Cookie 域（`AGENTFLOW_APP_DOMAIN`）之下时，才额外加 `allow-same-origin`；该域名上只提供预览路径，平台页面和接口一律 404。不要添加 `allow-top-navigation`。剪贴板、摄像头、麦克风和定位默认不授权。
 
 不透明 origin 的代价：
 

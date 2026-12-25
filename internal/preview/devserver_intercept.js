@@ -336,9 +336,53 @@
       }
     };
   }
+  // A page handler that stops propagation without cancelling keeps the
+  // bubble listener from running, and a root POST would then leave the
+  // preview (the stray recovery only replays GETs). A capture listener on
+  // window, which runs before any page handler, wraps the event's
+  // stopPropagation and stopImmediatePropagation so the rewrite happens
+  // there instead; a later preventDefault puts the page's attributes back.
+  var formSubmits = typeof WeakMap === "function" ? new WeakMap() : null;
+  window.addEventListener(
+    "submit",
+    function (e) {
+      var form = e.target;
+      if (!formSubmits || !form || form.tagName !== "FORM") return;
+      var restore = null;
+      function apply() {
+        if (restore || e.defaultPrevented) return;
+        restore = fixForm(form, e.submitter);
+        setTimeout(restore, 0);
+      }
+      function wrap(name, after) {
+        var orig = e[name];
+        if (typeof orig !== "function") return;
+        try {
+          Object.defineProperty(e, name, {
+            configurable: true,
+            writable: true,
+            value: function () {
+              var result = orig.apply(this, arguments);
+              after();
+              return result;
+            },
+          });
+        } catch (err) {}
+      }
+      wrap("stopPropagation", apply);
+      wrap("stopImmediatePropagation", apply);
+      wrap("preventDefault", function () {
+        if (restore && e.defaultPrevented) restore();
+      });
+      formSubmits.set(e, apply);
+    },
+    true,
+  );
   window.addEventListener("submit", function (e) {
     if (e.defaultPrevented || !e.target || e.target.tagName !== "FORM") return;
-    setTimeout(fixForm(e.target, e.submitter), 0);
+    var apply = formSubmits && formSubmits.get(e);
+    if (apply) apply();
+    else setTimeout(fixForm(e.target, e.submitter), 0);
   });
   if (window.HTMLFormElement) {
     var osubmit = HTMLFormElement.prototype.submit;

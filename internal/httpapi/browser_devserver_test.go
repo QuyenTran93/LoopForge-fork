@@ -65,6 +65,15 @@ func TestDevServerPreviewProxiesTheSandboxPort(t *testing.T) {
 			_, _ = w.Write([]byte(`<!doctype html><html><head><title>app</title></head><body><script type="module" src="/src/main.ts"></script></body></html>`))
 		case "/login":
 			http.Redirect(w, r, "http://localhost:"+r.Host[strings.LastIndex(r.Host, ":")+1:]+"/home?x=1", http.StatusFound)
+		case "/escape/relative", "/escape/root", "/escape/encoded", "/escape/platform":
+			// Raw headers: http.Redirect would clean the dot segments.
+			w.Header().Set("Location", map[string]string{
+				"/escape/relative": "../../../api/platform/admins",
+				"/escape/root":     "/../../../api/platform/admins",
+				"/escape/encoded":  "/%2e%2e/%2e%2e/%2e%2e/api/platform/admins",
+				"/escape/platform": "http://platform.test/api/platform/admins",
+			}[r.URL.Path])
+			w.WriteHeader(http.StatusFound)
 		default:
 			w.Header().Set("Content-Type", "text/javascript")
 			_, _ = w.Write([]byte(`export default 1`))
@@ -166,6 +175,18 @@ func TestDevServerPreviewProxiesTheSandboxPort(t *testing.T) {
 	rec = serve("GET", prefix+"/login", nil)
 	if rec.Code != 302 || rec.Header().Get("Location") != prefix+"/home?x=1" {
 		t.Fatalf("redirect: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	// A redirect must not lead the frame out of the prefix to a platform
+	// route, where the browser would send the viewer's session.
+	for path, want := range map[string]string{
+		"/escape/relative": prefix + "/api/platform/admins",
+		"/escape/root":     prefix + "/api/platform/admins",
+		"/escape/encoded":  prefix + "/api/platform/admins",
+		"/escape/platform": prefix + "/",
+	} {
+		if rec := serve("GET", prefix+path, nil); rec.Code != 302 || rec.Header().Get("Location") != want {
+			t.Fatalf("redirect %s: %d %q", path, rec.Code, rec.Header().Get("Location"))
+		}
 	}
 
 	rec = serve("GET", prefix+"/src/main.ts", map[string]string{

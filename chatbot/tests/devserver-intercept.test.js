@@ -99,3 +99,52 @@ test("client routers see the page's own form action; the browser gets the prefix
     vi.useRealTimers();
   }
 });
+
+test("root POST forms stay inside the preview when a handler stops propagation", () => {
+  vi.useFakeTimers();
+  try {
+    const form = document.createElement("form");
+    form.setAttribute("method", "post");
+    form.setAttribute("action", "/submit");
+    const wrapper = document.createElement("div");
+    wrapper.appendChild(form);
+    document.body.appendChild(wrapper);
+    let seen;
+    // The page's handler reads its own action, then stops propagation
+    // without cancelling: the window bubble listener never runs.
+    const stop = (e) => {
+      seen = form.getAttribute("action");
+      e.stopPropagation();
+    };
+    wrapper.addEventListener("submit", stop);
+    form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
+    expect(seen).toBe("/submit");
+    expect(form.getAttribute("action")).toBe(`${location.origin}${prefix}/submit`);
+    vi.runAllTimers();
+    expect(form.getAttribute("action")).toBe("/submit");
+    wrapper.removeEventListener("submit", stop);
+
+    // stopImmediatePropagation on the form itself does the same.
+    const immediate = (e) => e.stopImmediatePropagation();
+    form.addEventListener("submit", immediate);
+    form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
+    expect(form.getAttribute("action")).toBe(`${location.origin}${prefix}/submit`);
+    vi.runAllTimers();
+    form.removeEventListener("submit", immediate);
+
+    // Stopping and then cancelling leaves the page's action alone.
+    const cancel = (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      seen = form.getAttribute("action");
+    };
+    form.addEventListener("submit", cancel);
+    form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
+    expect(seen).toBe("/submit");
+    expect(form.getAttribute("action")).toBe("/submit");
+    form.removeEventListener("submit", cancel);
+    wrapper.remove();
+  } finally {
+    vi.useRealTimers();
+  }
+});

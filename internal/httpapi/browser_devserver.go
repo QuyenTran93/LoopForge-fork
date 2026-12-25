@@ -194,7 +194,7 @@ func (h *browserHandlers) proxyDevServer(c *gin.Context, p devServerPath, path s
 	if !ok {
 		return
 	}
-	writeDevServerResponse(c, res, prefix, port)
+	writeDevServerResponse(c, res, prefix, port, path)
 }
 
 // devServerRun resolves the run of a preview request for a user who may
@@ -440,7 +440,8 @@ var devServerDroppedResponseHeaders = map[string]bool{
 	"Cross-Origin-Resource-Policy": true,
 }
 
-func writeDevServerResponse(c *gin.Context, res *domain.BrowserHTTPResponse, prefix string, port int) {
+// upstreamPath is the escaped path the dev server was asked for.
+func writeDevServerResponse(c *gin.Context, res *domain.BrowserHTTPResponse, prefix string, port int, upstreamPath string) {
 	header := c.Writer.Header()
 	for name, values := range res.Header {
 		key := http.CanonicalHeaderKey(name)
@@ -455,7 +456,8 @@ func writeDevServerResponse(c *gin.Context, res *domain.BrowserHTTPResponse, pre
 		switch http.CanonicalHeaderKey(name) {
 		case "Location":
 			if len(values) > 0 {
-				header.Set("Location", preview.RewriteDevServerLocation(values[0], prefix, port))
+				header.Set("Location", preview.RewriteDevServerLocation(values[0], prefix, port, upstreamPath,
+					c.Request.Host, c.Request.Header.Get("X-Forwarded-Host")))
 			}
 		case "Set-Cookie":
 			for _, v := range values {

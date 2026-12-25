@@ -3367,7 +3367,9 @@ paths:
             or over another bound an import enforces (code
             bundle_limit_exceeded, the message names the bound): more than
             1000 assets or 2000 files, more than 1000 secrets or
-            requirements, an ID over 256 bytes, a name over 1024 bytes, an
+            requirements, an ID over 256 bytes, an asset name over 255
+            characters (or 1024 bytes), a LOOP node name over 1024 bytes, a
+            skill or MCP file path over 512 characters (or 1024 bytes), an
             MCP authType or credentialKind over 128 bytes, an MCP URL over
             8 KiB, an MCP command with arguments over 16 KiB, or MCP
             header/environment entries over the import bounds (export fewer
@@ -3427,14 +3429,17 @@ paths:
         overwrite). Overwriting a skill installed from a market source, or a
         market MCP install with a server that is not the same market item, is
         forbidden (skip or rename); an overwrite by the same market item keeps
-        its marketId. A skill's source is never imported. LOOPs and roles are sanitized again like on
+        its marketId. A new or renamed rule or skill ID must not end in .md
+        (a role drops that suffix from its references). A skill's source is
+        never imported. LOOPs and roles are sanitized again like on
         export (project credentials, approvers, notifications, runner
         bindings are dropped and listed in requirements). A bundle has at
         most 1000 assets and 2000 files (binary and skill inline files), and
         declares at most 1000 secrets and 1000 requirements; decisions and
         secrets at most 1000 entries each. Field bounds: asset, reference,
         LOOP node and decision newId IDs and secret refs up to 256 bytes;
-        asset and node names up to 1024 bytes; file paths up to 1024 bytes;
+        asset names up to 255 characters (and 1024 bytes); LOOP node names
+        up to 1024 bytes; file paths up to 512 characters (and 1024 bytes);
         manifest requirement details up to 4096 bytes; an MCP authType and
         credentialKind up to 128 bytes each; an MCP URL up to 8 KiB
         and its command with arguments up to 16 KiB; an MCP header or

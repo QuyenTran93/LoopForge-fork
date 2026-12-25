@@ -364,24 +364,68 @@ func scanBundleTextLimit(ctx context.Context, ref BundleItemRef, field, text str
 		if i%bundleScanCheckLines == bundleScanCheckLines-1 && ctx.Err() != nil {
 			break
 		}
-		for _, p := range bundleSecretPatterns {
-			m := p.re.FindStringSubmatch(line)
-			if m == nil {
-				continue
-			}
-			if p.kind == "credential-assignment" && !strings.ContainsAny(m[1], "0123456789") {
-				continue // "token: required" style prose, not a literal value
-			}
-			if p.kind == "url-credentials" && strings.HasPrefix(m[1], "${") {
-				continue // ${secret:NAME} reference
-			}
-			finding := BundleSecretFinding{AssetType: ref.Type, AssetID: ref.ID, Field: field, Kind: p.kind}
-			if multiline {
-				finding.Line = i + 1
-			}
-			out = append(out, finding)
+		kind, cancelled := bundleScanLine(ctx, line)
+		if cancelled {
 			break
 		}
+		if kind == "" {
+			continue
+		}
+		finding := BundleSecretFinding{AssetType: ref.Type, AssetID: ref.ID, Field: field, Kind: kind}
+		if multiline {
+			finding.Line = i + 1
+		}
+		out = append(out, finding)
 	}
 	return out
+}
+
+// bundleScanChunkBytes / bundleScanChunkOverlap bound the work done between
+// two cancellation checks on one long line: a line over bundleScanChunkBytes
+// is scanned in chunks that overlap by bundleScanChunkOverlap, which is far
+// longer than the shortest match of any pattern.
+const (
+	bundleScanChunkBytes   = 1 << 20
+	bundleScanChunkOverlap = 64 << 10
+)
+
+// bundleScanLine returns the kind of the first pattern matching line, or ""
+// when none does. A long line is scanned in overlapping chunks and ctx is
+// checked before each pattern and chunk, so a cancel stops the scan promptly.
+func bundleScanLine(ctx context.Context, line string) (kind string, cancelled bool) {
+	long := len(line) > bundleScanChunkBytes
+	for _, p := range bundleSecretPatterns {
+		if !long {
+			if bundleScanMatch(p, line) {
+				return p.kind, false
+			}
+			continue
+		}
+		for start := 0; start < len(line); start += bundleScanChunkBytes - bundleScanChunkOverlap {
+			if ctx.Err() != nil {
+				return "", true
+			}
+			end := min(start+bundleScanChunkBytes, len(line))
+			if bundleScanMatch(p, line[start:end]) {
+				return p.kind, false
+			}
+			if end == len(line) {
+				break
+			}
+		}
+	}
+	return "", false
+}
+
+func bundleScanMatch(p bundleSecretPattern, text string) bool {
+	m := p.re.FindStringSubmatch(text)
+	switch {
+	case m == nil:
+		return false
+	case p.kind == "credential-assignment" && !strings.ContainsAny(m[1], "0123456789"):
+		return false // "token: required" style prose, not a literal value
+	case p.kind == "url-credentials" && strings.HasPrefix(m[1], "${"):
+		return false // ${secret:NAME} reference
+	}
+	return true
 }

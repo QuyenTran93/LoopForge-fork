@@ -35,11 +35,12 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 	project := strings.TrimSpace(opts.ProjectID)
 	state := domain.BundleTargetState{
 		ProjectID: project, Shared: opts.Shared, MCPScope: opts.MCPScope, MCPOwner: project,
-		Existing:   map[domain.BundleItemRef]domain.BundleTargetAsset{},
-		Reserved:   map[domain.BundleItemRef]bool{},
-		Available:  map[domain.BundleItemRef]bool{},
-		MCPIDTaken: map[string]bool{},
-		Executors:  map[string]bool{},
+		Existing:    map[domain.BundleItemRef]domain.BundleTargetAsset{},
+		Reserved:    map[domain.BundleItemRef]bool{},
+		TemplateIDs: map[domain.BundleItemRef]string{},
+		Available:   map[domain.BundleItemRef]bool{},
+		MCPIDTaken:  map[string]bool{},
+		Executors:   map[string]bool{},
 	}
 	if opts.MCPScope == domain.BundleMCPScopePersonal {
 		state.MCPOwner = fmt.Sprintf("%d", opts.UserID)
@@ -64,16 +65,16 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 				state.Existing[ref] = domain.BundleTargetAsset{ID: v.ID, ProjectID: v.ProjectID, Shared: v.Shared, Definition: v}
 				state.Available[ref] = domain.CatalogVisible(v.ProjectID, v.Shared, project)
 			}
-			if templates[ref] {
-				state.Reserved[ref] = true
+			if id := templates[ref]; id != "" {
+				state.Reserved[ref], state.TemplateIDs[ref] = true, id
 			}
 		case domain.BundleAssetRule:
 			if v, ok := r.Rule(ref.ID); ok {
 				state.Existing[ref] = domain.BundleTargetAsset{ID: v.ID, ProjectID: v.ProjectID, Shared: v.Shared, Definition: v}
 				state.Available[ref] = domain.CatalogVisible(v.ProjectID, v.Shared, project)
 			}
-			if templates[ref] {
-				state.Reserved[ref] = true
+			if id := templates[ref]; id != "" {
+				state.Reserved[ref], state.TemplateIDs[ref] = true, id
 			}
 		case domain.BundleAssetSkill:
 			if v, ok := r.Skill(ref.ID); ok {
@@ -81,8 +82,8 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 					FileBytes: r.SkillFileTotalBytes(v.ID)}
 				state.Available[ref] = domain.CatalogVisible(v.ProjectID, v.Shared, project)
 			}
-			if templates[ref] {
-				state.Reserved[ref] = true
+			if id := templates[ref]; id != "" {
+				state.Reserved[ref], state.TemplateIDs[ref] = true, id
 			}
 		case domain.BundleAssetMCP:
 			if servers == nil {
@@ -143,10 +144,11 @@ func (r *CatalogRepo) bundleTargetMCP(state *domain.BundleTargetState, servers [
 	}
 }
 
-// bundleTemplateIDs reads the generic templates once and lists the template
-// roles, rules and skills among refs.
-func (r *CatalogRepo) bundleTemplateIDs(refs []domain.BundleItemRef) map[domain.BundleItemRef]bool {
-	out := map[domain.BundleItemRef]bool{}
+// bundleTemplateIDs reads the generic templates once and maps the template
+// roles, rules and skills among refs to the template's own ID, which run-time
+// template lookups (GenericRuleByID and friends) match exactly.
+func (r *CatalogRepo) bundleTemplateIDs(refs []domain.BundleItemRef) map[domain.BundleItemRef]string {
+	out := map[domain.BundleItemRef]string{}
 	need := false
 	for _, ref := range refs {
 		switch ref.Type {
@@ -158,21 +160,34 @@ func (r *CatalogRepo) bundleTemplateIDs(refs []domain.BundleItemRef) map[domain.
 		return out
 	}
 	// IDs compare case-insensitively, like the ID columns.
-	ids := map[domain.BundleItemRef]bool{}
+	ids := map[domain.BundleItemRef]string{}
+	exact := map[domain.BundleItemRef]bool{}
+	add := func(assetType, id string) {
+		if id = strings.TrimSpace(id); id == "" {
+			return
+		}
+		exact[domain.BundleItemRef{Type: assetType, ID: id}] = true
+		key := domain.BundleItemRef{Type: assetType, ID: strings.ToLower(id)}
+		if _, seen := ids[key]; !seen {
+			ids[key] = id // the first template wins, as in GenericRuleByID
+		}
+	}
 	for _, template := range r.GenericTemplates() {
 		for _, v := range template.Agents {
-			ids[domain.BundleItemRef{Type: domain.BundleAssetAgent, ID: strings.ToLower(v.ID)}] = true
+			add(domain.BundleAssetAgent, v.ID)
 		}
 		for _, v := range template.Rules {
-			ids[domain.BundleItemRef{Type: domain.BundleAssetRule, ID: strings.ToLower(v.ID)}] = true
+			add(domain.BundleAssetRule, v.ID)
 		}
 		for _, v := range template.Skills {
-			ids[domain.BundleItemRef{Type: domain.BundleAssetSkill, ID: strings.ToLower(v.ID)}] = true
+			add(domain.BundleAssetSkill, v.ID)
 		}
 	}
 	for _, ref := range refs {
-		if ids[domain.BundleItemRef{Type: ref.Type, ID: strings.ToLower(ref.ID)}] {
-			out[ref] = true
+		if exact[ref] {
+			out[ref] = ref.ID
+		} else if id, ok := ids[domain.BundleItemRef{Type: ref.Type, ID: strings.ToLower(ref.ID)}]; ok {
+			out[ref] = id
 		}
 	}
 	return out

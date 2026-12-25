@@ -241,6 +241,10 @@ type BundleTargetState struct {
 	Existing map[BundleItemRef]BundleTargetAsset
 	// Reserved holds IDs of generic template LOOPs, roles, rules and skills.
 	Reserved map[BundleItemRef]bool
+	// TemplateIDs holds, for reserved roles, rules and skills, the template's
+	// own spelling of the ID: templates are matched case-insensitively here
+	// but exactly at run time, so references to them use this spelling.
+	TemplateIDs map[BundleItemRef]string
 	// Available holds references that resolve from the target project:
 	// visible stored assets, template assets and MCP keys bound at run time.
 	Available map[BundleItemRef]bool
@@ -420,7 +424,7 @@ func BundleImportCandidates(b Bundle, decisions map[string]BundleImportDecision)
 		seen[ref] = true
 		out = append(out, ref)
 	}
-	index := bundleAssetIndex(b.Assets)
+	index := bundleAssetIndex(canonicalBundleRefs(b.Assets))
 	for _, ref := range sortedBundleRefs(index) {
 		add(ref)
 		if d, ok := decisions[BundleDecisionKey(ref)]; ok && d.Action == BundleActionRename {
@@ -491,13 +495,56 @@ func bundleNodeRef(node WorkflowNode) (BundleItemRef, bool) {
 // AgentDefinition.Rules/Skills/MCPServers and RuleDefinition.WorkflowIDs.
 // Keep this list in sync when the domain gains a new reference field.
 func RemapBundleIDs(a BundleAssets, ids map[BundleItemRef]string) BundleAssets {
-	out := cloneBundleValue(a)
-	remap := func(t, id string) string {
+	return remapBundleRefs(a, func(t, id string) string {
 		if to, ok := ids[BundleItemRef{t, strings.TrimSpace(id)}]; ok {
 			return to
 		}
 		return id
+	}, true)
+}
+
+// canonicalBundleRefs rewrites each reference that matches no bundle asset
+// exactly but matches exactly one bundle asset of its type ignoring case (MCP:
+// by normalized key) to that asset's spelling. The source catalog resolved it
+// through the case-insensitive ID columns, so it means the bundled asset.
+// Asset IDs are not changed.
+func canonicalBundleRefs(a BundleAssets) BundleAssets {
+	index := bundleAssetIndex(a)
+	folded := map[BundleItemRef][]string{}
+	for ref := range index {
+		key := bundleFoldedRef(ref)
+		folded[key] = append(folded[key], ref.ID)
 	}
+	changed := false
+	remap := func(t, id string) string {
+		ref := BundleItemRef{t, strings.TrimSpace(id)}
+		if _, exact := index[ref]; exact || ref.ID == "" {
+			return id
+		}
+		if ids := folded[bundleFoldedRef(ref)]; len(ids) == 1 {
+			changed = true
+			return ids[0]
+		}
+		return id
+	}
+	out := remapBundleRefs(a, remap, false)
+	if !changed {
+		return a
+	}
+	return out
+}
+
+func bundleFoldedRef(ref BundleItemRef) BundleItemRef {
+	if ref.Type == BundleAssetMCP {
+		return BundleItemRef{ref.Type, NormalizeMCPKey(ref.ID)}
+	}
+	return BundleItemRef{ref.Type, strings.ToLower(strings.TrimSpace(ref.ID))}
+}
+
+// remapBundleRefs applies remap to every reference field listed on
+// RemapBundleIDs, and to the asset IDs themselves when ids is set.
+func remapBundleRefs(a BundleAssets, remap func(t, id string) string, ids bool) BundleAssets {
+	out := cloneBundleValue(a)
 	list := func(t string, values []string) []string {
 		if values == nil {
 			return nil
@@ -515,7 +562,9 @@ func RemapBundleIDs(a BundleAssets, ids map[BundleItemRef]string) BundleAssets {
 	}
 	for i := range out.Workflows {
 		wf := &out.Workflows[i]
-		wf.ID = remap(BundleAssetWorkflow, wf.ID)
+		if ids {
+			wf.ID = remap(BundleAssetWorkflow, wf.ID)
+		}
 		for j := range wf.Nodes {
 			node := &wf.Nodes[j]
 			if ref, ok := bundleNodeRef(*node); ok {
@@ -529,14 +578,21 @@ func RemapBundleIDs(a BundleAssets, ids map[BundleItemRef]string) BundleAssets {
 	}
 	for i := range out.Agents {
 		agent := &out.Agents[i]
-		agent.ID = remap(BundleAssetAgent, agent.ID)
+		if ids {
+			agent.ID = remap(BundleAssetAgent, agent.ID)
+		}
 		agent.Rules = list(BundleAssetRule, agent.Rules)
 		agent.Skills = list(BundleAssetSkill, agent.Skills)
 		agent.MCPServers = list(BundleAssetMCP, agent.MCPServers)
 	}
 	for i := range out.Rules {
-		out.Rules[i].ID = remap(BundleAssetRule, out.Rules[i].ID)
+		if ids {
+			out.Rules[i].ID = remap(BundleAssetRule, out.Rules[i].ID)
+		}
 		out.Rules[i].WorkflowIDs = list(BundleAssetWorkflow, out.Rules[i].WorkflowIDs)
+	}
+	if !ids {
+		return out
 	}
 	for i := range out.Skills {
 		out.Skills[i].ID = remap(BundleAssetSkill, out.Skills[i].ID)
@@ -691,6 +747,7 @@ func PlanBundleImport(b Bundle, state BundleTargetState, decisions map[string]Bu
 // plans more than once scans the bundle once.
 func PlanBundleImportWithWarnings(b Bundle, state BundleTargetState, decisions map[string]BundleImportDecision, secrets map[string]string, warnings []string) BundleImportPlan {
 	b, derived := sanitizeImportedBundle(b)
+	b.Assets = canonicalBundleRefs(b.Assets)
 	p := &bundlePlanner{b: b, state: state, decisions: decisions, index: bundleAssetIndex(b.Assets),
 		items: map[BundleItemRef]*BundleImportItem{}, targets: map[BundleItemRef]string{},
 		bindings: BundleSecretBindings(b.Manifest.Secrets), dupRefs: map[string]bool{}, secrets: secrets}
@@ -852,6 +909,10 @@ func (p *bundlePlanner) classify(ref BundleItemRef) {
 		// spell the ID differently: an overwrite keeps the stored ID and a
 		// skip points references at it.
 		item.TargetID = existing.ID
+	} else if tid := p.state.TemplateIDs[ref]; tid != "" && reserved && item.Status == BundleImportSkip {
+		// Templates match exactly at run time: point references at the
+		// template's own spelling of the ID.
+		item.TargetID = tid
 	}
 	p.targets[ref] = item.TargetID
 	if ref.Type == BundleAssetMCP {
@@ -1235,7 +1296,20 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 	for ref, to := range p.targets {
 		ids[ref] = to
 	}
-	remapped := bundleAssetIndex(RemapBundleIDs(p.b.Assets, ids))
+	for _, ref := range refs {
+		for _, dep := range bundleAssetRefs(p.index[ref]) {
+			if _, in := p.index[dep]; in {
+				continue
+			}
+			if _, stored := p.state.Existing[dep]; !stored && p.state.TemplateIDs[dep] != "" {
+				ids[dep] = p.state.TemplateIDs[dep] // a template outside the bundle
+			}
+		}
+	}
+	// Keyed by bundle ref: two bundle assets may map to one target ID (an
+	// overwrite of R1 next to a skip of r1), so the target ID cannot pick the
+	// definition.
+	remapped := bundleAssetsBySource(p.b.Assets, RemapBundleIDs(p.b.Assets, ids))
 	target := strings.TrimSpace(p.state.ProjectID)
 	files := func(ref BundleItemRef) []BundleImportFile {
 		var out []BundleImportFile
@@ -1262,7 +1336,7 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 			continue
 		}
 		to := BundleItemRef{ref.Type, p.targets[ref]}
-		def := remapped[to]
+		def := remapped[ref]
 		prev, overwrite := previous(ref)
 		switch v := def.(type) {
 		case MCPServerDefinition:
@@ -1305,7 +1379,7 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 	}
 	order, _ := p.workflowOrder(refs)
 	for _, ref := range order {
-		v, ok := remapped[BundleItemRef{ref.Type, p.targets[ref]}].(WorkflowDefinition)
+		v, ok := remapped[ref].(WorkflowDefinition)
 		if !ok {
 			continue // classify marks an asset whose ID does not remap invalid
 		}
@@ -1323,6 +1397,28 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 		w.Workflows = append(w.Workflows, BundleImportWrite[WorkflowDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old})
 	}
 	return w, reqs
+}
+
+// bundleAssetsBySource indexes the remapped assets by the bundle ref of the
+// asset they were remapped from (RemapBundleIDs keeps the asset order).
+func bundleAssetsBySource(src, remapped BundleAssets) map[BundleItemRef]any {
+	out := map[BundleItemRef]any{}
+	for i, v := range src.Workflows {
+		out[BundleItemRef{BundleAssetWorkflow, v.ID}] = remapped.Workflows[i]
+	}
+	for i, v := range src.Agents {
+		out[BundleItemRef{BundleAssetAgent, v.ID}] = remapped.Agents[i]
+	}
+	for i, v := range src.Rules {
+		out[BundleItemRef{BundleAssetRule, v.ID}] = remapped.Rules[i]
+	}
+	for i, v := range src.Skills {
+		out[BundleItemRef{BundleAssetSkill, v.ID}] = remapped.Skills[i]
+	}
+	for i, v := range src.MCPServers {
+		out[BundleItemRef{BundleAssetMCP, v.ID}] = remapped.MCPServers[i]
+	}
+	return out
 }
 
 // bundleRuleWorkflowIDs normalizes rule LOOP bindings like a rule save: only

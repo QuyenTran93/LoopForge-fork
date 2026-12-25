@@ -54,12 +54,17 @@ func TestBundleTemplateIDsFoldCase(t *testing.T) {
 		{Type: domain.BundleAssetSkill, ID: "TPL-SKILL"}, {Type: domain.BundleAssetAgent, ID: "other"},
 	}
 	got := s.bundleTemplateIDs(refs)
-	for _, ref := range refs[:3] {
-		if !got[ref] {
-			t.Errorf("%s is not reserved", ref)
+	// Review 28a25e8d F9: each reserved ref maps to the template's own ID.
+	for i, want := range []string{"tpl-role", "tpl-rule", "tpl-skill"} {
+		if got[refs[i]] != want {
+			t.Errorf("%s -> %q, want %q", refs[i], got[refs[i]], want)
 		}
 	}
-	if got[refs[3]] {
+	if _, ok := got[refs[3]]; ok {
 		t.Error("a non-template ID is reserved")
+	}
+	state := s.BundleTargetState(refs, BundleTargetOptions{ProjectID: "p1", MCPScope: domain.BundleMCPScopeProject})
+	if !state.Reserved[refs[1]] || state.TemplateIDs[refs[1]] != "tpl-rule" {
+		t.Errorf("state reserved=%v templateID=%q", state.Reserved[refs[1]], state.TemplateIDs[refs[1]])
 	}
 }

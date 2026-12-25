@@ -108,7 +108,7 @@ const bundle = { formatVersion: 1, kind: 'loopforge.bundle', manifest: { assets:
   // Other errors surface as a toast.
   env = setup({ apiResult: Object.assign(new Error('boom'), { code: 'other', status: 400 }) });
   await env.context.openBundleExportDialog([{ type: 'workflow', id: 'wf' }]);
-  assert.deepEqual(env.calls.toasts[1], ['boom', 'err']);
+  assert.deepEqual(env.calls.toasts[1], ['boom', 'err', 8000]);
 
   // 5xx never shows the raw server text (SQL, table names): a translated
   // message with a next step, for bundle_export_failed and any other 5xx.
@@ -121,7 +121,7 @@ const bundle = { formatVersion: 1, kind: 'loopforge.bundle', manifest: { assets:
     for (const code of ['bundle_export_failed', undefined]) {
       env = setup({ lang, apiResult: Object.assign(new Error(sqlText), { code, status: code ? 500 : 502 }) });
       await env.context.openBundleExportDialog([{ type: 'workflow', id: 'wf' }]);
-      assert.deepEqual(env.calls.toasts[1], [expected, 'err'], `${lang} ${code}`);
+      assert.deepEqual(env.calls.toasts[1], [expected, 'err', 8000], `${lang} ${code}`);
       assert.doesNotMatch(env.calls.toasts[1][0], /mcp_files|Table|1146/);
     }
   }
@@ -132,15 +132,16 @@ const bundle = { formatVersion: 1, kind: 'loopforge.bundle', manifest: { assets:
   assert.equal(env.calls.dialogs[0].title, 'Xuất gói tài sản');
   assert.match(env.calls.dialogs[0].html, /Kèm phụ thuộc/);
   assert.deepEqual(env.calls.toasts[0], ['Đang xuất gói…', 'info', 0]);
-  assert.deepEqual(env.calls.toasts[1], ['Không có quyền đọc: Vai trò x', 'err']);
+  assert.deepEqual(env.calls.toasts[1], ['Không có quyền đọc: Vai trò x', 'err', 8000]);
   // A field or count bound shows the server's reason, not the 64 MiB size.
   env = setup({ lang: 'en', apiResult: Object.assign(new Error('the name of rule "r" exceeds 1024 bytes; an import does not accept this'), { code: 'bundle_limit_exceeded', status: 413 }) });
   await env.context.openBundleExportDialog([{ type: 'rule', id: 'r' }]);
   assert.equal(env.calls.toasts[1][0], 'Over an import limit: the name of rule "r" exceeds 1024 bytes; an import does not accept this');
   assert.doesNotMatch(env.calls.toasts[1][0], /64 MiB/);
+  assert.equal(env.calls.toasts[1][2], 8000, 'a long limit reason stays readable');
   env = setup({ lang: 'vi', apiResult: Object.assign(new Error('missing'), { code: 'bundle_item_not_found', status: 404, body: { items: [{ type: 'rule', id: 'r9' }] } }) });
   await env.context.openBundleExportDialog([{ type: 'rule', id: 'r9' }]);
-  assert.deepEqual(env.calls.toasts[1], ['Không tìm thấy tài sản: Quy tắc r9', 'err']);
+  assert.deepEqual(env.calls.toasts[1], ['Không tìm thấy tài sản: Quy tắc r9', 'err', 8000]);
   env = setup({ lang: 'vi', apiResult: Object.assign(new Error('conflict'), { code: 'bundle_conflict', status: 409, body: { items: [{ type: 'mcp', id: 'gh' }] } }) });
   await env.context.openBundleExportDialog([{ type: 'agent', id: 'a' }, { type: 'agent', id: 'b' }]);
   assert.match(env.calls.toasts[1][0], /^Các định nghĩa khác nhau dùng chung một ID trong gói: .+ gh\. Hãy xuất riêng\.$/);
@@ -183,7 +184,7 @@ const bundle = { formatVersion: 1, kind: 'loopforge.bundle', manifest: { assets:
   assert.equal(await env.context.openBundleExportDialog(many), null);
   assert.equal(env.calls.dialogs.length, 0);
   assert.equal(env.calls.api.length, 0);
-  assert.deepEqual(env.calls.toasts[0], ['At most 200 assets can be exported at once; 201 are selected. Filter the list first, then export.', 'err']);
+  assert.deepEqual(env.calls.toasts[0], ['At most 200 assets can be exported at once; 201 are selected. Filter the list first, then export.', 'err', 8000]);
   // Exactly at the limit still exports.
   env = setup({ apiResult: bundle });
   await env.context.openBundleExportDialog(many.slice(0, 200));

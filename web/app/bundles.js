@@ -7,6 +7,9 @@ const BUNDLE_FILE_SUFFIX='.loopforge-bundle.json';
 // rejects larger requests, so bulk exports (e.g. every rule in the list) are
 // stopped here with a clear message instead of a generic 400.
 const BUNDLE_EXPORT_MAX_ITEMS=200;
+// Error toasts carry asset names or a server reason; same duration as the
+// long server-reason toasts in assets.js.
+const BUNDLE_ERROR_TOAST_MS=8000;
 function bundleTypeLabel(type){
   return ({agent:lfT('角色','Role','Vai trò'),workflow:'LOOP',rule:lfT('规则','Rule','Quy tắc'),skill:lfT('技能','Skill','Skill'),mcp:'MCP'})[type]||type;
 }
@@ -22,7 +25,7 @@ async function openBundleExportDialog(items,opts={}){
   const list=(items||[]).filter(item=>item&&item.type&&item.id);
   if(!list.length)return null;
   if(list.length>BUNDLE_EXPORT_MAX_ITEMS){
-    toast(lfT(`一次最多导出 ${BUNDLE_EXPORT_MAX_ITEMS} 项资产，当前选择了 ${list.length} 项。请先搜索筛选后再导出。`,`At most ${BUNDLE_EXPORT_MAX_ITEMS} assets can be exported at once; ${list.length} are selected. Filter the list first, then export.`,`Mỗi lần chỉ xuất tối đa ${BUNDLE_EXPORT_MAX_ITEMS} tài sản; đang chọn ${list.length}. Hãy lọc danh sách trước rồi xuất.`),'err');
+    toast(lfT(`一次最多导出 ${BUNDLE_EXPORT_MAX_ITEMS} 项资产，当前选择了 ${list.length} 项。请先搜索筛选后再导出。`,`At most ${BUNDLE_EXPORT_MAX_ITEMS} assets can be exported at once; ${list.length} are selected. Filter the list first, then export.`,`Mỗi lần chỉ xuất tối đa ${BUNDLE_EXPORT_MAX_ITEMS} tài sản; đang chọn ${list.length}. Hãy lọc danh sách trước rồi xuất.`),'err',BUNDLE_ERROR_TOAST_MS);
     return null;
   }
   const choice=await afOpenDialog(modal=>{
@@ -74,7 +77,9 @@ async function exportBundle(items,includeDependencies,opts={}){
   }catch(err){
     if(typeof busy==='function')busy();
     if(err.code==='bundle_secret_detected')await showBundleSecretFindings(err.body?.findings||[]);
-    else toast(bundleExportErrorMessage(err),'err');
+    // Error reasons name assets or fields and can be long; keep them up long
+    // enough to read, like other server-reason toasts (assets.js).
+    else toast(bundleExportErrorMessage(err),'err',BUNDLE_ERROR_TOAST_MS);
     return null;
   }finally{
     bundleExportInFlight=false;

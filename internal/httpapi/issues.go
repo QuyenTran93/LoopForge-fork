@@ -109,13 +109,20 @@ func (h issuesHandlers) importTAPD(c *gin.Context) {
 	}
 	// Explicit branches from the import form must not erase a recorded epic
 	// branch, just like an issue save.
-	h.keepRecordedEpicBranches(&issue, previous, false)
+	restored := h.keepRecordedEpicBranches(&issue, previous, false)
 	h.invalidateIssueClarifySessionOnRepositoryChange(&issue, previous)
 	if err := h.repo.PutIssue(issue); err != nil {
 		respond(c, err)
 		return
 	}
 	stored, _ := h.repo.Issue(issue.ID)
+	if len(restored) > 0 {
+		c.JSON(http.StatusOK, struct {
+			domain.Issue
+			Warnings []string `json:"warnings"`
+		}{stored, restored})
+		return
+	}
 	c.JSON(http.StatusOK, stored)
 }
 
@@ -336,8 +343,9 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			c.JSON(400, map[string]string{"error": err.Error()})
 			return
 		}
+		var restoredEpicBranches []string
 		if found {
-			h.keepRecordedEpicBranches(&v, existing, req.ClearEpicBranches)
+			restoredEpicBranches = h.keepRecordedEpicBranches(&v, existing, req.ClearEpicBranches)
 		}
 		if !h.bindIssueRunner(c, &v, req.ExecutionRunnerID, existing, found) {
 			return
@@ -352,6 +360,7 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			respond(c, err)
 			return
 		}
+		epicPlan.warnings = append(restoredEpicBranches, epicPlan.warnings...)
 		if strings.EqualFold(req.SyncTarget, "tapd") && v.Kind == "" {
 			v.Kind = "requirement"
 		}

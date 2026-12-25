@@ -120,6 +120,7 @@ func (h issuesHandlers) planEpicBranches(v domain.Issue) (epicBranchPlan, error)
 	loadScope := func() *epicBranchScope {
 		if scope == nil {
 			scope = h.newEpicBranchScope()
+			scope.issues = overlayPendingIssue(scope.issues, v)
 		}
 		return scope
 	}
@@ -327,6 +328,28 @@ func (h issuesHandlers) epicBranchTargets(loadScope func() *epicBranchScope, num
 	return kept, warnings, nil
 }
 
+// overlayPendingIssue replaces the stored copy of the issue being saved with
+// its pending version (or adds it when it is new). Planning runs before the
+// save, so the stored copy may still hold an old ParentID: an issue being
+// attached to an epic must count as that epic's child, not as a rival owner
+// of the epic branch.
+func overlayPendingIssue(issues []domain.Issue, pending domain.Issue) []domain.Issue {
+	out := make([]domain.Issue, 0, len(issues)+1)
+	replaced := false
+	for _, issue := range issues {
+		if pending.ID != "" && issue.ID == pending.ID {
+			out = append(out, pending)
+			replaced = true
+			continue
+		}
+		out = append(out, issue)
+	}
+	if !replaced {
+		out = append(out, pending)
+	}
+	return out
+}
+
 // epicBranchOwner finds another issue that already records branch on
 // repository or on any repository with the same remote. The epic's own
 // children are not owners: they build on the epic branch.
@@ -508,12 +531,15 @@ func recordedEpicBranchName(number int, branch string) bool {
 // can resend a refreshed updatedAt with the branches it loaded earlier.
 // Clearing an epic's branch restores automatic creation, so the save ensures
 // the epic branch again.
-func (h issuesHandlers) keepRecordedEpicBranches(v *domain.Issue, existing domain.Issue, clear bool) {
+//
+// It returns one save warning per branch the edit left blank and that was
+// restored, so the client learns why its blank branch came back.
+func (h issuesHandlers) keepRecordedEpicBranches(v *domain.Issue, existing domain.Issue, clear bool) []string {
 	if !h.epicBranchesEnabled || existing.Number <= 0 || clear {
-		return
+		return nil
 	}
 	if !h.issueHasChildren(*v) {
-		return
+		return nil
 	}
 	h.normalizeLegacyIssueBaseBranch(&existing)
 	kept := map[string]string{}
@@ -526,7 +552,25 @@ func (h issuesHandlers) keepRecordedEpicBranches(v *domain.Issue, existing domai
 			kept[id] = branch
 		}
 	}
-	if len(kept) > 0 {
-		h.recordIssueRepositoryBranches(v, kept)
+	if len(kept) == 0 {
+		return nil
 	}
+	before := *v
+	h.normalizeLegacyIssueBaseBranch(&before)
+	if !h.recordIssueRepositoryBranches(v, kept) {
+		return nil
+	}
+	var warnings []string
+	for id, branch := range kept {
+		if before.WorkBranchForRepository(id) != "" || v.WorkBranchForRepository(id) != branch {
+			continue
+		}
+		name := id
+		if repository, ok := h.repo.Repository(id); ok && strings.TrimSpace(repository.Name) != "" {
+			name = repository.Name
+		}
+		warnings = append(warnings, fmt.Sprintf("Repository %s: epic branch %s was left blank and was kept; send clearEpicBranches: true to clear it", name, branch))
+	}
+	slices.Sort(warnings)
+	return warnings
 }

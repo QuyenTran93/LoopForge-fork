@@ -470,6 +470,14 @@ func TestEpicBranchStaleFormKeepsRecordedEpicBranch(t *testing.T) { // review f1
 	if len(stub.calls) != 0 {
 		t.Fatalf("kept epic branch must not be pushed again: %+v", stub.calls)
 	}
+	// review-auto 9a8470d9 f1: the restore is reported, not silent.
+	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "Repository api") || !strings.Contains(got.Warnings[0], want) || !strings.Contains(got.Warnings[0], "clearEpicBranches") {
+		t.Fatalf("restoring a blank epic branch must warn: %+v", got.Warnings)
+	}
+	// A save that leaves the branches out keeps them without a warning.
+	if got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "no branches sent"}, http.StatusOK); len(got.Warnings) != 0 {
+		t.Fatalf("omitted branches must not warn: %+v", got.Warnings)
+	}
 	// An explicit different branch still replaces it.
 	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "manual", "repositoryIds": []string{"epic-api"}, "baseBranch": "feature/manual", "repositoryBranches": map[string]string{"epic-api": "feature/manual"}}, http.StatusOK)
 	if stored, _ := st.Issue(parent.ID); stored.RepositoryBranches["epic-api"] != "feature/manual" || len(stub.calls) != 0 {
@@ -813,5 +821,27 @@ func TestEpicBranchRecordingResetsClarifySession(t *testing.T) { // review-auto 
 	}
 	if stored.Clarification.SessionID != "" || stored.Clarification.SessionUserID != 0 {
 		t.Fatalf("recording an epic branch must reset the clarify session: %+v", stored.Clarification)
+	}
+}
+
+func TestEpicBranchAttachingIssueRecordingBranchIsNotRivalOwner(t *testing.T) { // review-auto 9a8470d9 f2
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	// An existing standalone issue already records the epic's branch name and
+	// is now attached to the epic: its stored ParentID is still empty.
+	loose := domain.Issue{ID: "loose", ProjectID: "platform", Title: "loose", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local", RepositoryIDs: []string{"epic-api"}, RepositoryID: "epic-api", RepositoryBranches: map[string]string{"epic-api": want}, BaseBranch: want}
+	if err := st.PutIssue(loose); err != nil {
+		t.Fatal(err)
+	}
+	got := saveEpicIssue(t, h, map[string]any{"id": loose.ID, "title": "loose", "parentId": parent.ID}, http.StatusOK)
+	for _, warning := range got.Warnings {
+		if strings.Contains(warning, "already recorded by") {
+			t.Fatalf("the issue being attached was treated as a rival owner: %+v", got.Warnings)
+		}
+	}
+	stored, _ := st.Issue(parent.ID)
+	if stored.RepositoryBranches["epic-api"] != want || len(stub.calls) != 1 {
+		t.Fatalf("parent epic branch must be recorded when its new child records the name: %+v calls=%+v", stored.RepositoryBranches, stub.calls)
 	}
 }

@@ -5567,6 +5567,9 @@ components:
                   syncTarget:
                     type: string
                     enum: [gongfeng, tapd]
+                  clearEpicBranches:
+                    type: boolean
+                    description: Only with AGENTFLOW_EPIC_BRANCHES enabled. Marks blank branches on an issue with children as a deliberate clear of its recorded epic branches. Without it, a recorded epic branch that the request leaves blank is kept and the response carries a warning; the empty-object clear of repositoryBranches does not apply to recorded epic branches.
     ChatClarify:
       required: true
       content:
@@ -5727,7 +5730,14 @@ components:
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Issue"
+            allOf:
+              - $ref: "#/components/schemas/Issue"
+              - type: object
+                properties:
+                  warnings:
+                    type: array
+                    items: {type: string}
+                    description: Non-fatal save warnings, present only when non-empty. With AGENTFLOW_EPIC_BRANCHES enabled they name each repository whose epic branch could not be created, verified or recorded, was owned by another issue, already existed, or was kept because the request left it blank.
     Workflow:
       description: Workflow definition
       content:
@@ -6735,7 +6745,7 @@ components:
         repositoryBranches:
           type: object
           additionalProperties: {type: string}
-          description: Existing work branches keyed by bound repository ID; overrides baseBranch. Empty or unlisted branches create new branches. Omitted preserves selections for retained repositories on edits; an empty object clears all selections.
+          description: Existing work branches keyed by bound repository ID; overrides baseBranch. Empty or unlisted branches create new branches. Omitted preserves selections for retained repositories on edits; an empty object clears all selections, except recorded epic branches, which need clearEpicBranches.
         latestTaskId:
           type: string
         automationState:

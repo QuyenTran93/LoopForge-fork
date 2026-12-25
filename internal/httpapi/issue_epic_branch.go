@@ -522,7 +522,7 @@ func recordedEpicBranchName(number int, branch string) bool {
 // same save records (and if needed pushes) the epic branch again.
 const (
 	epicBranchClearHintSave       = "send clearEpicBranches: true to clear it (while the issue has children the save records the epic branch again; pick a different branch to replace it)"
-	epicBranchClearHintTAPDImport = "TAPD import cannot clear it; pick a different branch, or save the issue with clearEpicBranches: true"
+	epicBranchClearHintTAPDImport = "TAPD import cannot clear it; pick a different branch to replace it, or clear it with an issue save (PUT /api/issues) sending clearEpicBranches: true, which only sticks once the issue has no children"
 )
 
 // keepRecordedEpicBranches restores the epic branches recorded on existing

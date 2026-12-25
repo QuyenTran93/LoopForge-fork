@@ -95,7 +95,8 @@ func TestImportTAPDKeepsRecordedEpicBranch(t *testing.T) {
 	}
 	// TAPD import has no clearEpicBranches option, so its warning must not
 	// advise sending one to this endpoint (review f4).
-	if len(reimported.Warnings) != 1 || !strings.Contains(reimported.Warnings[0], "TAPD import cannot clear it") || strings.Contains(reimported.Warnings[0], "send clearEpicBranches") {
+	if len(reimported.Warnings) != 1 || !strings.Contains(reimported.Warnings[0], "TAPD import cannot clear it") || strings.Contains(reimported.Warnings[0], "send clearEpicBranches") ||
+		!strings.Contains(reimported.Warnings[0], "PUT /api/issues") || !strings.Contains(reimported.Warnings[0], "no children") {
 		t.Fatalf("reimport warning must give advice TAPD import can follow: %+v", reimported.Warnings)
 	}
 

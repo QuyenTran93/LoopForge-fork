@@ -2492,11 +2492,11 @@ paths:
               properties:
                 projectId: {type: string}
                 url: {type: string, description: TAPD story/bug/task detail URL or shared title and link; multiple different work items are rejected}
-                baseBranch: {type: string, description: Existing work branch to continue directly for a single repository; empty creates a new work branch from its configured main branch; omitted preserves the selection when reimporting with the same repositories}
+                baseBranch: {type: string, description: Existing work branch to continue directly for a single repository; empty creates a new work branch from its configured main branch; omitted preserves the selection when reimporting with the same repositories; a recorded epic branch left blank is kept (see repositoryBranches)}
                 repositoryBranches:
                   type: object
                   additionalProperties: {type: string}
-                  description: Existing work branches keyed by bound repository ID; overrides baseBranch. Empty or unlisted branches create new work branches from each repository's configured main branch. Omitted preserves selections for retained repositories on reimport; an empty object clears all selections.
+                  description: Existing work branches keyed by bound repository ID; overrides baseBranch. Empty or unlisted branches create new work branches from each repository's configured main branch. Omitted preserves selections for retained repositories on reimport; an empty object clears all selections, except recorded epic branches (AGENTFLOW_EPIC_BRANCHES enabled), which are kept with a response warning. Import has no clearEpicBranches option; to replace an epic branch set a different branch, and to clear it use an issue save (PUT /api/issues) with clearEpicBranches, which only sticks once the issue has no children.
                 workflowId: {type: string, description: LOOP to bind on import; omitted uses the project default requirement workflow}
                 repositoryId: {type: string, description: Primary repository; at least one of repositoryId or repositoryIds is required}
                 repositoryIds:

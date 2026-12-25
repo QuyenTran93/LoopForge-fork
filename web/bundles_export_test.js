@@ -133,6 +133,11 @@ const bundle = { formatVersion: 1, kind: 'loopforge.bundle', manifest: { assets:
   assert.match(env.calls.dialogs[0].html, /Kèm phụ thuộc/);
   assert.deepEqual(env.calls.toasts[0], ['Đang xuất gói…', 'info', 0]);
   assert.deepEqual(env.calls.toasts[1], ['Không có quyền đọc: Vai trò x', 'err']);
+  // A field or count bound shows the server's reason, not the 64 MiB size.
+  env = setup({ lang: 'en', apiResult: Object.assign(new Error('the name of rule "r" exceeds 1024 bytes; an import does not accept this'), { code: 'bundle_limit_exceeded', status: 413 }) });
+  await env.context.openBundleExportDialog([{ type: 'rule', id: 'r' }]);
+  assert.equal(env.calls.toasts[1][0], 'Over an import limit: the name of rule "r" exceeds 1024 bytes; an import does not accept this');
+  assert.doesNotMatch(env.calls.toasts[1][0], /64 MiB/);
   env = setup({ lang: 'vi', apiResult: Object.assign(new Error('missing'), { code: 'bundle_item_not_found', status: 404, body: { items: [{ type: 'rule', id: 'r9' }] } }) });
   await env.context.openBundleExportDialog([{ type: 'rule', id: 'r9' }]);
   assert.deepEqual(env.calls.toasts[1], ['Không tìm thấy tài sản: Quy tắc r9', 'err']);

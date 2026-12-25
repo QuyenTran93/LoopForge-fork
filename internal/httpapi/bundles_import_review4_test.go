@@ -64,7 +64,8 @@ func TestBundleExportAppliesImportChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := env.export("owner", `{"items":[{"type":"mcp","id":"mcp-custom-local-project-proj-confidential"}]}`)
-	if w.Code != http.StatusRequestEntityTooLarge || decodeBundleError(t, w).Code != domain.BundleErrTooLarge {
+	// Review 52a0adaa F19: not bundle_too_large, which means the 64 MiB size.
+	if w.Code != http.StatusRequestEntityTooLarge || decodeBundleError(t, w).Code != domain.BundleErrLimitExceeded {
 		t.Fatalf("export: %d %.300s", w.Code, w.Body.String())
 	}
 	if !strings.Contains(w.Body.String(), "command and arguments") {
@@ -75,7 +76,8 @@ func TestBundleExportAppliesImportChecks(t *testing.T) {
 	if err := env.s.PutRule(rule); err != nil {
 		t.Fatal(err)
 	}
-	if w := env.export("owner", `{"items":[{"type":"rule","id":"rule-style"}]}`); w.Code != http.StatusRequestEntityTooLarge {
+	if w := env.export("owner", `{"items":[{"type":"rule","id":"rule-style"}]}`); w.Code != http.StatusRequestEntityTooLarge ||
+		decodeBundleError(t, w).Code != domain.BundleErrLimitExceeded || strings.Contains(w.Body.String(), "64 MiB") {
 		t.Fatalf("long name export: %d %.300s", w.Code, w.Body.String())
 	}
 }

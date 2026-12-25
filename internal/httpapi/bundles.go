@@ -108,8 +108,10 @@ func (h *bundleHandlers) export(c *gin.Context) {
 	// always importable.
 	if msg, tooLarge := domain.BundleImportCheck(bundle); msg != "" {
 		if tooLarge {
-			bundleError(c, http.StatusRequestEntityTooLarge, &domain.BundleError{Code: domain.BundleErrTooLarge,
-				Message: msg + ", more than an import accepts; export fewer items in several bundles or shorten the field"})
+			// Not bundle_too_large: that code means the 64 MiB size, and
+			// this is a field or count bound the message names.
+			bundleError(c, http.StatusRequestEntityTooLarge, &domain.BundleError{Code: domain.BundleErrLimitExceeded,
+				Message: msg + "; an import does not accept this, so export the assets in several bundles or shorten the value it names"})
 		} else {
 			bundleError(c, http.StatusUnprocessableEntity, &domain.BundleError{Code: domain.BundleErrNotImportable,
 				Message: msg + "; an import would reject this bundle, so fix the asset first"})

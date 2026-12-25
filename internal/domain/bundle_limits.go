@@ -40,6 +40,13 @@ const (
 	// requirements and warnings of one plan; what is over it is replaced by
 	// one line saying how many were left out.
 	BundleImportMaxPlanTextBytes = 1 << 20
+	// BundleImportMaxCredentialTextBytes caps the MCP credential lines of a
+	// plan; over it each MCP server keeps only its first line (with the
+	// destination) and a count. They do not use BundleImportMaxPlanTextBytes.
+	BundleImportMaxCredentialTextBytes = 1 << 20
+	// BundleImportMaxMCPAuthBytes caps an imported MCP server's authType and
+	// credentialKind, which the credential lines quote.
+	BundleImportMaxMCPAuthBytes = 128
 	// bundlePlanEntryOverhead is counted per reason/requirement/warning on
 	// top of its text, for the JSON around it.
 	bundlePlanEntryOverhead = 64
@@ -50,6 +57,16 @@ const (
 // BundleErrNotImportable: export built a bundle an import would reject (a
 // field over an import bound, an ID with surrounding spaces); 422.
 const BundleErrNotImportable = "bundle_not_importable"
+
+// BundleErrLimitExceeded: an export or import preview is over a field, count
+// or response bound other than the 64 MiB bundle size (which stays
+// bundle_too_large); the message names the bound; 413.
+const BundleErrLimitExceeded = "bundle_limit_exceeded"
+
+// BundleImportMaxPlanResponseBytes caps the encoded import plan (the preview
+// response, and the plan a blocked commit returns). The commit result lists
+// a subset of it. A larger plan is refused before anything is written.
+const BundleImportMaxPlanResponseBytes = 4 << 20
 
 // bundleQuote quotes s for an error message, truncated so a rejected
 // over-long value is not echoed back whole.
@@ -102,7 +119,10 @@ func BundleFieldSizeError(b Bundle) string {
 		}
 	}
 	for _, v := range b.Assets.MCPServers {
-		if msg := first(over("MCP key", v.Key, BundleImportMaxIDBytes), BundleMCPFieldsError(v)); msg != "" {
+		if msg := first(over("MCP key", v.Key, BundleImportMaxIDBytes),
+			over("the authType of MCP server "+bundleQuote(BundleMCPID(v))+":", v.AuthType, BundleImportMaxMCPAuthBytes),
+			over("the credentialKind of MCP server "+bundleQuote(BundleMCPID(v))+":", v.CredentialKind, BundleImportMaxMCPAuthBytes),
+			BundleMCPFieldsError(v)); msg != "" {
 			return msg
 		}
 	}
@@ -253,8 +273,25 @@ func bundleMCPExpandedError(v MCPServerDefinition, secrets map[string]string) st
 // requirements and warnings reach BundleImportMaxPlanTextBytes in total the
 // rest of each list is replaced by one line saying how many were left out.
 // An item keeps its status, so a plan that is not OK stays not OK.
+//
+// The MCP credential lines, which the planner derives from the servers and
+// which say where a saved credential is sent, come first and are never cut
+// or dropped (capCredentialLines bounds them separately), so neither
+// untrusted manifest requirements nor long fields can push them out.
 func capPlanText(plan *BundleImportPlan) {
+	var creds, others []BundleRequirement
+	for _, req := range plan.Requirements {
+		if req.AssetType == BundleAssetMCP && req.Kind == BundleRequirementMCPCredential {
+			creds = append(creds, req)
+		} else {
+			others = append(others, req)
+		}
+	}
+	creds = capCredentialLines(creds)
 	budget := BundleImportMaxPlanTextBytes
+	for _, req := range creds {
+		budget -= len(req.Detail) + bundlePlanEntryOverhead
+	}
 	take := func(s string) bool {
 		cost := len(s) + bundlePlanEntryOverhead
 		if cost > budget {
@@ -277,22 +314,65 @@ func capPlanText(plan *BundleImportPlan) {
 			}
 		}
 	}
-	for j := range plan.Requirements {
-		plan.Requirements[j].Detail = bundleTruncateBytes(plan.Requirements[j].Detail, BundleImportMaxMessageBytes)
-		if !take(plan.Requirements[j].Detail) {
-			left := len(plan.Requirements) - j
-			first := plan.Requirements[j]
-			plan.Requirements = append(plan.Requirements[:j:j], BundleRequirement{Kind: first.Kind, AssetType: first.AssetType, AssetID: first.AssetID,
+	for j := range others {
+		others[j].Detail = bundleTruncateBytes(others[j].Detail, BundleImportMaxMessageBytes)
+		if !take(others[j].Detail) {
+			left := len(others) - j
+			first := others[j]
+			others = append(others[:j:j], BundleRequirement{Kind: first.Kind, AssetType: first.AssetType, AssetID: first.AssetID,
 				Detail: omitted(left, "requirements")})
 			break
 		}
 	}
+	plan.Requirements = append(make([]BundleRequirement, 0, len(creds)+len(others)), creds...)
+	plan.Requirements = append(plan.Requirements, others...)
 	for j := range plan.Warnings {
 		if !take(plan.Warnings[j]) {
 			plan.Warnings = append(plan.Warnings[:j:j], omitted(len(plan.Warnings)-j, "warnings"))
 			break
 		}
 	}
+}
+
+// capCredentialLines bounds the MCP credential lines of a plan without
+// losing where a credential goes. Each line is short by construction
+// (bundleMCPCredentialRequirements truncates every part of it). When the
+// lines together are over BundleImportMaxCredentialTextBytes, each server
+// keeps its first line, which names the destination, plus one line saying
+// how many more of its credentials are sent there. Every server with a
+// credential line keeps one.
+func capCredentialLines(creds []BundleRequirement) []BundleRequirement {
+	total := 0
+	for _, req := range creds {
+		total += len(req.Detail) + bundlePlanEntryOverhead
+	}
+	if total <= BundleImportMaxCredentialTextBytes {
+		return creds
+	}
+	type server struct{ assetType, id string }
+	var order []server
+	first := map[server]BundleRequirement{}
+	more := map[server]int{}
+	for _, req := range creds {
+		key := server{req.AssetType, req.AssetID}
+		if _, seen := first[key]; !seen {
+			first[key] = req
+			order = append(order, key)
+			continue
+		}
+		more[key]++
+	}
+	out := make([]BundleRequirement, 0, 2*len(order))
+	for _, key := range order {
+		out = append(out, first[key])
+		if n := more[key]; n > 0 {
+			req := first[key]
+			req.Detail = fmt.Sprintf("%d more credential lines of this MCP server left out (the credential text of a preview is limited to %d bytes); they are sent to the same destination",
+				n, BundleImportMaxCredentialTextBytes)
+			out = append(out, req)
+		}
+	}
+	return out
 }
 
 // bundleTruncateBytes shortens s to at most n bytes (plus the cut mark)

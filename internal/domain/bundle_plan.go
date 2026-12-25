@@ -83,6 +83,11 @@ const (
 	// bundleMCPDestinationMaxRunes truncates the destination in requirement
 	// text.
 	bundleMCPDestinationMaxRunes = 200
+	// bundleMCPCredentialPartRunes truncates the authType, credentialKind,
+	// field name and secret name in a credential line. With the destination
+	// cut at bundleMCPDestinationMaxRunes a line stays well under
+	// BundleImportMaxMessageBytes, so the destination is never cut off.
+	bundleMCPCredentialPartRunes = 64
 )
 
 // BundleRequirementSecret: a bundle secret was not provided, so the MCP
@@ -592,7 +597,14 @@ func ResolveBundleSecrets(server *MCPServerDefinition, bundleID string, bindings
 				missing = append(missing, ref)
 				return ""
 			})
-			if unresolved || strings.Contains(out, "${bundle-secret:") {
+			if leftover := bundleUnresolvablePlaceholders(out); len(leftover) > 0 {
+				// A placeholder the pattern does not accept (a hand-made
+				// ref with characters outside it) is never resolved:
+				// report it as missing too, never store it.
+				missing = append(missing, leftover...)
+				unresolved = true
+			}
+			if unresolved {
 				delete(values, name)
 				continue
 			}
@@ -603,6 +615,28 @@ func ResolveBundleSecrets(server *MCPServerDefinition, bundleID string, bindings
 	resolve("environment", server.Environment)
 	sort.Strings(missing)
 	return slices.Compact(missing) // a ref used more than once is missing once
+}
+
+// bundleLoosePlaceholder finds any ${bundle-secret:...} text, also one whose
+// ref the placeholder pattern does not accept or that has no closing brace.
+var bundleLoosePlaceholder = regexp.MustCompile(`\$\{bundle-secret:([^}]*)\}?`)
+
+// bundleUnresolvablePlaceholders lists, by ref (truncated for messages), the
+// ${bundle-secret: text left in value after the valid placeholders were
+// replaced; "(empty)" stands for an empty ref.
+func bundleUnresolvablePlaceholders(value string) []string {
+	if !strings.Contains(value, "${bundle-secret:") {
+		return nil
+	}
+	var out []string
+	for _, m := range bundleLoosePlaceholder.FindAllStringSubmatch(value, -1) {
+		ref := m[1]
+		if ref == "" {
+			ref = "(empty)"
+		}
+		out = append(out, bundleTruncateRunes(ref, bundleMCPCredentialPartRunes))
+	}
+	return out
 }
 
 // unboundBundleSecrets lists the placeholders of a bundle MCP server that the
@@ -1355,9 +1389,9 @@ func bundleMCPCredentialRequirements(v MCPServerDefinition) []BundleRequirement 
 	}
 	var out []BundleRequirement
 	if auth := strings.TrimSpace(v.AuthType); auth != "" {
-		detail := "authType " + auth
+		detail := "authType " + bundleTruncateRunes(auth, bundleMCPCredentialPartRunes)
 		if kind := strings.TrimSpace(v.CredentialKind); kind != "" {
-			detail += ", credentialKind " + kind
+			detail += ", credentialKind " + bundleTruncateRunes(kind, bundleMCPCredentialPartRunes)
 		}
 		out = append(out, req(detail+": the run owner's saved credential is sent to "+dest))
 	}
@@ -1388,7 +1422,7 @@ func bundleMCPCredentialRequirements(v MCPServerDefinition) []BundleRequirement 
 				}
 				lines++
 				out = append(out, req(fmt.Sprintf("%s.%s uses the saved secret %s, which is sent to %s",
-					use.field, bundleTruncateRunes(use.name, bundleMCPDestinationMaxRunes), bundleTruncateRunes(use.secret, bundleMCPDestinationMaxRunes), dest)))
+					use.field, bundleTruncateRunes(use.name, bundleMCPCredentialPartRunes), bundleTruncateRunes(use.secret, bundleMCPCredentialPartRunes), dest)))
 			}
 		}
 	}

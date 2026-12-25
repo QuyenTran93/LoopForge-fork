@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"slices"
@@ -55,6 +56,9 @@ var bundleImportBodyReadTimeout = 2 * time.Minute
 // happens after every slot is released, so a client that does not read its
 // response only holds its own connection, and not for long.
 var bundleImportResponseWriteTimeout = 2 * time.Minute
+
+// bundleImportMaxPlanResponse caps the encoded plan (a variable for tests).
+var bundleImportMaxPlanResponse = domain.BundleImportMaxPlanResponseBytes
 
 // acquireBundleImport waits, at most bundleImportSlotWait, for an import
 // slot. It is called after the body was read and access to the target was
@@ -352,10 +356,23 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context, importRelease *func())
 	var body bundleImportBody
 	setBundleImportDeadline(c, true, time.Now().Add(bundleImportBodyReadTimeout))
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, bundleImportBodyLimit)
-	err := json.NewDecoder(c.Request.Body).Decode(&body)
+	dec := json.NewDecoder(c.Request.Body)
+	err := dec.Decode(&body)
+	if err == nil {
+		// Read the body to its end under the deadline: a client that
+		// declared more bytes than it sends must not make net/http wait
+		// for them without a deadline after this handler is done.
+		if _, tail := dec.Token(); tail != io.EOF {
+			if tail == nil {
+				tail = errors.New("unexpected data after the JSON object")
+			}
+			err = tail
+		}
+	}
 	if err != nil {
 		// The read deadline stays set: net/http drains or closes the rest of
 		// a stalled body before the error is sent, and must not wait on it.
+		// It is cleared only once the body was read to its end.
 		var limit *http.MaxBytesError
 		if errors.As(err, &limit) {
 			bundleError(c, http.StatusRequestEntityTooLarge, bundleTooLarge())
@@ -478,7 +495,32 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context, importRelease *func())
 			_ = validateCatalogAgentExecutor(&plan.Writes.Agents[i].Def)
 		}
 	}
+	// Bound the response: the plan is sent after the slots are released,
+	// so its size, not a slot, is what an unread response holds.
+	if n := bundleEncodedSize(plan); n > bundleImportMaxPlanResponse {
+		bundleError(c, http.StatusRequestEntityTooLarge, &domain.BundleError{Code: domain.BundleErrLimitExceeded,
+			Message: fmt.Sprintf("the import preview of this bundle would be %d bytes, more than the %d a preview may be; import fewer assets per bundle",
+				n, bundleImportMaxPlanResponse)})
+		return req, domain.BundleImportPlan{}, false
+	}
 	return req, plan, true
+}
+
+// bundleEncodedSize is the length of v encoded as a JSON response, counted
+// without keeping the encoding.
+func bundleEncodedSize(v any) int {
+	var n byteCounter
+	if err := json.NewEncoder(&n).Encode(v); err != nil {
+		return 0
+	}
+	return int(n)
+}
+
+type byteCounter int
+
+func (n *byteCounter) Write(p []byte) (int, error) {
+	*n += byteCounter(len(p))
+	return len(p), nil
 }
 
 // bundleSharerName is the name a LOOP save records as the sharer: the

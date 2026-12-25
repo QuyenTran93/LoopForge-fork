@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -16,6 +18,42 @@ import (
 func BundleSecretPlaceholder(ref string) string { return "${bundle-secret:" + ref + "}" }
 
 var bundleSecretPlaceholder = regexp.MustCompile(`\$\{bundle-secret:[A-Za-z0-9_.\-]+\}`)
+
+// bundleSecretRefSafe matches a ref the placeholder pattern accepts.
+var bundleSecretRefSafe = regexp.MustCompile(`^[A-Za-z0-9_.\-]+$`)
+
+// bundleSecretRefMaxBytes keeps a generated ref well under the import's
+// BundleImportMaxIDBytes.
+const bundleSecretRefMaxBytes = 160
+
+// BundleSecretRefFor builds the ref of the secret that replaces the value of
+// an MCP header or environment entry: <bundle id>.<field>.<name>. When that
+// has a character the placeholder pattern does not accept (a non-ASCII MCP
+// ID, an environment name such as A+B) or is too long, each such character
+// becomes '-' and a hash of the full ref is appended, so the placeholder is
+// always resolvable on import and two entries never share a ref. The
+// manifest keeps the real asset ID, field and name.
+func BundleSecretRefFor(bundleID, field, name string) string {
+	raw := bundleID + "." + field + "." + name
+	if len(raw) <= bundleSecretRefMaxBytes && bundleSecretRefSafe.MatchString(raw) {
+		return raw
+	}
+	var b strings.Builder
+	for _, r := range raw {
+		switch {
+		case r < utf8.RuneSelf && bundleSecretRefSafe.MatchString(string(r)):
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	safe := b.String()
+	if len(safe) > bundleSecretRefMaxBytes-17 {
+		safe = safe[:bundleSecretRefMaxBytes-17]
+	}
+	sum := sha256.Sum256([]byte(raw))
+	return safe + "-" + hex.EncodeToString(sum[:8])
+}
 
 // SanitizeWorkflowForBundle returns a copy of a LOOP without project, owner,
 // sharing, runtime and per-instance fields, plus the requirements for the
@@ -136,7 +174,7 @@ func SanitizeSkillForBundle(v SkillDefinition) SkillDefinition {
 
 // SanitizeMCPForBundle returns a copy of an MCP server keyed by its bundle ID,
 // without project/owner/scope. Literal header and environment values become
-// ${bundle-secret:<key>.<field>.<NAME>} placeholders listed as secrets;
+// ${bundle-secret:<ref>} placeholders (BundleSecretRefFor) listed as secrets;
 // ${secret:NAME} platform references stay as they are.
 func SanitizeMCPForBundle(v MCPServerDefinition) (MCPServerDefinition, []BundleSecretRef, []BundleRequirement) {
 	server := cloneBundleValue(v)
@@ -160,7 +198,7 @@ func SanitizeMCPForBundle(v MCPServerDefinition) (MCPServerDefinition, []BundleS
 			if strings.TrimSpace(value) == "" || mcpSecretReference.MatchString(value) {
 				continue
 			}
-			ref := server.ID + "." + field + "." + name
+			ref := BundleSecretRefFor(server.ID, field, name)
 			hint := ""
 			if strings.HasPrefix(value, "Bearer ") {
 				hint = "Bearer token"

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"regexp"
 	"sort"
 	"strconv"
@@ -342,8 +343,10 @@ func bundleScanRoom(limit, found int) int {
 	return max(limit-found, 1)
 }
 
-// bundleScanCheckLines is how often (in lines) scanBundleText checks ctx.
-const bundleScanCheckLines = 4096
+// bundleScanCheckBytes is how much text (bytes of lines scanned) the scan
+// reads between two checks of ctx, so the time between checks stays bounded
+// whatever the line lengths are.
+const bundleScanCheckBytes = 256 << 10
 
 func scanBundleText(ref BundleItemRef, field, text string) []BundleSecretFinding {
 	return scanBundleTextLimit(context.Background(), ref, field, text, 0)
@@ -355,14 +358,18 @@ func scanBundleTextLimit(ctx context.Context, ref BundleItemRef, field, text str
 	text = bundleSecretPlaceholder.ReplaceAllString(text, "")
 	multiline := strings.Contains(text, "\n")
 	var out []BundleSecretFinding
+	scanned := 0 // bytes scanned since the last ctx check
 	i := -1
 	for line := range strings.SplitSeq(text, "\n") {
 		i++
 		if limit > 0 && len(out) >= limit {
 			break
 		}
-		if i%bundleScanCheckLines == bundleScanCheckLines-1 && ctx.Err() != nil {
-			break
+		if scanned += (len(line) + 1) * len(bundleSecretPatterns); scanned >= bundleScanCheckBytes {
+			scanned = 0
+			if ctx.Err() != nil {
+				break
+			}
 		}
 		kind, cancelled := bundleScanLine(ctx, line)
 		if cancelled {
@@ -380,45 +387,82 @@ func scanBundleTextLimit(ctx context.Context, ref BundleItemRef, field, text str
 	return out
 }
 
-// bundleScanChunkBytes / bundleScanChunkOverlap bound the work done between
-// two cancellation checks on one long line: a line over bundleScanChunkBytes
-// is scanned in chunks that overlap by bundleScanChunkOverlap, which is far
-// longer than the shortest match of any pattern.
-const (
-	bundleScanChunkBytes   = 1 << 20
-	bundleScanChunkOverlap = 64 << 10
-)
+// bundleScanLongLine is the line length above which a pattern reads the line
+// through bundleScanReader, which checks ctx as it goes: one regexp call on a
+// long line would otherwise run to its end after a cancel.
+const bundleScanLongLine = 1 << 20
 
 // bundleScanLine returns the kind of the first pattern matching line, or ""
-// when none does. A long line is scanned in overlapping chunks and ctx is
-// checked before each pattern and chunk, so a cancel stops the scan promptly.
+// when none does. A long line is matched through a reader that checks ctx
+// every bundleScanCheckBytes, with the same leftmost match as on the string,
+// so the result does not depend on the line length.
 func bundleScanLine(ctx context.Context, line string) (kind string, cancelled bool) {
-	long := len(line) > bundleScanChunkBytes
+	long := len(line) > bundleScanLongLine
 	for _, p := range bundleSecretPatterns {
 		if !long {
-			if bundleScanMatch(p, line) {
+			if bundleScanMatch(p, p.re.FindStringSubmatch(line)) {
 				return p.kind, false
 			}
 			continue
 		}
-		for start := 0; start < len(line); start += bundleScanChunkBytes - bundleScanChunkOverlap {
-			if ctx.Err() != nil {
-				return "", true
-			}
-			end := min(start+bundleScanChunkBytes, len(line))
-			if bundleScanMatch(p, line[start:end]) {
-				return p.kind, false
-			}
-			if end == len(line) {
-				break
-			}
+		if ctx.Err() != nil {
+			return "", true
+		}
+		r := &bundleScanReader{ctx: ctx, r: strings.NewReader(line)}
+		loc := p.re.FindReaderSubmatchIndex(r)
+		if r.cancelled {
+			return "", true
+		}
+		if bundleScanMatch(p, bundleScanSubmatches(line, loc)) {
+			return p.kind, false
 		}
 	}
 	return "", false
 }
 
-func bundleScanMatch(p bundleSecretPattern, text string) bool {
-	m := p.re.FindStringSubmatch(text)
+// bundleScanSubmatches turns the indexes of FindReaderSubmatchIndex into the
+// strings FindStringSubmatch returns.
+func bundleScanSubmatches(line string, loc []int) []string {
+	if loc == nil {
+		return nil
+	}
+	m := make([]string, len(loc)/2)
+	for i := range m {
+		if start, end := loc[2*i], loc[2*i+1]; start >= 0 {
+			m[i] = line[start:end]
+		}
+	}
+	return m
+}
+
+// bundleScanReader reads a line rune by rune for a regexp and ends the input
+// once ctx is done, checking it every bundleScanCheckBytes bytes read.
+type bundleScanReader struct {
+	ctx       context.Context
+	r         *strings.Reader
+	read      int
+	cancelled bool
+}
+
+func (r *bundleScanReader) ReadRune() (rune, int, error) {
+	if r.cancelled {
+		return 0, 0, io.EOF
+	}
+	if r.read >= bundleScanCheckBytes {
+		r.read = 0
+		if r.ctx.Err() != nil {
+			r.cancelled = true
+			return 0, 0, io.EOF
+		}
+	}
+	c, size, err := r.r.ReadRune()
+	r.read += size
+	return c, size, err
+}
+
+// bundleScanMatch reports whether the submatches m of pattern p (nil: no
+// match) are a literal credential.
+func bundleScanMatch(p bundleSecretPattern, m []string) bool {
 	switch {
 	case m == nil:
 		return false

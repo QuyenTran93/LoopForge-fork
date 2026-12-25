@@ -903,8 +903,12 @@ func (p *bundlePlanner) classify(ref BundleItemRef) {
 			reason("ID %q is not a valid ID; rename it", ref.ID)
 		}
 	}
+	// A skip of a template ID resolves to the stored asset only when the
+	// target project sees it; otherwise run time falls back to the template
+	// (GenericRuleByID and friends).
+	storedSkip := item.Status == BundleImportSkip && (!reserved || p.state.Available[ref])
 	if ref.Type != BundleAssetMCP && exists && existing.ID != "" &&
-		(item.Status == BundleImportOverwrite || item.Status == BundleImportSkip) {
+		(item.Status == BundleImportOverwrite || storedSkip) {
 		// The ID column compares case-insensitively, so the stored asset may
 		// spell the ID differently: an overwrite keeps the stored ID and a
 		// skip points references at it.
@@ -1301,8 +1305,10 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 			if _, in := p.index[dep]; in {
 				continue
 			}
-			if _, stored := p.state.Existing[dep]; !stored && p.state.TemplateIDs[dep] != "" {
-				ids[dep] = p.state.TemplateIDs[dep] // a template outside the bundle
+			// A stored asset the target project cannot see does not resolve
+			// at run time: the template does, by its exact ID.
+			if tid := p.state.TemplateIDs[dep]; tid != "" && !p.state.Available[dep] {
+				ids[dep] = tid // a template outside the bundle
 			}
 		}
 	}

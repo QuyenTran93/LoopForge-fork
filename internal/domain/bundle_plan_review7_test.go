@@ -131,12 +131,12 @@ func TestScanBundleTextStopsOnCancelWithinLongLine(t *testing.T) {
 	}
 }
 
-// Review 28a25e8d F12: chunked scanning still finds secrets anywhere in a
-// long line, including one that straddles a chunk boundary.
+// Review 28a25e8d F12: scanning a long line still finds secrets anywhere in
+// it, including around the long-line threshold.
 func TestScanBundleTextFindsSecretsInLongLine(t *testing.T) {
 	token := "ghp_" + strings.Repeat("A", 36)
-	for _, at := range []int{0, bundleScanChunkBytes - 10, 3*bundleScanChunkBytes + 7} {
-		line := strings.Repeat(" ", at) + token + strings.Repeat(" ", 2*bundleScanChunkBytes)
+	for _, at := range []int{0, bundleScanLongLine - 10, 3*bundleScanLongLine + 7} {
+		line := strings.Repeat(" ", at) + token + strings.Repeat(" ", 2*bundleScanLongLine)
 		got := scanBundleTextLimit(context.Background(), BundleItemRef{BundleAssetRule, "r1"}, "content", line, 0)
 		if len(got) != 1 || got[0].Kind != "github-token" {
 			t.Fatalf("token at %d: findings = %+v", at, got)

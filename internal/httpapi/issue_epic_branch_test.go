@@ -748,3 +748,70 @@ func TestEpicBranchesEnabledFromEnv(t *testing.T) { // review-auto f1
 		}
 	}
 }
+
+func TestEpicBranchStaleFormKeepsEpicBranchAfterPrefixChange(t *testing.T) { // review-auto 4231d706 f1
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	stub.reset()
+	// The repository prefix changes after the epic branch was recorded.
+	if err := st.PutRepository(domain.Repository{ID: "epic-api", ProjectID: "platform", Name: "api", DefaultBranch: "main", WorkBranchNaming: &domain.WorkBranchNaming{Mode: domain.WorkBranchNamingPrefix, Prefix: "epic/"}}); err != nil {
+		t.Fatal(err)
+	}
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "stale form", "repositoryIds": []string{"epic-api"}, "baseBranch": "", "repositoryBranches": map[string]string{}}, http.StatusOK)
+	stored, _ := st.Issue(parent.ID)
+	if stored.RepositoryBranches["epic-api"] != want || stored.BaseBranch != want || got.BaseBranch != want {
+		t.Fatalf("prefix change let a stale form erase the epic branch: %+v", stored)
+	}
+	if len(stub.calls) != 0 {
+		t.Fatalf("recorded epic branch must not be pushed again: %+v", stub.calls)
+	}
+}
+
+func TestEpicBranchOwnershipRecheckedWhenRecording(t *testing.T) { // review-auto 4231d706 f4
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	// Another epic records the same branch while this save runs git.
+	stub.during = func(string) {
+		owner := domain.Issue{ID: "racing-epic", ProjectID: "platform", Title: "racing epic", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local", RepositoryIDs: []string{"epic-api"}, RepositoryID: "epic-api", RepositoryBranches: map[string]string{"epic-api": want}, BaseBranch: want}
+		if err := st.PutIssue(owner); err != nil {
+			t.Error(err)
+		}
+	}
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	if stored, _ := st.Issue(parent.ID); stored.WorkBranchForRepository("epic-api") != "" {
+		t.Fatalf("branch recorded by another epic meanwhile was shared: %+v", stored.RepositoryBranches)
+	}
+	found := false
+	for _, w := range got.Warnings {
+		if strings.Contains(w, "racing epic") && strings.Contains(w, want) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected a warning naming the racing owner: %+v", got.Warnings)
+	}
+}
+
+func TestEpicBranchRecordingResetsClarifySession(t *testing.T) { // review-auto 4231d706 f5
+	st, h, _ := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	if _, err := st.PatchIssue(parent.ID, func(issue *domain.Issue) error {
+		issue.Clarification.SessionID = "clarify-session"
+		issue.Clarification.SessionUserID = 7
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A child save records the parent's epic branch through storeEpicBranches only.
+	saveEpicIssue(t, h, map[string]any{"projectId": "platform", "title": "child", "parentId": parent.ID}, http.StatusOK)
+	stored, _ := st.Issue(parent.ID)
+	if stored.WorkBranchForRepository("epic-api") == "" {
+		t.Fatalf("epic branch was not recorded: %+v", stored)
+	}
+	if stored.Clarification.SessionID != "" || stored.Clarification.SessionUserID != 0 {
+		t.Fatalf("recording an epic branch must reset the clarify session: %+v", stored.Clarification)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -78,6 +79,28 @@ func epicIssueFinished(issue domain.Issue) bool {
 	return issue.Completed() || strings.EqualFold(strings.TrimSpace(issue.Status), "cancelled") || issue.GongfengClosed() || issue.TrackerClosed()
 }
 
+// newEpicBranchScope loads the issues and repositories used for epic branch
+// ownership checks.
+func (h issuesHandlers) newEpicBranchScope() *epicBranchScope {
+	defaults := map[string]string{}
+	return &epicBranchScope{issues: h.repo.Issues(), repositories: h.repo.Repositories(), boundRepositoryIDs: func(issue domain.Issue) []string {
+		if ids := issue.EffectiveRepositoryIDs(); len(ids) > 0 {
+			return ids
+		}
+		id, ok := defaults[issue.ProjectID]
+		if !ok {
+			if project, found := h.repo.Project(issue.ProjectID); found {
+				id = strings.TrimSpace(project.DefaultRepositoryID)
+			}
+			defaults[issue.ProjectID] = id
+		}
+		if id == "" {
+			return nil
+		}
+		return []string{id}
+	}}
+}
+
 func (p epicBranchPlan) empty() bool { return len(p.own) == 0 && len(p.parent) == 0 }
 
 // planEpicBranches validates the epic branch names of v (when v has children)
@@ -96,23 +119,7 @@ func (h issuesHandlers) planEpicBranches(v domain.Issue) (epicBranchPlan, error)
 	var scope *epicBranchScope
 	loadScope := func() *epicBranchScope {
 		if scope == nil {
-			defaults := map[string]string{}
-			scope = &epicBranchScope{issues: h.repo.Issues(), repositories: h.repo.Repositories(), boundRepositoryIDs: func(issue domain.Issue) []string {
-				if ids := issue.EffectiveRepositoryIDs(); len(ids) > 0 {
-					return ids
-				}
-				id, ok := defaults[issue.ProjectID]
-				if !ok {
-					if project, found := h.repo.Project(issue.ProjectID); found {
-						id = strings.TrimSpace(project.DefaultRepositoryID)
-					}
-					defaults[issue.ProjectID] = id
-				}
-				if id == "" {
-					return nil
-				}
-				return []string{id}
-			}}
+			scope = h.newEpicBranchScope()
 		}
 		return scope
 	}
@@ -173,13 +180,17 @@ func (h issuesHandlers) applyEpicBranches(c *gin.Context, plan epicBranchPlan, i
 		return added
 	}
 	if added := ensure(0, plan.own); len(added) > 0 {
-		if err := h.storeEpicBranches(c, issueID, added); err != nil {
+		skipped, err := h.storeEpicBranches(c, issueID, added)
+		warnings = append(warnings, skipped...)
+		if err != nil {
 			log.Printf("record epic branches on issue %s: %v", issueID, err)
 			warnings = append(warnings, fmt.Sprintf("Epic branches were created but could not be recorded on this issue: %s", epicBranchList(added)))
 		}
 	}
 	if added := ensure(len(plan.own), plan.parent); len(added) > 0 {
-		if err := h.storeEpicBranches(c, plan.parentID, added); err != nil {
+		skipped, err := h.storeEpicBranches(c, plan.parentID, added)
+		warnings = append(warnings, skipped...)
+		if err != nil {
 			log.Printf("record epic branches on parent issue %s: %v", plan.parentID, err)
 			warnings = append(warnings, fmt.Sprintf("Epic branches were created but could not be recorded on the parent issue: %s", epicBranchList(added)))
 		}
@@ -434,29 +445,62 @@ func (h issuesHandlers) recordIssueRepositoryBranches(issue *domain.Issue, added
 
 // storeEpicBranches records new epic branches on the stored issue without
 // overwriting fields or branches changed concurrently, and audits the change.
-func (h issuesHandlers) storeEpicBranches(c *gin.Context, issueID string, added map[string]string) error {
+// Ownership is checked again under the issue write lock: another epic may have
+// recorded the same branch on the same remote since the save was planned, and
+// such a branch is skipped with a warning instead of being shared. Recording a
+// branch resets the issue's clarification session, like any other branch edit.
+func (h issuesHandlers) storeEpicBranches(c *gin.Context, issueID string, added map[string]string) ([]string, error) {
+	var warnings []string
 	_, err := h.repo.PatchIssue(issueID, func(issue *domain.Issue) error {
+		warnings = nil
 		before := *issue
-		if !h.recordIssueRepositoryBranches(issue, added) {
+		scope := h.newEpicBranchScope()
+		owned := make(map[string]string, len(added))
+		for id, branch := range added {
+			repository, ok := h.repo.Repository(id)
+			if !ok {
+				repository = domain.Repository{ID: id, Name: id}
+			}
+			if owner, taken := epicBranchOwner(scope, *issue, repository, branch); taken {
+				ownerRef := "another issue"
+				if owner.ProjectID == issue.ProjectID {
+					ownerRef = fmt.Sprintf("issue #%d (%s)", owner.Number, owner.Title)
+				}
+				warnings = append(warnings, fmt.Sprintf("Repository %s: epic branch %s was recorded by %s meanwhile; it was not recorded for this epic", repository.Name, branch, ownerRef))
+				continue
+			}
+			owned[id] = branch
+		}
+		slices.Sort(warnings)
+		if !h.recordIssueRepositoryBranches(issue, owned) {
 			return errEpicBranchesUnchanged
 		}
+		h.invalidateIssueClarifySessionOnRepositoryChange(issue, before)
 		if detail, changes := issueChangeDetail(before, *issue); len(changes) != 0 {
 			h.recordIssueOperation(c, issue, "update", detail, changes...)
 		}
 		return nil
 	})
 	if errors.Is(err, errEpicBranchesUnchanged) {
-		return nil
+		return warnings, nil
 	}
-	return err
+	return warnings, err
+}
+
+// recordedEpicBranchName reports whether branch is an epic branch for number,
+// whatever work-branch prefix it was created with: the repository prefix may
+// have changed since the branch was recorded.
+func recordedEpicBranchName(number int, branch string) bool {
+	return number > 0 && strings.HasSuffix(strings.TrimSpace(branch), "epic-"+strconv.Itoa(number))
 }
 
 // keepRecordedEpicBranches restores the epic branches recorded on existing
 // that an edit leaves blank. The web form always resends the branches it
 // loaded, so a form opened before the epic branch was recorded would otherwise
 // erase it, and the next save would push it again even after it was deleted.
-// Only branches named exactly like existing's epic branch are kept; an
-// explicit different branch still replaces it.
+// Only branches named like an epic branch of existing are kept, whatever
+// prefix they were created with (the repository's work-branch prefix may have
+// changed since); an explicit different branch still replaces it.
 //
 // A blank branch is a deliberate clear, and is honored, only when the issue
 // has no children left (it is no longer an epic) or the request sets
@@ -478,11 +522,7 @@ func (h issuesHandlers) keepRecordedEpicBranches(v *domain.Issue, existing domai
 		if branch == "" {
 			continue
 		}
-		repository, ok := h.repo.Repository(id)
-		if !ok {
-			continue
-		}
-		if name, err := domain.EpicBranchName(existing.Number, repository); err == nil && name == branch {
+		if recordedEpicBranchName(existing.Number, branch) {
 			kept[id] = branch
 		}
 	}

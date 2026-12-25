@@ -2492,11 +2492,11 @@ paths:
               properties:
                 projectId: {type: string}
                 url: {type: string, description: TAPD story/bug/task detail URL or shared title and link; multiple different work items are rejected}
-                baseBranch: {type: string, description: Existing work branch to continue directly for a single repository; empty creates a new work branch from its configured main branch; omitted preserves the selection when reimporting with the same repositories}
+                baseBranch: {type: string, description: Existing work branch to continue directly for a single repository; empty creates a new work branch from its configured main branch; omitted preserves the selection when reimporting with the same repositories; a recorded epic branch left blank is kept (see repositoryBranches)}
                 repositoryBranches:
                   type: object
                   additionalProperties: {type: string}
-                  description: Existing work branches keyed by bound repository ID; overrides baseBranch. Empty or unlisted branches create new work branches from each repository's configured main branch. Omitted preserves selections for retained repositories on reimport; an empty object clears all selections.
+                  description: Existing work branches keyed by bound repository ID; overrides baseBranch. Empty or unlisted branches create new work branches from each repository's configured main branch. Omitted preserves selections for retained repositories on reimport; an empty object clears all selections, except recorded epic branches (AGENTFLOW_EPIC_BRANCHES enabled), which are kept with a response warning. Import has no clearEpicBranches option; to replace an epic branch set a different branch, and to clear it use an issue save (PUT /api/issues) with clearEpicBranches, which only sticks once the issue has no children.
                 workflowId: {type: string, description: LOOP to bind on import; omitted uses the project default requirement workflow}
                 repositoryId: {type: string, description: Primary repository; at least one of repositoryId or repositoryIds is required}
                 repositoryIds:
@@ -5567,6 +5567,9 @@ components:
                   syncTarget:
                     type: string
                     enum: [gongfeng, tapd]
+                  clearEpicBranches:
+                    type: boolean
+                    description: Only with AGENTFLOW_EPIC_BRANCHES enabled. Marks blank branches on an issue with children as a deliberate clear of its recorded epic branches. Without it, a recorded epic branch that the request leaves blank is kept and the response carries a warning; the empty-object clear of repositoryBranches does not apply to recorded epic branches. While the issue still has children, the same save ensures the epic branch again, so it is recorded again (and pushed again if it no longer exists on the remote); set a different branch to replace it instead.
     ChatClarify:
       required: true
       content:
@@ -5727,7 +5730,14 @@ components:
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Issue"
+            allOf:
+              - $ref: "#/components/schemas/Issue"
+              - type: object
+                properties:
+                  warnings:
+                    type: array
+                    items: {type: string}
+                    description: Non-fatal save warnings, present only when non-empty. With AGENTFLOW_EPIC_BRANCHES enabled they name each repository whose epic branch could not be created, verified or recorded, was owned by another issue, already existed, or was kept because the request left it blank.
     Workflow:
       description: Workflow definition
       content:
@@ -6736,7 +6746,7 @@ components:
         repositoryBranches:
           type: object
           additionalProperties: {type: string}
-          description: Existing work branches keyed by bound repository ID; overrides baseBranch. Empty or unlisted branches create new branches. Omitted preserves selections for retained repositories on edits; an empty object clears all selections.
+          description: Existing work branches keyed by bound repository ID; overrides baseBranch. Empty or unlisted branches create new branches. Omitted preserves selections for retained repositories on edits; an empty object clears all selections, except recorded epic branches, which need clearEpicBranches.
         latestTaskId:
           type: string
         automationState:

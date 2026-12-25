@@ -107,12 +107,22 @@ func (h issuesHandlers) importTAPD(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	// Explicit branches from the import form must not erase a recorded epic
+	// branch, just like an issue save.
+	restored := h.keepRecordedEpicBranches(&issue, previous, false, epicBranchClearHintTAPDImport)
 	h.invalidateIssueClarifySessionOnRepositoryChange(&issue, previous)
 	if err := h.repo.PutIssue(issue); err != nil {
 		respond(c, err)
 		return
 	}
 	stored, _ := h.repo.Issue(issue.ID)
+	if len(restored) > 0 {
+		c.JSON(http.StatusOK, struct {
+			domain.Issue
+			Warnings []string `json:"warnings"`
+		}{stored, restored})
+		return
+	}
 	c.JSON(http.StatusOK, stored)
 }
 
@@ -333,12 +343,24 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			c.JSON(400, map[string]string{"error": err.Error()})
 			return
 		}
+		var restoredEpicBranches []string
+		if found {
+			restoredEpicBranches = h.keepRecordedEpicBranches(&v, existing, req.ClearEpicBranches, epicBranchClearHintSave)
+		}
 		if !h.bindIssueRunner(c, &v, req.ExecutionRunnerID, existing, found) {
 			return
 		}
 		if found {
 			h.invalidateIssueClarifySessionOnRepositoryChange(&v, existing)
 		}
+		// Epic branch names are validated here, before any other write; the
+		// branches are only pushed and recorded once the issue is stored.
+		epicPlan, err := h.planEpicBranches(v)
+		if err != nil {
+			respond(c, err)
+			return
+		}
+		epicPlan.warnings = append(restoredEpicBranches, epicPlan.warnings...)
 		if strings.EqualFold(req.SyncTarget, "tapd") && v.Kind == "" {
 			v.Kind = "requirement"
 		}
@@ -371,10 +393,15 @@ func (h issuesHandlers) issues(c *gin.Context) {
 						respond(c, err)
 						return
 					}
+				}
+				// Epic branches are recorded before any urgent dispatch, so a
+				// dispatched child already sees its parent's epic branch.
+				saveWarnings := h.applyEpicBranches(c, epicPlan, stored.ID)
+				if stored.ID != "" {
 					stored, _ = h.repo.Issue(stored.ID)
 					h.applyIssuePriority(domain.Issue{}, false, stored)
 				}
-				h.writeIssueView(c, 200, stored)
+				h.writeIssueViewWithWarnings(c, 200, stored, saveWarnings)
 				return
 			case "", "local":
 				if v.Kind == "" {
@@ -408,7 +435,7 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			}
 		}
 		var invalid error
-		err := h.repo.PutIssueWithRelations(v, images, attachments, func(v *domain.Issue, projectIssues []domain.Issue) error {
+		err = h.repo.PutIssueWithRelations(v, images, attachments, func(v *domain.Issue, projectIssues []domain.Issue) error {
 			stored, found := domain.Issue{}, false
 			for _, other := range projectIssues {
 				if other.ID == v.ID {
@@ -428,9 +455,12 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			respond(c, err)
 			return
 		}
+		// Epic branches are recorded before any urgent dispatch, so a
+		// dispatched child already sees its parent's epic branch.
+		saveWarnings := h.applyEpicBranches(c, epicPlan, v.ID)
 		stored, _ := h.repo.Issue(v.ID)
 		h.applyIssuePriority(existing, found, stored)
-		h.writeIssueView(c, 200, stored)
+		h.writeIssueViewWithWarnings(c, 200, stored, saveWarnings)
 		return
 	}
 }

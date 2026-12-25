@@ -1,0 +1,586 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"agentflow/internal/domain"
+)
+
+// epicBranchSaveBudget caps the total git time one issue save spends on epic
+// branches; each repository is further bounded by the engine's own timeout.
+var epicBranchSaveBudget = 30 * time.Second
+
+// epicBranchesEnvVar turns epic branch creation on issue save on. It is off
+// by default until dispatch runs children on the epic branch (plan item D2):
+// before that, child work merges into the default branch, so a parent run on
+// a recorded epic branch would work on a stale branch missing that work.
+const epicBranchesEnvVar = "AGENTFLOW_EPIC_BRANCHES"
+
+// epicBranchesEnabledFromEnv reports whether AGENTFLOW_EPIC_BRANCHES enables
+// epic branches ("1", "true", "yes" or "on").
+func epicBranchesEnabledFromEnv(lookup func(string) string) bool {
+	switch strings.ToLower(strings.TrimSpace(lookup(epicBranchesEnvVar))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+// epicBranchConcurrency caps how many repositories one save runs git work for
+// at the same time.
+var epicBranchConcurrency = 8
+
+// ensureRemoteBranchFunc creates branch on repository's remote from the tip of
+// from with userID's credentials, reporting whether it was created.
+type ensureRemoteBranchFunc func(ctx context.Context, userID int64, repository domain.Repository, branch, from string) (bool, error)
+
+type epicBranchTarget struct {
+	repository domain.Repository
+	branch     string
+}
+
+// epicBranchPlan lists the epic branches a save still has to create and
+// record: on the saved issue itself when it has children, and on its parent
+// when it is a child.
+type epicBranchPlan struct {
+	own      []epicBranchTarget
+	parentID string
+	parent   []epicBranchTarget
+	// warnings report epic branches skipped while planning, e.g. because
+	// another epic already owns the same branch on the same remote.
+	warnings []string
+}
+
+// epicBranchScope holds the issues and repositories loaded once per save for
+// epic branch ownership checks.
+type epicBranchScope struct {
+	issues       []domain.Issue
+	repositories []domain.Repository
+	// boundRepositoryIDs resolves an issue's repositories, looking up each
+	// project's default repository at most once.
+	boundRepositoryIDs func(domain.Issue) []string
+}
+
+// epicIssueFinished reports an epic that is done, cancelled or closed on its
+// tracker; saving it must not push a new epic branch.
+func epicIssueFinished(issue domain.Issue) bool {
+	return issue.Completed() || strings.EqualFold(strings.TrimSpace(issue.Status), "cancelled") || issue.GongfengClosed() || issue.TrackerClosed()
+}
+
+// newEpicBranchScope loads the issues and repositories used for epic branch
+// ownership checks.
+func (h issuesHandlers) newEpicBranchScope() *epicBranchScope {
+	defaults := map[string]string{}
+	return &epicBranchScope{issues: h.repo.Issues(), repositories: h.repo.Repositories(), boundRepositoryIDs: func(issue domain.Issue) []string {
+		if ids := issue.EffectiveRepositoryIDs(); len(ids) > 0 {
+			return ids
+		}
+		id, ok := defaults[issue.ProjectID]
+		if !ok {
+			if project, found := h.repo.Project(issue.ProjectID); found {
+				id = strings.TrimSpace(project.DefaultRepositoryID)
+			}
+			defaults[issue.ProjectID] = id
+		}
+		if id == "" {
+			return nil
+		}
+		return []string{id}
+	}}
+}
+
+func (p epicBranchPlan) empty() bool { return len(p.own) == 0 && len(p.parent) == 0 }
+
+// planEpicBranches validates the epic branch names of v (when v has children)
+// and of v's parent (when v is a child) without touching any remote, so an
+// invalid or shared name fails the save before anything is pushed or stored.
+// Repositories that already have a recorded branch are skipped, so a deleted
+// epic branch is never recreated by a save.
+// Finished or cancelled epics get no new branch.
+func (h issuesHandlers) planEpicBranches(v domain.Issue) (epicBranchPlan, error) {
+	var plan epicBranchPlan
+	if !h.epicBranchesEnabled {
+		return plan, nil
+	}
+	// Issues and repositories are loaded once per save, and only when an
+	// epic branch is actually needed, for the ownership checks below.
+	var scope *epicBranchScope
+	loadScope := func() *epicBranchScope {
+		if scope == nil {
+			scope = h.newEpicBranchScope()
+			scope.issues = overlayPendingIssue(scope.issues, v)
+		}
+		return scope
+	}
+	if strings.TrimSpace(v.ID) != "" && !epicIssueFinished(v) && h.issueHasChildren(v) {
+		if stored, ok := h.repo.Issue(v.ID); ok && stored.Number > 0 {
+			targets, warnings, err := h.epicBranchTargets(loadScope, stored.Number, v)
+			if err != nil {
+				return epicBranchPlan{}, err
+			}
+			plan.own = targets
+			plan.warnings = append(plan.warnings, warnings...)
+		}
+	}
+	if parentID := strings.TrimSpace(v.ParentID); parentID != "" && parentID != v.ID {
+		if stored, ok := h.repo.Issue(parentID); ok && stored.Number > 0 && stored.ProjectID == v.ProjectID && !epicIssueFinished(stored) {
+			targets, warnings, err := h.epicBranchTargets(loadScope, stored.Number, stored)
+			if err != nil {
+				return epicBranchPlan{}, err
+			}
+			plan.parentID, plan.parent = stored.ID, targets
+			plan.warnings = append(plan.warnings, warnings...)
+		}
+	}
+	return plan, nil
+}
+
+// applyEpicBranches runs after the issue is stored: it makes sure each planned
+// epic branch exists on its remote and records it on the issue (issueID) or on
+// its parent with PatchIssue, keeping any branch recorded meanwhile. Remote and
+// storage failures never fail the save; they come back as warnings.
+func (h issuesHandlers) applyEpicBranches(c *gin.Context, plan epicBranchPlan, issueID string) []string {
+	if plan.empty() || h.ensureRemoteBranch == nil {
+		return plan.warnings
+	}
+	var userID int64
+	if user, ok := h.requestUser(c.Request, true); ok && user != nil {
+		userID = user.ID
+	}
+	warnings := slices.Clone(plan.warnings)
+	// The issue is already stored: a client disconnect must not abort the
+	// push, and the whole save gets one bounded budget for git work.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), epicBranchSaveBudget)
+	defer cancel()
+	// Repositories are handled concurrently, each bounded by the engine's
+	// per-repository timeout, so hanging remotes cannot use up the budget of
+	// healthy ones.
+	targets := append(slices.Clone(plan.own), plan.parent...)
+	results := h.ensureEpicBranchTargets(ctx, userID, targets)
+	ensure := func(offset int, targets []epicBranchTarget) map[string]string {
+		added := map[string]string{}
+		for i, target := range targets {
+			result := results[offset+i]
+			warnings = append(warnings, result.warnings...)
+			if result.ok {
+				added[target.repository.ID] = target.branch
+			}
+		}
+		return added
+	}
+	if added := ensure(0, plan.own); len(added) > 0 {
+		skipped, err := h.storeEpicBranches(c, issueID, added)
+		warnings = append(warnings, skipped...)
+		if err != nil {
+			log.Printf("record epic branches on issue %s: %v", issueID, err)
+			warnings = append(warnings, fmt.Sprintf("Epic branches were created but could not be recorded on this issue: %s", epicBranchList(added)))
+		}
+	}
+	if added := ensure(len(plan.own), plan.parent); len(added) > 0 {
+		skipped, err := h.storeEpicBranches(c, plan.parentID, added)
+		warnings = append(warnings, skipped...)
+		if err != nil {
+			log.Printf("record epic branches on parent issue %s: %v", plan.parentID, err)
+			warnings = append(warnings, fmt.Sprintf("Epic branches were created but could not be recorded on the parent issue: %s", epicBranchList(added)))
+		}
+	}
+	return warnings
+}
+
+type epicBranchResult struct {
+	ok       bool
+	warnings []string
+}
+
+// ensureEpicBranchTargets makes sure each target's epic branch exists on its
+// remote, running at most epicBranchConcurrency repositories at a time. A
+// target that cannot start before ctx ends is skipped with a warning.
+// Results keep the order of targets.
+func (h issuesHandlers) ensureEpicBranchTargets(ctx context.Context, userID int64, targets []epicBranchTarget) []epicBranchResult {
+	results := make([]epicBranchResult, len(targets))
+	limit := max(epicBranchConcurrency, 1)
+	slots := make(chan struct{}, limit)
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		repository := target.repository
+		skipped := epicBranchResult{warnings: []string{fmt.Sprintf("Repository %s: epic branch %s was skipped because the save ran out of time for git operations; it was not recorded", repository.Name, target.branch)}}
+		if ctx.Err() != nil {
+			results[i] = skipped
+			continue
+		}
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			results[i] = skipped
+			continue
+		}
+		if ctx.Err() != nil {
+			<-slots
+			results[i] = skipped
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			created, err := h.ensureRemoteBranch(ctx, userID, repository, target.branch, strings.TrimSpace(repository.DefaultBranch))
+			if err != nil {
+				log.Printf("ensure epic branch %s on repository %s: %v", target.branch, repository.ID, err)
+				reason := "remote unreachable or credentials missing"
+				if errors.Is(err, context.DeadlineExceeded) {
+					reason = "git operations timed out"
+				}
+				results[i] = epicBranchResult{warnings: []string{fmt.Sprintf("Repository %s: epic branch %s could not be created or verified on the remote (%s); it was not recorded", repository.Name, target.branch, reason)}}
+				return
+			}
+			result := epicBranchResult{ok: true}
+			if !created {
+				// Issue numbers are only unique per project and tracker
+				// issues reuse external numbers, so a branch that already
+				// exists may belong to another epic: record it, but say so.
+				result.warnings = []string{fmt.Sprintf("Repository %s: epic branch %s already existed on the remote and was recorded as is; check that it belongs to this epic", repository.Name, target.branch)}
+			}
+			results[i] = result
+		}()
+	}
+	wg.Wait()
+	return results
+}
+
+func epicBranchList(added map[string]string) string {
+	branches := make([]string, 0, len(added))
+	for _, branch := range added {
+		if !slices.Contains(branches, branch) {
+			branches = append(branches, branch)
+		}
+	}
+	slices.Sort(branches)
+	return strings.Join(branches, ", ")
+}
+
+func (h issuesHandlers) issueHasChildren(issue domain.Issue) bool {
+	for _, other := range h.repo.ProjectIssues(issue.ProjectID) {
+		if other.ID != issue.ID && strings.TrimSpace(other.ParentID) == issue.ID {
+			return true
+		}
+	}
+	return false
+}
+
+// epicBranchTargets lists the bound repositories of epic that have no branch
+// recorded yet, with their validated epic branch names. A repository whose
+// epic branch is already recorded by another issue on the same remote is
+// skipped with a warning, so two epics with the same number never share one
+// branch.
+func (h issuesHandlers) epicBranchTargets(loadScope func() *epicBranchScope, number int, epic domain.Issue) ([]epicBranchTarget, []string, error) {
+	// Older intake and tracker sync stored the repository default as
+	// BaseBranch; that is not an epic branch.
+	h.normalizeLegacyIssueBaseBranch(&epic)
+	var targets []epicBranchTarget
+	var warnings []string
+	for _, id := range h.issueBoundRepositoryIDs(epic) {
+		if epic.WorkBranchForRepository(id) != "" {
+			continue
+		}
+		repository, ok := h.repo.Repository(id)
+		if !ok || repository.ProjectID != epic.ProjectID {
+			continue
+		}
+		branch, err := domain.EpicBranchName(number, repository)
+		if err == nil && issueSharedBranch(branch, repository) {
+			err = fmt.Errorf("epic branch %s is a shared branch", branch)
+		}
+		if err != nil {
+			return nil, nil, HTTPError{Status: http.StatusBadRequest, Message: fmt.Sprintf("Repository %s: %v; adjust the repository work-branch prefix", repository.Name, err)}
+		}
+		targets = append(targets, epicBranchTarget{repository: repository, branch: branch})
+	}
+	if len(targets) == 0 {
+		return nil, nil, nil
+	}
+	scope := loadScope()
+	kept := targets[:0]
+	for _, target := range targets {
+		if owner, ok := epicBranchOwner(scope, epic, target.repository, target.branch); ok {
+			// Repositories and issues are project-scoped: only name an owner
+			// in the epic's own project, never one the user may not access.
+			ownerRef := "another issue"
+			if owner.ProjectID == epic.ProjectID {
+				ownerRef = fmt.Sprintf("issue #%d (%s)", owner.Number, owner.Title)
+			}
+			warnings = append(warnings, fmt.Sprintf("Repository %s: epic branch %s is already recorded by %s; it was not recorded for this epic", target.repository.Name, target.branch, ownerRef))
+			continue
+		}
+		kept = append(kept, target)
+	}
+	return kept, warnings, nil
+}
+
+// overlayPendingIssue replaces the stored copy of the issue being saved with
+// its pending version (or adds it when it is new). Planning runs before the
+// save, so the stored copy may still hold an old ParentID: an issue being
+// attached to an epic must count as that epic's child, not as a rival owner
+// of the epic branch.
+func overlayPendingIssue(issues []domain.Issue, pending domain.Issue) []domain.Issue {
+	out := make([]domain.Issue, 0, len(issues)+1)
+	replaced := false
+	for _, issue := range issues {
+		if pending.ID != "" && issue.ID == pending.ID {
+			out = append(out, pending)
+			replaced = true
+			continue
+		}
+		out = append(out, issue)
+	}
+	if !replaced {
+		out = append(out, pending)
+	}
+	return out
+}
+
+// epicBranchOwner finds another issue that already records branch on
+// repository or on any repository with the same remote. The epic's own
+// children are not owners: they build on the epic branch.
+func epicBranchOwner(scope *epicBranchScope, epic domain.Issue, repository domain.Repository, branch string) (domain.Issue, bool) {
+	key := repositoryRemoteKey(repository)
+	sameRemote := map[string]bool{repository.ID: true}
+	for _, other := range scope.repositories {
+		if key != "" && repositoryRemoteKey(other) == key {
+			sameRemote[other.ID] = true
+		}
+	}
+	for _, other := range scope.issues {
+		if other.ID == epic.ID || (epic.ID != "" && strings.TrimSpace(other.ParentID) == epic.ID) {
+			continue
+		}
+		for _, id := range scope.boundRepositoryIDs(other) {
+			if sameRemote[id] && other.WorkBranchForRepository(id) == branch {
+				return other, true
+			}
+		}
+	}
+	return domain.Issue{}, false
+}
+
+// repositoryRemoteKey normalizes a repository's remote so repositories bound
+// to the same remote in different projects compare equal, whatever form the
+// clone URL takes: https://host/org/repo.git, ssh://git@host:22/org/repo and
+// git@host:org/repo all give "host/org/repo". Scheme, user and port are
+// ignored (one host serves HTTPS and SSH on different ports); host and path
+// compare case-insensitively. Local paths are only cleaned.
+func repositoryRemoteKey(repository domain.Repository) string {
+	remote := strings.TrimSpace(repository.CloneURL)
+	if remote == "" {
+		remote = strings.TrimSpace(repository.LocalPath)
+	}
+	if remote == "" {
+		return ""
+	}
+	host, path := "", remote
+	if scheme, rest, ok := strings.Cut(remote, "://"); ok && scheme != "" && !strings.ContainsAny(scheme, "/\\") {
+		if strings.EqualFold(scheme, "file") {
+			path = rest
+		} else if u, err := url.Parse(remote); err == nil && u.Host != "" {
+			host, path = u.Hostname(), u.Path
+		} else {
+			authority, p, _ := strings.Cut(rest, "/")
+			host, path = authority, p
+		}
+	} else if authority, p, ok := strings.Cut(remote, ":"); ok && !strings.ContainsAny(authority, "/\\") && len(authority) > 1 {
+		// scp-like syntax: [user@]host:path. A one-letter "authority" is
+		// a Windows drive, not a host.
+		host, path = authority, p
+	}
+	if at := strings.LastIndex(host, "@"); at >= 0 {
+		host = host[at+1:]
+	}
+	if h, _, ok := strings.Cut(host, ":"); ok && !strings.HasPrefix(host, "[") {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	path = strings.TrimSuffix(strings.Trim(path, "/"), ".git")
+	path = strings.Trim(path, "/")
+	if host == "" {
+		return strings.ToLower(path)
+	}
+	return strings.ToLower(host + "/" + path)
+}
+
+func (h issuesHandlers) issueBoundRepositoryIDs(issue domain.Issue) []string {
+	ids := issue.EffectiveRepositoryIDs()
+	if len(ids) == 0 {
+		if project, ok := h.repo.Project(issue.ProjectID); ok && strings.TrimSpace(project.DefaultRepositoryID) != "" {
+			ids = []string{strings.TrimSpace(project.DefaultRepositoryID)}
+		}
+	}
+	return ids
+}
+
+// errEpicBranchesUnchanged skips the write when nothing new is recorded.
+var errEpicBranchesUnchanged = errors.New("epic branches unchanged")
+
+// recordIssueRepositoryBranches adds branches for bound repositories that have
+// none yet, keeping every recorded branch, and keeps BaseBranch in step for a
+// single repository. An issue bound only through the project default
+// repository gets that repository bound explicitly, so the recorded branch is
+// read back for the same repository it was created on.
+func (h issuesHandlers) recordIssueRepositoryBranches(issue *domain.Issue, added map[string]string) bool {
+	next := *issue
+	h.normalizeLegacyIssueBaseBranch(&next)
+	ids := h.issueBoundRepositoryIDs(next)
+	branches := make(map[string]string, len(ids))
+	changed := false
+	for _, id := range ids {
+		if branch := next.WorkBranchForRepository(id); branch != "" {
+			branches[id] = branch
+		} else if branch := added[id]; branch != "" {
+			branches[id] = branch
+			changed = true
+		}
+	}
+	if !changed {
+		return false
+	}
+	if len(next.EffectiveRepositoryIDs()) == 0 {
+		next.RepositoryIDs = ids
+		next.RepositoryID = ids[0]
+	}
+	next.RepositoryBranches = branches
+	next.BaseBranch = ""
+	if len(ids) == 1 {
+		next.BaseBranch = branches[ids[0]]
+	}
+	*issue = next
+	return true
+}
+
+// storeEpicBranches records new epic branches on the stored issue without
+// overwriting fields or branches changed concurrently, and audits the change.
+// Ownership is checked again under the issue write lock: another epic may have
+// recorded the same branch on the same remote since the save was planned, and
+// such a branch is skipped with a warning instead of being shared. Recording a
+// branch resets the issue's clarification session, like any other branch edit.
+func (h issuesHandlers) storeEpicBranches(c *gin.Context, issueID string, added map[string]string) ([]string, error) {
+	var warnings []string
+	_, err := h.repo.PatchIssue(issueID, func(issue *domain.Issue) error {
+		warnings = nil
+		before := *issue
+		scope := h.newEpicBranchScope()
+		owned := make(map[string]string, len(added))
+		for id, branch := range added {
+			repository, ok := h.repo.Repository(id)
+			if !ok {
+				repository = domain.Repository{ID: id, Name: id}
+			}
+			if owner, taken := epicBranchOwner(scope, *issue, repository, branch); taken {
+				ownerRef := "another issue"
+				if owner.ProjectID == issue.ProjectID {
+					ownerRef = fmt.Sprintf("issue #%d (%s)", owner.Number, owner.Title)
+				}
+				warnings = append(warnings, fmt.Sprintf("Repository %s: epic branch %s was recorded by %s meanwhile; it was not recorded for this epic", repository.Name, branch, ownerRef))
+				continue
+			}
+			owned[id] = branch
+		}
+		slices.Sort(warnings)
+		if !h.recordIssueRepositoryBranches(issue, owned) {
+			return errEpicBranchesUnchanged
+		}
+		h.invalidateIssueClarifySessionOnRepositoryChange(issue, before)
+		if detail, changes := issueChangeDetail(before, *issue); len(changes) != 0 {
+			h.recordIssueOperation(c, issue, "update", detail, changes...)
+		}
+		return nil
+	})
+	if errors.Is(err, errEpicBranchesUnchanged) {
+		return warnings, nil
+	}
+	return warnings, err
+}
+
+// recordedEpicBranchName reports whether branch is an epic branch for number,
+// whatever work-branch prefix it was created with: the repository prefix may
+// have changed since the branch was recorded.
+func recordedEpicBranchName(number int, branch string) bool {
+	return number > 0 && strings.HasSuffix(strings.TrimSpace(branch), "epic-"+strconv.Itoa(number))
+}
+
+// Hints for keepRecordedEpicBranches warnings. Clearing a recorded epic branch
+// only sticks once the issue has no children; while it still has children the
+// same save records (and if needed pushes) the epic branch again.
+const (
+	epicBranchClearHintSave       = "send clearEpicBranches: true to clear it (while the issue has children the save records the epic branch again; pick a different branch to replace it)"
+	epicBranchClearHintTAPDImport = "TAPD import cannot clear it; pick a different branch to replace it, or clear it with an issue save (PUT /api/issues) sending clearEpicBranches: true, which only sticks once the issue has no children"
+)
+
+// keepRecordedEpicBranches restores the epic branches recorded on existing
+// that an edit leaves blank. The web form always resends the branches it
+// loaded, so a form opened before the epic branch was recorded would otherwise
+// erase it, and the next save would push it again even after it was deleted.
+// Only branches named like an epic branch of existing are kept, whatever
+// prefix they were created with (the repository's work-branch prefix may have
+// changed since); an explicit different branch still replaces it.
+//
+// A blank branch is a deliberate clear, and is honored, only when the issue
+// has no children left (it is no longer an epic) or the request sets
+// clearEpicBranches. The client's updatedAt is not trusted for this: a form
+// can resend a refreshed updatedAt with the branches it loaded earlier.
+// Clearing an epic's branch restores automatic creation, so the save ensures
+// the epic branch again.
+//
+// It returns one save warning per branch the edit left blank and that was
+// restored, so the client learns why its blank branch came back. clearHint
+// tells the client how to clear it from the endpoint it called; an endpoint
+// without clearEpicBranches must not advise sending it.
+func (h issuesHandlers) keepRecordedEpicBranches(v *domain.Issue, existing domain.Issue, clear bool, clearHint string) []string {
+	if !h.epicBranchesEnabled || existing.Number <= 0 || clear {
+		return nil
+	}
+	if !h.issueHasChildren(*v) {
+		return nil
+	}
+	h.normalizeLegacyIssueBaseBranch(&existing)
+	kept := map[string]string{}
+	for _, id := range h.issueBoundRepositoryIDs(existing) {
+		branch := existing.WorkBranchForRepository(id)
+		if branch == "" {
+			continue
+		}
+		if recordedEpicBranchName(existing.Number, branch) {
+			kept[id] = branch
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	before := *v
+	h.normalizeLegacyIssueBaseBranch(&before)
+	if !h.recordIssueRepositoryBranches(v, kept) {
+		return nil
+	}
+	var warnings []string
+	for id, branch := range kept {
+		if before.WorkBranchForRepository(id) != "" || v.WorkBranchForRepository(id) != branch {
+			continue
+		}
+		name := id
+		if repository, ok := h.repo.Repository(id); ok && strings.TrimSpace(repository.Name) != "" {
+			name = repository.Name
+		}
+		warnings = append(warnings, fmt.Sprintf("Repository %s: epic branch %s was left blank and was kept; %s", name, branch, clearHint))
+	}
+	slices.Sort(warnings)
+	return warnings
+}

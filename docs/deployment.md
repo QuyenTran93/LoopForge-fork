@@ -471,6 +471,12 @@ When a command already has `--settings`, LoopForge writes the merged settings un
 
 For details about enterprise service addresses, see the [CodeBuddy identity documentation](https://www.codebuddy.ai/docs/cli/iam). Configure the model catalog with `AGENTFLOW_ASSISTANT_MODEL` and `AGENTFLOW_ASSISTANT_MODELS`. Roles can select a model independently.
 
+## Epic feature branches
+
+`AGENTFLOW_EPIC_BRANCHES` (default `false`) turns on epic branches. When it is `true` (`1`, `true`, `yes` or `on`), saving an issue that has children, or a child whose parent has no epic branch yet, makes sure `feature/epic-<number>` (or `<prefix>epic-<number>` with a repository work-branch prefix) exists on each bound repository's remote, created from the repository's main branch with the saving user's credentials, and records it in the parent's repository branches. Remote failures never fail the save; they are returned as `warnings` in the save response. A recorded epic branch is kept when an edit leaves it blank (the response warns about it); send `clearEpicBranches: true` with an issue save to clear it on purpose. Clearing only sticks once the issue has no children: while it still has children, the same save makes sure the epic branch exists again, so it is recorded again and pushed again if it was deleted from the remote. To use another branch, set that branch instead of clearing. TAPD import has no `clearEpicBranches` option; it keeps a recorded epic branch left blank and warns.
+
+Keep the flag off until child dispatch runs children on the epic branch (epic feature branch plan item D2). Before that, child work merges into the main branch, so a parent run on a recorded epic branch would miss it. Set the flag to the same value on every API instance; with Compose, set it in `.env`.
+
 ## Isolated container acceptance
 
 Asset evolution adds optional manual DDL and a separately applied product-template update. Follow the [asset evolution rollout instructions](api/evolution.md#l3-与部署): upgrade all execution instances and Runners together, start with project-private assets and repository-free document workflows, and keep L3 disabled initially. `AGENTFLOW_EVOLUTION_AUTO_ENABLED` defaults to false; a stored L3 policy does not override this deployment switch.

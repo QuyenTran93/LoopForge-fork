@@ -1,0 +1,847 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"agentflow/internal/domain"
+	"agentflow/internal/repo"
+)
+
+type epicBranchCall struct{ repositoryID, branch, from string }
+
+type epicBranchStub struct {
+	mu       sync.Mutex
+	calls    []epicBranchCall
+	existing map[string]bool  // repositoryID/branch already on the remote
+	fail     map[string]error // repositoryID -> error
+	created  []epicBranchCall
+	during   func(repositoryID string) // runs inside each git call
+	// withCtx runs inside each git call with its context; a non-nil error
+	// fails that call.
+	withCtx func(ctx context.Context, repositoryID string) error
+}
+
+func (s *epicBranchStub) ensure(ctx context.Context, _ int64, repository domain.Repository, branch, from string) (bool, error) {
+	call := epicBranchCall{repository.ID, branch, from}
+	s.mu.Lock()
+	s.calls = append(s.calls, call)
+	during, withCtx := s.during, s.withCtx
+	s.mu.Unlock()
+	// Hooks run unlocked: saves run repositories concurrently.
+	if during != nil {
+		during(repository.ID)
+	}
+	if withCtx != nil {
+		if err := withCtx(ctx, repository.ID); err != nil {
+			return false, err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.fail[repository.ID]; err != nil {
+		return false, err
+	}
+	if s.existing[repository.ID+"/"+branch] {
+		return false, nil
+	}
+	if s.existing == nil {
+		s.existing = map[string]bool{}
+	}
+	s.existing[repository.ID+"/"+branch] = true
+	s.created = append(s.created, call)
+	return true, nil
+}
+
+func (s *epicBranchStub) reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls, s.created = nil, nil
+}
+
+func newEpicBranchTestHandler(t *testing.T) (*repo.Store, http.Handler, *epicBranchStub) {
+	t.Helper()
+	st, router, stub, _ := newEpicBranchTestHandlerDeps(t)
+	return st, router, stub
+}
+
+func newEpicBranchTestHandlerDeps(t *testing.T) (*repo.Store, http.Handler, *epicBranchStub, *deps) {
+	t.Helper()
+	st, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	for _, r := range []domain.Repository{
+		{ID: "epic-api", ProjectID: "platform", Name: "api", DefaultBranch: "main"},
+		{ID: "epic-web", ProjectID: "platform", Name: "web", DefaultBranch: "develop"},
+		{ID: "epic-prefixed", ProjectID: "platform", Name: "prefixed", DefaultBranch: "main", WorkBranchNaming: &domain.WorkBranchNaming{Mode: domain.WorkBranchNamingPrefix, Prefix: "epic/"}},
+		{ID: "epic-ai", ProjectID: "platform", Name: "ai", DefaultBranch: "main", WorkBranchNaming: &domain.WorkBranchNaming{Mode: domain.WorkBranchNamingAI, ExecutorID: "codex", Model: "gpt"}},
+		{ID: "epic-shared", ProjectID: "platform", Name: "shared", DefaultBranch: "epic-1", WorkBranchNaming: &domain.WorkBranchNaming{Mode: domain.WorkBranchNamingPrefix}},
+	} {
+		if err := st.PutRepository(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stub := &epicBranchStub{}
+	d := &deps{repo: st, ensureRemoteBranch: stub.ensure, epicBranchesEnabled: true}
+	h := &issuesHandlers{deps: d}
+	router := gin.New()
+	router.Any("/api/issues", h.issues)
+	return st, router, stub, d
+}
+
+type epicIssueResponse struct {
+	domain.Issue
+	Warnings []string `json:"warnings"`
+}
+
+// putEpicFixture stores parent and child directly, bypassing the save hook.
+func putEpicFixture(t *testing.T, st *repo.Store, repositoryIDs []string, parentBranches map[string]string) domain.Issue {
+	t.Helper()
+	parent := domain.Issue{ID: "epic-parent", ProjectID: "platform", Title: "epic", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local", RepositoryIDs: repositoryIDs, RepositoryID: repositoryIDs[0], RepositoryBranches: parentBranches}
+	if len(repositoryIDs) == 1 && parentBranches != nil {
+		parent.BaseBranch = parentBranches[repositoryIDs[0]]
+	}
+	if err := st.PutIssue(parent); err != nil {
+		t.Fatal(err)
+	}
+	child := domain.Issue{ID: "epic-child", ProjectID: "platform", Title: "child", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local", ParentID: parent.ID}
+	if err := st.PutIssue(child); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := st.Issue(parent.ID)
+	if stored.Number <= 0 {
+		t.Fatalf("fixture parent has no number: %+v", stored)
+	}
+	return stored
+}
+
+func saveEpicIssue(t *testing.T, h http.Handler, body map[string]any, status int) epicIssueResponse {
+	t.Helper()
+	return requestJSON[epicIssueResponse](t, h, http.MethodPut, "/api/issues", body, status)
+}
+
+func TestEpicBranchCreatedForSingleRepositoryParent(t *testing.T) { // AC1
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic v2"}, http.StatusOK)
+	if len(stub.created) != 1 || stub.created[0] != (epicBranchCall{"epic-api", want, "main"}) {
+		t.Fatalf("unexpected git calls: %+v", stub.calls)
+	}
+	stored, _ := st.Issue(parent.ID)
+	if stored.RepositoryBranches["epic-api"] != want || stored.BaseBranch != want || got.BaseBranch != want || len(got.Warnings) != 0 {
+		t.Fatalf("epic branch not recorded: stored=%+v response=%+v", stored, got)
+	}
+}
+
+func TestEpicBranchMultiRepositoryUsesEachDefaultBranch(t *testing.T) { // AC2
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api", "epic-web"}, nil)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	calls := map[string]string{}
+	for _, call := range stub.created {
+		if call.branch != want {
+			t.Fatalf("unexpected branch %+v", call)
+		}
+		calls[call.repositoryID] = call.from
+	}
+	if !maps.Equal(calls, map[string]string{"epic-api": "main", "epic-web": "develop"}) {
+		t.Fatalf("each repository must branch from its own default: %+v", stub.calls)
+	}
+	stored, _ := st.Issue(parent.ID)
+	if !maps.Equal(stored.RepositoryBranches, map[string]string{"epic-api": want, "epic-web": want}) || stored.BaseBranch != "" {
+		t.Fatalf("multi-repository epic branches: %+v", stored)
+	}
+}
+
+func TestEpicBranchExistingRemoteBranchIsOnlyRecorded(t *testing.T) { // AC3
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	stub.existing = map[string]bool{"epic-api/" + want: true}
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	if len(stub.calls) != 1 || len(stub.created) != 0 {
+		t.Fatalf("existing branch must not be pushed: calls=%+v created=%+v", stub.calls, stub.created)
+	}
+	if stored, _ := st.Issue(parent.ID); stored.RepositoryBranches["epic-api"] != want {
+		t.Fatalf("existing branch was not recorded: %+v", stored)
+	}
+	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "api") || !strings.Contains(got.Warnings[0], "already existed") {
+		t.Fatalf("recording a pre-existing branch must warn: %+v", got.Warnings)
+	}
+}
+
+func TestEpicBranchNamingModes(t *testing.T) { // AC4
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-prefixed", "epic-ai"}, nil)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	stored, _ := st.Issue(parent.ID)
+	want := map[string]string{"epic-prefixed": fmt.Sprintf("epic/epic-%d", parent.Number), "epic-ai": fmt.Sprintf("feature/epic-%d", parent.Number)}
+	if !maps.Equal(stored.RepositoryBranches, want) || len(stub.created) != 2 {
+		t.Fatalf("naming modes: %+v calls=%+v", stored.RepositoryBranches, stub.calls)
+	}
+}
+
+func TestEpicBranchSharedNameRejected(t *testing.T) { // AC5
+	st, h, stub := newEpicBranchTestHandler(t)
+	repository, _ := st.Repository("epic-shared")
+	parent := putEpicFixture(t, st, []string{"epic-api", "epic-shared"}, nil)
+	repository.DefaultBranch = fmt.Sprintf("epic-%d", parent.Number)
+	if err := st.PutRepository(repository); err != nil {
+		t.Fatal(err)
+	}
+	out := requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", map[string]any{"id": parent.ID, "title": "renamed"}, http.StatusBadRequest)
+	if !strings.Contains(out["error"], "shared") || len(stub.calls) != 0 {
+		t.Fatalf("shared epic name must fail before any git call: %v calls=%+v", out, stub.calls)
+	}
+	if stored, _ := st.Issue(parent.ID); stored.Title != "epic" || len(stored.RepositoryBranches) != 0 {
+		t.Fatalf("rejected save must not persist: %+v", stored)
+	}
+}
+
+func TestEpicBranchRecordedBranchKept(t *testing.T) { // AC6
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api", "epic-web"}, map[string]string{"epic-api": "feature/manual"})
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	for _, call := range stub.calls {
+		if call.repositoryID == "epic-api" {
+			t.Fatalf("recorded repository must not be touched: %+v", stub.calls)
+		}
+	}
+	stored, _ := st.Issue(parent.ID)
+	if stored.RepositoryBranches["epic-api"] != "feature/manual" || stored.RepositoryBranches["epic-web"] != fmt.Sprintf("feature/epic-%d", parent.Number) {
+		t.Fatalf("recorded branch must be kept: %+v", stored.RepositoryBranches)
+	}
+	stub.reset()
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic again"}, http.StatusOK)
+	if len(stub.calls) != 0 {
+		t.Fatalf("second save must make no git call: %+v", stub.calls)
+	}
+}
+
+func TestEpicBranchChildSaveUpdatesParent(t *testing.T) { // AC7
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	child := saveEpicIssue(t, h, map[string]any{"projectId": "platform", "title": "new child", "parentId": parent.ID, "repositoryIds": []string{"epic-web"}}, http.StatusOK)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	stored, _ := st.Issue(parent.ID)
+	if stored.RepositoryBranches["epic-api"] != want || stored.BaseBranch != want || len(stub.created) != 1 {
+		t.Fatalf("child save must record the parent's epic branch: %+v calls=%+v", stored, stub.calls)
+	}
+	if len(stored.Operations) == 0 || !strings.Contains(stored.Operations[len(stored.Operations)-1].Detail, want) {
+		t.Fatalf("parent update was not audited: %+v", stored.Operations)
+	}
+	storedChild, _ := st.Issue(child.ID)
+	if len(storedChild.RepositoryBranches) != 0 || storedChild.BaseBranch != "" {
+		t.Fatalf("child branches must be unchanged: %+v", storedChild)
+	}
+}
+
+func TestEpicBranchPlainIssueMakesNoGitCall(t *testing.T) { // AC8
+	st, h, stub := newEpicBranchTestHandler(t)
+	created := saveEpicIssue(t, h, map[string]any{"projectId": "platform", "title": "plain", "repositoryIds": []string{"epic-api"}}, http.StatusOK)
+	saveEpicIssue(t, h, map[string]any{"id": created.ID, "title": "plain v2"}, http.StatusOK)
+	if len(stub.calls) != 0 {
+		t.Fatalf("issue without children or parent must not touch a remote: %+v", stub.calls)
+	}
+	if stored, _ := st.Issue(created.ID); len(stored.RepositoryBranches) != 0 || stored.BaseBranch != "" {
+		t.Fatalf("plain issue got a branch: %+v", stored)
+	}
+}
+
+func TestEpicBranchUnreachableRemoteWarns(t *testing.T) { // AC9
+	st, h, stub := newEpicBranchTestHandler(t)
+	stub.fail = map[string]error{"epic-web": errors.New("could not read Username: terminal prompts disabled")}
+	parent := putEpicFixture(t, st, []string{"epic-api", "epic-web"}, nil)
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "web") || strings.Contains(got.Warnings[0], "Username") {
+		t.Fatalf("expected one sanitized warning naming the repository: %+v", got.Warnings)
+	}
+	stored, _ := st.Issue(parent.ID)
+	if _, ok := stored.RepositoryBranches["epic-web"]; ok || stored.RepositoryBranches["epic-api"] == "" {
+		t.Fatalf("only reachable repositories are recorded: %+v", stored.RepositoryBranches)
+	}
+}
+
+func TestEpicBranchRecordedForParentBoundThroughProjectDefault(t *testing.T) { // f1
+	st, h, stub := newEpicBranchTestHandler(t)
+	project, ok := st.Project("platform")
+	if !ok {
+		t.Fatal("test project missing")
+	}
+	project.DefaultRepositoryID = "epic-api"
+	if err := st.PutProject(project); err != nil {
+		t.Fatal(err)
+	}
+	parent := domain.Issue{ID: "epic-parent", ProjectID: "platform", Title: "epic", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local"}
+	if err := st.PutIssue(parent); err != nil {
+		t.Fatal(err)
+	}
+	parent, _ = st.Issue(parent.ID)
+	saveEpicIssue(t, h, map[string]any{"projectId": "platform", "title": "child", "parentId": parent.ID}, http.StatusOK)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	stored, _ := st.Issue(parent.ID)
+	if stored.RepositoryBranches["epic-api"] != want || stored.BaseBranch != want || stored.RepositoryID != "epic-api" || len(stub.created) != 1 {
+		t.Fatalf("default-repository epic branch must be recorded: %+v calls=%+v", stored, stub.calls)
+	}
+	stub.reset()
+	saveEpicIssue(t, h, map[string]any{"projectId": "platform", "title": "child 2", "parentId": parent.ID}, http.StatusOK)
+	if len(stub.calls) != 0 {
+		t.Fatalf("recorded default-repository branch must not be checked again: %+v", stub.calls)
+	}
+}
+
+func TestEpicBranchIgnoresLegacyDefaultBaseBranch(t *testing.T) { // f2
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	parent.BaseBranch = "main"
+	if err := st.PutIssue(parent); err != nil {
+		t.Fatal(err)
+	}
+	saveEpicIssue(t, h, map[string]any{"projectId": "platform", "title": "child", "parentId": parent.ID}, http.StatusOK)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	stored, _ := st.Issue(parent.ID)
+	if stored.RepositoryBranches["epic-api"] != want || stored.BaseBranch != want || len(stub.created) != 1 {
+		t.Fatalf("legacy default BaseBranch must not hide the epic branch: %+v calls=%+v", stored, stub.calls)
+	}
+}
+
+func TestEpicBranchNotPushedWhenSaveRejected(t *testing.T) { // f3
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", map[string]any{"projectId": "platform", "title": "child", "parentId": parent.ID, "syncTarget": "bogus"}, http.StatusBadRequest)
+	if len(stub.calls) != 0 {
+		t.Fatalf("a rejected save must not push: %+v", stub.calls)
+	}
+	if stored, _ := st.Issue(parent.ID); len(stored.RepositoryBranches) != 0 {
+		t.Fatalf("a rejected save must not record: %+v", stored)
+	}
+}
+
+func TestEpicBranchKeepsConcurrentIssueUpdate(t *testing.T) { // f4
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	stub.during = func(string) {
+		if _, err := st.PatchIssue(parent.ID, func(issue *domain.Issue) error {
+			issue.Description = "concurrent edit"
+			return nil
+		}); err != nil {
+			t.Error(err)
+		}
+	}
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic v2"}, http.StatusOK)
+	stored, _ := st.Issue(parent.ID)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	if stored.Description != "concurrent edit" || stored.Title != "epic v2" || stored.BaseBranch != want || got.BaseBranch != want {
+		t.Fatalf("update made during the git call was lost: stored=%+v response=%+v", stored, got)
+	}
+}
+
+func TestEpicBranchParentRecordFailureWarns(t *testing.T) { // f5
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	stub.during = func(string) {
+		if err := st.DeleteIssue(parent.ID); err != nil {
+			t.Error(err)
+		}
+	}
+	got := saveEpicIssue(t, h, map[string]any{"projectId": "platform", "title": "child", "parentId": parent.ID}, http.StatusOK)
+	if got.ID == "" || len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "parent") {
+		t.Fatalf("parent record failure must return the saved child with a warning: %+v", got)
+	}
+	if _, ok := st.Issue(got.ID); !ok {
+		t.Fatalf("child was not saved")
+	}
+}
+
+func TestEpicBranchOwnedByAnotherEpicIsNotShared(t *testing.T) { // f8
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	// Another project binds the same remote and already has an epic with the
+	// same number recording the branch.
+	if err := st.PutProject(domain.Project{ID: "other", Name: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []domain.Repository{
+		{ID: "epic-api", ProjectID: "platform", Name: "api", DefaultBranch: "main", CloneURL: "https://example.com/org/api.git"},
+		{ID: "other-api", ProjectID: "other", Name: "api-mirror", DefaultBranch: "main", CloneURL: "https://EXAMPLE.com/org/api/"},
+	} {
+		if err := st.PutRepository(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owner := domain.Issue{ID: "other-epic", ProjectID: "other", Title: "other epic", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local", RepositoryIDs: []string{"other-api"}, RepositoryID: "other-api", RepositoryBranches: map[string]string{"other-api": want}, BaseBranch: want}
+	if err := st.PutIssue(owner); err != nil {
+		t.Fatal(err)
+	}
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	if len(stub.calls) != 0 {
+		t.Fatalf("a branch owned by another epic must not touch the remote: %+v", stub.calls)
+	}
+	if stored, _ := st.Issue(parent.ID); stored.WorkBranchForRepository("epic-api") != "" {
+		t.Fatalf("branch owned by another epic was recorded: %+v", stored)
+	}
+	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "api") || !strings.Contains(got.Warnings[0], "another issue") {
+		t.Fatalf("expected an ownership warning naming the repository: %+v", got.Warnings)
+	}
+	// The owner lives in another project: its number and title must not leak.
+	if strings.Contains(got.Warnings[0], "other epic") || strings.Contains(got.Warnings[0], "#") {
+		t.Fatalf("ownership warning leaked an issue from another project: %q", got.Warnings[0])
+	}
+}
+
+func TestEpicBranchOwnedByEpicInSameProjectIsNamed(t *testing.T) { // f10
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	owner := domain.Issue{ID: "same-epic", ProjectID: "platform", Title: "sibling epic", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local", RepositoryIDs: []string{"epic-api"}, RepositoryID: "epic-api", RepositoryBranches: map[string]string{"epic-api": want}, BaseBranch: want}
+	if err := st.PutIssue(owner); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := st.Issue(owner.ID)
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	if len(stub.calls) != 0 {
+		t.Fatalf("a branch owned by another epic must not touch the remote: %+v", stub.calls)
+	}
+	ref := fmt.Sprintf("issue #%d (sibling epic)", stored.Number)
+	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], ref) {
+		t.Fatalf("same-project owner should be named %q: %+v", ref, got.Warnings)
+	}
+}
+
+func TestEpicBranchRecordedBeforeUrgentDispatch(t *testing.T) { // f9
+	for _, tc := range []struct {
+		name string
+		body func(parentID string) map[string]any
+	}{
+		{"parent save", func(parentID string) map[string]any {
+			return map[string]any{"id": parentID, "title": "epic", "priority": "urgent"}
+		}},
+		{"child save", func(parentID string) map[string]any {
+			return map[string]any{"projectId": "platform", "title": "urgent child", "parentId": parentID, "priority": "urgent"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, h, _, d := newEpicBranchTestHandlerDeps(t)
+			parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+			want := fmt.Sprintf("feature/epic-%d", parent.Number)
+			dispatched, seen := 0, ""
+			d.urgentDispatch = func() {
+				dispatched++
+				stored, _ := st.Issue(parent.ID)
+				seen = stored.WorkBranchForRepository("epic-api")
+			}
+			saveEpicIssue(t, h, tc.body(parent.ID), http.StatusOK)
+			if dispatched != 1 || seen != want {
+				t.Fatalf("urgent dispatch must see the recorded epic branch: dispatched=%d seen=%q", dispatched, seen)
+			}
+		})
+	}
+}
+
+func TestEpicBranchStaleFormKeepsRecordedEpicBranch(t *testing.T) { // review f1
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	stub.reset()
+	// A form loaded before the epic branch was recorded resends blank branches.
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "stale form", "repositoryIds": []string{"epic-api"}, "baseBranch": "", "repositoryBranches": map[string]string{}}, http.StatusOK)
+	stored, _ := st.Issue(parent.ID)
+	if stored.RepositoryBranches["epic-api"] != want || stored.BaseBranch != want || got.BaseBranch != want {
+		t.Fatalf("stale form erased the epic branch: %+v", stored)
+	}
+	if len(stub.calls) != 0 {
+		t.Fatalf("kept epic branch must not be pushed again: %+v", stub.calls)
+	}
+	// review-auto 9a8470d9 f1: the restore is reported, not silent.
+	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "Repository api") || !strings.Contains(got.Warnings[0], want) || !strings.Contains(got.Warnings[0], "clearEpicBranches") || !strings.Contains(got.Warnings[0], "records the epic branch again") {
+		t.Fatalf("restoring a blank epic branch must warn: %+v", got.Warnings)
+	}
+	// A save that leaves the branches out keeps them without a warning.
+	if got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "no branches sent"}, http.StatusOK); len(got.Warnings) != 0 {
+		t.Fatalf("omitted branches must not warn: %+v", got.Warnings)
+	}
+	// An explicit different branch still replaces it.
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "manual", "repositoryIds": []string{"epic-api"}, "baseBranch": "feature/manual", "repositoryBranches": map[string]string{"epic-api": "feature/manual"}}, http.StatusOK)
+	if stored, _ := st.Issue(parent.ID); stored.RepositoryBranches["epic-api"] != "feature/manual" || len(stub.calls) != 0 {
+		t.Fatalf("explicit branch must replace the epic branch: %+v calls=%+v", stored.RepositoryBranches, stub.calls)
+	}
+}
+
+func TestEpicBranchStaleFormKeepsMultiRepositoryEpicBranches(t *testing.T) { // review f1
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api", "epic-web"}, nil)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	stub.reset()
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "stale", "repositoryIds": []string{"epic-api", "epic-web"}, "baseBranch": "", "repositoryBranches": map[string]string{"epic-api": "", "epic-web": ""}}, http.StatusOK)
+	stored, _ := st.Issue(parent.ID)
+	if stored.RepositoryBranches["epic-api"] != want || stored.RepositoryBranches["epic-web"] != want || stored.BaseBranch != "" || len(stub.calls) != 0 {
+		t.Fatalf("stale form erased epic branches: %+v calls=%+v", stored, stub.calls)
+	}
+}
+
+func TestEpicBranchSkippedForFinishedEpic(t *testing.T) { // review f6
+	for _, status := range []string{"done", "closed", "cancelled"} {
+		t.Run(status, func(t *testing.T) {
+			st, h, stub := newEpicBranchTestHandler(t)
+			parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+			saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "status": status}, http.StatusOK)
+			saveEpicIssue(t, h, map[string]any{"projectId": "platform", "title": "late child", "parentId": parent.ID}, http.StatusOK)
+			if len(stub.calls) != 0 {
+				t.Fatalf("finished epic must not get a branch: %+v", stub.calls)
+			}
+			if stored, _ := st.Issue(parent.ID); len(stored.RepositoryBranches) != 0 || stored.BaseBranch != "" {
+				t.Fatalf("finished epic recorded a branch: %+v", stored)
+			}
+		})
+	}
+}
+
+func TestEpicBranchSurvivesClientDisconnect(t *testing.T) { // review f4
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	stub.withCtx = func(ctx context.Context, _ string) error {
+		if _, ok := ctx.Deadline(); !ok {
+			return errors.New("git context has no deadline")
+		}
+		return ctx.Err()
+	}
+	raw, _ := json.Marshal(map[string]any{"id": parent.ID, "title": "epic"})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the client is gone by the time the branch is pushed
+	req := httptest.NewRequest(http.MethodPut, "/api/issues", bytes.NewReader(raw)).WithContext(ctx)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if stored, _ := st.Issue(parent.ID); stored.BaseBranch != fmt.Sprintf("feature/epic-%d", parent.Number) || len(stub.created) != 1 {
+		t.Fatalf("disconnect aborted the epic branch: %+v calls=%+v", stored, stub.calls)
+	}
+}
+
+func TestEpicBranchSaveBudgetCapsTotalGitTime(t *testing.T) { // review f3
+	previous, previousConcurrency := epicBranchSaveBudget, epicBranchConcurrency
+	epicBranchSaveBudget, epicBranchConcurrency = 50*time.Millisecond, 1
+	t.Cleanup(func() { epicBranchSaveBudget, epicBranchConcurrency = previous, previousConcurrency })
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api", "epic-web"}, nil)
+	stub.withCtx = func(ctx context.Context, _ string) error {
+		<-ctx.Done() // a slow remote uses up the whole budget
+		return ctx.Err()
+	}
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	if len(stub.calls) != 1 {
+		t.Fatalf("the second repository must be skipped once the budget is spent: %+v", stub.calls)
+	}
+	if len(got.Warnings) != 2 || !strings.Contains(strings.Join(got.Warnings, "\n"), "ran out of time") {
+		t.Fatalf("expected a warning per repository: %+v", got.Warnings)
+	}
+	if stored, _ := st.Issue(parent.ID); len(stored.RepositoryBranches) != 0 {
+		t.Fatalf("nothing may be recorded: %+v", stored.RepositoryBranches)
+	}
+}
+
+func TestEpicBranchHangingRepositoriesDoNotBlockHealthyOne(t *testing.T) { // review f10
+	previous := epicBranchSaveBudget
+	epicBranchSaveBudget = 500 * time.Millisecond
+	t.Cleanup(func() { epicBranchSaveBudget = previous })
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api", "epic-web", "epic-prefixed"}, nil)
+	stub.withCtx = func(ctx context.Context, repositoryID string) error {
+		if repositoryID == "epic-prefixed" {
+			return nil
+		}
+		// Each hanging remote runs until its per-repository timeout; here
+		// that is the whole save budget.
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	started := time.Now()
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	if elapsed := time.Since(started); elapsed > 2*epicBranchSaveBudget {
+		t.Fatalf("hanging repositories ran one after another: %s", elapsed)
+	}
+	if len(stub.calls) != 3 {
+		t.Fatalf("every repository must get a git call: %+v", stub.calls)
+	}
+	stored, _ := st.Issue(parent.ID)
+	if stored.RepositoryBranches["epic-prefixed"] != fmt.Sprintf("epic/epic-%d", parent.Number) {
+		t.Fatalf("the healthy repository must get its epic branch: %+v", stored.RepositoryBranches)
+	}
+	if stored.RepositoryBranches["epic-api"] != "" || stored.RepositoryBranches["epic-web"] != "" {
+		t.Fatalf("hanging repositories must not be recorded: %+v", stored.RepositoryBranches)
+	}
+	joined := strings.Join(got.Warnings, "\n")
+	if len(got.Warnings) != 2 || !strings.Contains(joined, "Repository api") || !strings.Contains(joined, "Repository web") {
+		t.Fatalf("expected one warning per hanging repository: %+v", got.Warnings)
+	}
+}
+
+func TestEpicBranchTimeoutWarnsSeparately(t *testing.T) { // review-auto f3
+	st, h, stub := newEpicBranchTestHandler(t)
+	stub.fail = map[string]error{"epic-web": fmt.Errorf("fetch main: %w", context.DeadlineExceeded)}
+	parent := putEpicFixture(t, st, []string{"epic-api", "epic-web"}, nil)
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "web") || !strings.Contains(got.Warnings[0], "timed out") || strings.Contains(got.Warnings[0], "credentials") {
+		t.Fatalf("expected a timeout warning naming the repository: %+v", got.Warnings)
+	}
+}
+
+func TestEpicBranchClearedAfterChildrenDetached(t *testing.T) { // review-auto f2
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	// Detach the only child: the parent is no longer an epic.
+	saveEpicIssue(t, h, map[string]any{"id": "epic-child", "title": "child", "parentId": ""}, http.StatusOK)
+	stub.reset()
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "repositoryIds": []string{"epic-api"}, "baseBranch": "", "repositoryBranches": map[string]string{}}, http.StatusOK)
+	stored, _ := st.Issue(parent.ID)
+	if stored.WorkBranchForRepository("epic-api") != "" || got.BaseBranch != "" {
+		t.Fatalf("explicit clear on an issue without children must be honored: %+v", stored)
+	}
+	if len(stub.calls) != 0 {
+		t.Fatalf("an issue without children must not touch the remote: %+v", stub.calls)
+	}
+}
+
+func TestEpicBranchClearFromCurrentFormIsHonored(t *testing.T) { // review-auto f2
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	recorded, _ := st.Issue(parent.ID)
+	stub.reset()
+	// A stale form sends the refreshed updatedAt with the blank branches it
+	// loaded before the epic branch was recorded: blank is kept.
+	for _, loadedAt := range []time.Time{recorded.UpdatedAt.Add(-time.Hour), recorded.UpdatedAt, recorded.UpdatedAt.Add(time.Hour)} {
+		saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "updatedAt": loadedAt, "repositoryIds": []string{"epic-api"}, "baseBranch": "", "repositoryBranches": map[string]string{}}, http.StatusOK)
+		current, _ := st.Issue(parent.ID)
+		if current.WorkBranchForRepository("epic-api") != want || len(stub.calls) != 0 {
+			t.Fatalf("stale form (updatedAt %v) erased the epic branch: %+v calls=%+v", loadedAt, current.RepositoryBranches, stub.calls)
+		}
+	}
+	// clearEpicBranches marks the clear as deliberate: it restores automatic
+	// creation, so the epic branch is ensured on the remote again.
+	stub.existing = map[string]bool{}
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "clearEpicBranches": true, "repositoryIds": []string{"epic-api"}, "baseBranch": "", "repositoryBranches": map[string]string{}}, http.StatusOK)
+	if len(stub.calls) != 1 || len(stub.created) != 1 || stub.created[0].branch != want {
+		t.Fatalf("deliberate clear must re-ensure the epic branch: calls=%+v created=%+v", stub.calls, stub.created)
+	}
+	if stored, _ := st.Issue(parent.ID); stored.WorkBranchForRepository("epic-api") != want || got.BaseBranch != want {
+		t.Fatalf("re-ensured epic branch not recorded: %+v", stored)
+	}
+}
+
+func TestEpicBranchOwnerMatchedAcrossSSHAndHTTPS(t *testing.T) { // review-auto f4
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	if err := st.PutProject(domain.Project{ID: "other", Name: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []domain.Repository{
+		{ID: "epic-api", ProjectID: "platform", Name: "api", DefaultBranch: "main", CloneURL: "https://Example.com/org/api.git"},
+		{ID: "other-api", ProjectID: "other", Name: "api-ssh", DefaultBranch: "main", CloneURL: "git@example.com:org/api.git"},
+	} {
+		if err := st.PutRepository(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owner := domain.Issue{ID: "other-epic", ProjectID: "other", Title: "other epic", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local", RepositoryIDs: []string{"other-api"}, RepositoryID: "other-api", RepositoryBranches: map[string]string{"other-api": want}, BaseBranch: want}
+	if err := st.PutIssue(owner); err != nil {
+		t.Fatal(err)
+	}
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	if len(stub.calls) != 0 {
+		t.Fatalf("a branch owned through the SSH form of the remote must not be pushed: %+v", stub.calls)
+	}
+	if stored, _ := st.Issue(parent.ID); stored.WorkBranchForRepository("epic-api") != "" {
+		t.Fatalf("branch owned by another epic was recorded: %+v", stored.RepositoryBranches)
+	}
+	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "another issue") {
+		t.Fatalf("expected an ownership warning: %+v", got.Warnings)
+	}
+}
+
+func TestRepositoryRemoteKey(t *testing.T) { // review-auto f4
+	same := []string{
+		"https://github.com/Org/Api.git",
+		"https://github.com/org/api",
+		"https://github.com/org/api/",
+		"https://token:x@github.com:443/org/api.git",
+		"http://github.com/org/api.git",
+		"ssh://git@github.com/org/api.git",
+		"ssh://git@github.com:22/org/api",
+		"git@github.com:org/api.git",
+		"github.com:org/api",
+		"git://github.com/org/api.git",
+	}
+	want := repositoryRemoteKey(domain.Repository{CloneURL: same[0]})
+	if want != "github.com/org/api" {
+		t.Fatalf("key = %q", want)
+	}
+	for _, remote := range same[1:] {
+		if got := repositoryRemoteKey(domain.Repository{CloneURL: remote}); got != want {
+			t.Errorf("repositoryRemoteKey(%q) = %q, want %q", remote, got, want)
+		}
+	}
+	for _, remote := range []string{"https://github.com/org/web.git", "git@gitlab.com:org/api.git", "https://github.com/other/api"} {
+		if got := repositoryRemoteKey(domain.Repository{CloneURL: remote}); got == want {
+			t.Errorf("repositoryRemoteKey(%q) must differ from %q", remote, want)
+		}
+	}
+	if got := repositoryRemoteKey(domain.Repository{LocalPath: "/srv/git/api.git/"}); got != "srv/git/api" {
+		t.Errorf("local path key = %q", got)
+	}
+	if got := repositoryRemoteKey(domain.Repository{}); got != "" {
+		t.Errorf("empty remote key = %q", got)
+	}
+}
+
+// Until dispatch runs children on the epic branch (D2), a recorded epic
+// branch would make parent runs work on a branch missing the child work that
+// merged into the default branch, so epic branches are off by default.
+func TestEpicBranchDisabledByDefault(t *testing.T) { // review-auto f1
+	st, h, stub, d := newEpicBranchTestHandlerDeps(t)
+	d.epicBranchesEnabled = false
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	saveEpicIssue(t, h, map[string]any{"id": "epic-child", "title": "child", "parentId": parent.ID}, http.StatusOK)
+	if len(stub.calls) != 0 {
+		t.Fatalf("disabled epic branches must not touch the remote: %+v", stub.calls)
+	}
+	if stored, _ := st.Issue(parent.ID); stored.WorkBranchForRepository("epic-api") != "" || stored.BaseBranch != "" {
+		t.Fatalf("disabled epic branches must not be recorded: %+v", stored)
+	}
+	// A manual branch named like the epic branch is a plain branch: it can be
+	// cleared.
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "repositoryIds": []string{"epic-api"}, "baseBranch": want, "repositoryBranches": map[string]string{"epic-api": want}}, http.StatusOK)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "repositoryIds": []string{"epic-api"}, "baseBranch": "", "repositoryBranches": map[string]string{}}, http.StatusOK)
+	if stored, _ := st.Issue(parent.ID); stored.WorkBranchForRepository("epic-api") != "" {
+		t.Fatalf("disabled epic branches must not protect a manual branch: %+v", stored)
+	}
+}
+
+func TestEpicBranchesEnabledFromEnv(t *testing.T) { // review-auto f1
+	for value, want := range map[string]bool{"": false, "0": false, "false": false, "off": false, "1": true, "true": true, " Yes ": true, "ON": true} {
+		got := epicBranchesEnabledFromEnv(func(key string) string {
+			if key != epicBranchesEnvVar {
+				t.Fatalf("unexpected env key %q", key)
+			}
+			return value
+		})
+		if got != want {
+			t.Fatalf("%s=%q: got %v, want %v", epicBranchesEnvVar, value, got, want)
+		}
+	}
+}
+
+func TestEpicBranchStaleFormKeepsEpicBranchAfterPrefixChange(t *testing.T) { // review-auto 4231d706 f1
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	stub.reset()
+	// The repository prefix changes after the epic branch was recorded.
+	if err := st.PutRepository(domain.Repository{ID: "epic-api", ProjectID: "platform", Name: "api", DefaultBranch: "main", WorkBranchNaming: &domain.WorkBranchNaming{Mode: domain.WorkBranchNamingPrefix, Prefix: "epic/"}}); err != nil {
+		t.Fatal(err)
+	}
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "stale form", "repositoryIds": []string{"epic-api"}, "baseBranch": "", "repositoryBranches": map[string]string{}}, http.StatusOK)
+	stored, _ := st.Issue(parent.ID)
+	if stored.RepositoryBranches["epic-api"] != want || stored.BaseBranch != want || got.BaseBranch != want {
+		t.Fatalf("prefix change let a stale form erase the epic branch: %+v", stored)
+	}
+	if len(stub.calls) != 0 {
+		t.Fatalf("recorded epic branch must not be pushed again: %+v", stub.calls)
+	}
+}
+
+func TestEpicBranchOwnershipRecheckedWhenRecording(t *testing.T) { // review-auto 4231d706 f4
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	// Another epic records the same branch while this save runs git.
+	stub.during = func(string) {
+		owner := domain.Issue{ID: "racing-epic", ProjectID: "platform", Title: "racing epic", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local", RepositoryIDs: []string{"epic-api"}, RepositoryID: "epic-api", RepositoryBranches: map[string]string{"epic-api": want}, BaseBranch: want}
+		if err := st.PutIssue(owner); err != nil {
+			t.Error(err)
+		}
+	}
+	got := saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	if stored, _ := st.Issue(parent.ID); stored.WorkBranchForRepository("epic-api") != "" {
+		t.Fatalf("branch recorded by another epic meanwhile was shared: %+v", stored.RepositoryBranches)
+	}
+	found := false
+	for _, w := range got.Warnings {
+		if strings.Contains(w, "racing epic") && strings.Contains(w, want) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected a warning naming the racing owner: %+v", got.Warnings)
+	}
+}
+
+func TestEpicBranchRecordingResetsClarifySession(t *testing.T) { // review-auto 4231d706 f5
+	st, h, _ := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	if _, err := st.PatchIssue(parent.ID, func(issue *domain.Issue) error {
+		issue.Clarification.SessionID = "clarify-session"
+		issue.Clarification.SessionUserID = 7
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A child save records the parent's epic branch through storeEpicBranches only.
+	saveEpicIssue(t, h, map[string]any{"projectId": "platform", "title": "child", "parentId": parent.ID}, http.StatusOK)
+	stored, _ := st.Issue(parent.ID)
+	if stored.WorkBranchForRepository("epic-api") == "" {
+		t.Fatalf("epic branch was not recorded: %+v", stored)
+	}
+	if stored.Clarification.SessionID != "" || stored.Clarification.SessionUserID != 0 {
+		t.Fatalf("recording an epic branch must reset the clarify session: %+v", stored.Clarification)
+	}
+}
+
+func TestEpicBranchAttachingIssueRecordingBranchIsNotRivalOwner(t *testing.T) { // review-auto 9a8470d9 f2
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	// An existing standalone issue already records the epic's branch name and
+	// is now attached to the epic: its stored ParentID is still empty.
+	loose := domain.Issue{ID: "loose", ProjectID: "platform", Title: "loose", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local", RepositoryIDs: []string{"epic-api"}, RepositoryID: "epic-api", RepositoryBranches: map[string]string{"epic-api": want}, BaseBranch: want}
+	if err := st.PutIssue(loose); err != nil {
+		t.Fatal(err)
+	}
+	got := saveEpicIssue(t, h, map[string]any{"id": loose.ID, "title": "loose", "parentId": parent.ID}, http.StatusOK)
+	for _, warning := range got.Warnings {
+		if strings.Contains(warning, "already recorded by") {
+			t.Fatalf("the issue being attached was treated as a rival owner: %+v", got.Warnings)
+		}
+	}
+	stored, _ := st.Issue(parent.ID)
+	if stored.RepositoryBranches["epic-api"] != want || len(stub.calls) != 1 {
+		t.Fatalf("parent epic branch must be recorded when its new child records the name: %+v calls=%+v", stored.RepositoryBranches, stub.calls)
+	}
+}

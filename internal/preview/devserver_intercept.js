@@ -306,24 +306,49 @@
     };
   }
   // Forms submit to their action; a root one would leave the preview the
-  // same way. The submit event covers buttons and requestSubmit(), the
-  // patched submit() the rest.
+  // same way. The browser reads the action only after the submit event has
+  // run, so the rewrite happens last: in the window's bubble phase, after
+  // the page's own handlers (a client router reading form.action sees what
+  // the page wrote), and not at all when they cancelled the submission. The
+  // page's attributes are put back once the browser has read them. The
+  // patched submit(), which fires no event, does the same around the call.
   function fixForm(form, submitter) {
+    var undo = [];
+    function swap(el, name) {
+      var value = el && el.getAttribute && el.getAttribute(name);
+      if (!value || value.charAt(0) !== "/") return;
+      var fixed = fix(value);
+      if (fixed === value) return;
+      osetAttribute.call(el, name, fixed);
+      undo.push(function () {
+        if (el.getAttribute(name) === fixed) osetAttribute.call(el, name, value);
+      });
+    }
     try {
-      var action = form.getAttribute("action");
-      if (action && action.charAt(0) === "/") osetAttribute.call(form, "action", fix(action));
-      var own = submitter && submitter.getAttribute && submitter.getAttribute("formaction");
-      if (own && own.charAt(0) === "/") osetAttribute.call(submitter, "formaction", fix(own));
+      swap(form, "action");
+      swap(submitter, "formaction");
     } catch (e) {}
+    return function () {
+      for (var i = 0; i < undo.length; i++) {
+        try {
+          undo[i]();
+        } catch (e) {}
+      }
+    };
   }
-  document.addEventListener("submit", function (e) {
-    if (e.target && e.target.tagName === "FORM") fixForm(e.target, e.submitter);
-  }, true);
+  window.addEventListener("submit", function (e) {
+    if (e.defaultPrevented || !e.target || e.target.tagName !== "FORM") return;
+    setTimeout(fixForm(e.target, e.submitter), 0);
+  });
   if (window.HTMLFormElement) {
     var osubmit = HTMLFormElement.prototype.submit;
     HTMLFormElement.prototype.submit = function () {
-      fixForm(this, null);
-      return osubmit.apply(this, arguments);
+      var restore = fixForm(this, null);
+      try {
+        return osubmit.apply(this, arguments);
+      } finally {
+        restore();
+      }
     };
   }
   var oopenWindow = window.open;

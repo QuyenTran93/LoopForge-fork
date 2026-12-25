@@ -64,7 +64,38 @@ test("forms submitting to root paths stay inside the preview", () => {
   const form = document.createElement("form");
   form.setAttribute("action", "/login");
   document.body.appendChild(form);
-  form.dispatchEvent(new Event("submit", { cancelable: true }));
+  form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   expect(form.getAttribute("action")).toBe(`${location.origin}${prefix}/login`);
   form.remove();
+});
+
+test("client routers see the page's own form action; the browser gets the prefixed one", () => {
+  vi.useFakeTimers();
+  try {
+    const form = document.createElement("form");
+    form.setAttribute("action", "/search");
+    const button = document.createElement("button");
+    button.setAttribute("formaction", "/go");
+    form.appendChild(button);
+    document.body.appendChild(form);
+    const seen = [];
+    document.addEventListener("submit", () => seen.push(form.getAttribute("action")), true);
+    form.addEventListener("submit", () => seen.push(button.getAttribute("formaction")));
+    const event = new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter: button });
+    form.dispatchEvent(event);
+    expect(seen).toEqual(["/search", "/go"]);
+    // After all page handlers, while the browser reads them:
+    expect(form.getAttribute("action")).toBe(`${location.origin}${prefix}/search`);
+    expect(button.getAttribute("formaction")).toBe(`${location.origin}${prefix}/go`);
+    vi.runAllTimers();
+    expect(form.getAttribute("action")).toBe("/search");
+    expect(button.getAttribute("formaction")).toBe("/go");
+    // A submission the page cancelled is left alone.
+    form.addEventListener("submit", (e) => e.preventDefault(), { once: true });
+    form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
+    expect(form.getAttribute("action")).toBe("/search");
+    form.remove();
+  } finally {
+    vi.useRealTimers();
+  }
 });

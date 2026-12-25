@@ -42,8 +42,9 @@ func StrayFrameNavigation(r *http.Request) bool {
 }
 
 // WriteStrayFrameRecovery answers a StrayFrameNavigation with a platform page
-// that repeats the navigation from the preview's address (see
-// stray_recovery.js). It never reflects the request.
+// that sends the frame to the same path under the preview's prefix (see
+// stray_recovery.js). It never reflects the request, and the page never
+// requests the platform path itself.
 func WriteStrayFrameRecovery(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")

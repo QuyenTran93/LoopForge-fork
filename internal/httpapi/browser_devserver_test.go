@@ -146,11 +146,11 @@ func TestDevServerPreviewProxiesTheSandboxPort(t *testing.T) {
 		t.Fatalf("cross-site request rerouted: %d", rec.Code)
 	}
 	// The opaque page's own frame navigations to root paths carry no
-	// Referer; they get the recovery page, which repeats them from the
-	// preview's address.
+	// Referer; they get the recovery page, which sends them under the
+	// preview's prefix.
 	stray := map[string]string{"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe", "Sec-Fetch-Site": "cross-site"}
 	rec = serve("GET", "/login?next=%2F", stray)
-	if rec.Code != 404 || !strings.Contains(rec.Body.String(), "history.replaceState") || strings.Contains(rec.Body.String(), "next=") ||
+	if rec.Code != 404 || !strings.Contains(rec.Body.String(), "location.replace(target.href)") || strings.Contains(rec.Body.String(), "history.replaceState") || strings.Contains(rec.Body.String(), "next=") ||
 		!strings.Contains(rec.Header().Get("Content-Security-Policy"), "script-src 'sha256-") || rec.Header().Get("Referrer-Policy") != "same-origin" {
 		t.Fatalf("stray frame navigation: %d %v %s", rec.Code, rec.Header(), rec.Body.String())
 	}

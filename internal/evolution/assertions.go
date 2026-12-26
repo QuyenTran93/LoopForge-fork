@@ -153,7 +153,7 @@ func FormatAssertionExpression(a domain.EvoSOPAssertion) string {
 
 // LocalizeDefaultAssertionName translates the name supplied by the platform.
 func LocalizeDefaultAssertionName(lang locale.Language, a domain.EvoSOPAssertion) domain.EvoSOPAssertion {
-	if lang == locale.English && a.Name == defaultAssertionName(locale.Chinese, a) {
+	if lang.IsEnglish() && a.Name == defaultAssertionName(locale.Chinese, a) {
 		a.Name = defaultAssertionName(lang, a)
 	}
 	return a

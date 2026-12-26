@@ -17,8 +17,36 @@ type Language string
 const (
 	English Language = "en"
 	Chinese Language = "zh"
-	Cookie           = "loopforge_lang"
+	// Vietnamese is a display language only: copy shown to the user comes from
+	// the vi catalog (falling back to English), while stored content, prompts and
+	// agent instructions use Content(), which is English.
+	Vietnamese Language = "vi"
+	Cookie              = "loopforge_lang"
 )
+
+// Supported reports whether l is a language a request may ask for.
+func (l Language) Supported() bool {
+	return l == English || l == Chinese || l == Vietnamese
+}
+
+// Content is the language used for stored content and prompts: Vietnamese
+// readers get English content; an unset language follows Default.
+func (l Language) Content() Language {
+	switch l {
+	case "":
+		return Default()
+	case Vietnamese:
+		return English
+	}
+	return l
+}
+
+// IsEnglish reports whether l shows non-Chinese copy (English or Vietnamese,
+// which falls back to English). Use it for display decisions instead of
+// comparing with English.
+func (l Language) IsEnglish() bool {
+	return l == English || l == Vietnamese
+}
 
 type languageKey struct{}
 
@@ -50,11 +78,11 @@ func Default() Language {
 // Request uses a browser's explicit preference before its negotiated language.
 // Calls without a language retain the legacy default used by integrations.
 func Request(r *http.Request) Language {
-	if explicit := Language(r.Header.Get("X-LoopForge-Language")); explicit == English || explicit == Chinese {
+	if explicit := Language(strings.ToLower(strings.TrimSpace(r.Header.Get("X-LoopForge-Language")))); explicit.Supported() {
 		return explicit
 	}
 	if cookie, err := r.Cookie(Cookie); err == nil {
-		if explicit := Language(cookie.Value); explicit == English || explicit == Chinese {
+		if explicit := Language(strings.ToLower(strings.TrimSpace(cookie.Value))); explicit.Supported() {
 			return explicit
 		}
 	}
@@ -69,6 +97,8 @@ func Request(r *http.Request) Language {
 			continue
 		case "zh":
 			return Chinese
+		case "vi":
+			return Vietnamese
 		default:
 			return English
 		}
@@ -81,18 +111,28 @@ func WithContext(ctx context.Context, lang Language) context.Context {
 }
 
 func FromContext(ctx context.Context) Language {
-	if lang, _ := ctx.Value(languageKey{}).(Language); lang == English || lang == Chinese {
+	if lang, _ := ctx.Value(languageKey{}).(Language); lang.Supported() {
 		return lang
 	}
 	return Default()
 }
 
-// Text picks the copy for l; an unset language follows Default.
+// Text picks the copy for l; an unset language follows Default. Vietnamese
+// looks zh up in the vi catalog (exact, then %s/%d/%v/%q patterns for already
+// formatted text) and falls back to en, so it never returns the Chinese copy.
+// A format-string zh only matches its own key; the translation keeps the
+// leading/trailing whitespace of en so concatenated labels stay spaced.
 func (l Language) Text(zh, en string) string {
 	if l == "" {
 		l = Default()
 	}
-	if l == English {
+	switch l {
+	case English:
+		return en
+	case Vietnamese:
+		if translated, ok := lookupVietnameseText(zh); ok {
+			return keepEdgeSpace(translated, en)
+		}
 		return en
 	}
 	return zh

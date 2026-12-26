@@ -223,7 +223,7 @@ func (h *streamHandlers) startClarifyJob(issue domain.Issue, request chatClarify
 
 	message := strings.TrimSpace(request.Message)
 	if message == "" {
-		message = clarifyMessageText(request.language, domain.ClarificationKickoff)
+		message = clarifyMessageText(request.language.Content(), domain.ClarificationKickoff)
 	}
 	request.Message = message
 	if err := h.markIssueAnalyzing(issue.ID, message, request); err != nil {
@@ -425,7 +425,7 @@ func (h *streamHandlers) markIssueAnalyzing(issueID, message string, request cha
 		}
 		issue.Clarification.History = history
 		issue.Clarification.Status = domain.ClarificationAnalyzing
-		issue.Clarification.Language = string(request.language)
+		issue.Clarification.Language = string(request.language.Content())
 		return nil
 	})
 	return err
@@ -521,8 +521,8 @@ func clarifyJobFailure(ctx context.Context, err error) (int, string) {
 		return http.StatusInternalServerError, lang.Text("澄清已取消", "Clarification was canceled.")
 	}
 	message := err.Error()
-	if lang == locale.English {
-		message = englishErrorMessage(message, http.StatusInternalServerError)
+	if lang.IsEnglish() {
+		message = localizedErrorMessage(lang, message, http.StatusInternalServerError)
 	}
 	return http.StatusInternalServerError, message
 }

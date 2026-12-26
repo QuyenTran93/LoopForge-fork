@@ -26,8 +26,9 @@ var englishSessionToolDescriptions = map[string]string{
 }
 
 func localizeSessionTool(s *AgentToolSession, tool agentToolDescriptor) agentToolDescriptor {
-	lang := sessionLanguage(s)
-	if lang != locale.English || tool.ServerID != "" {
+	// Tool definitions are model input: use the content language (vi → en).
+	lang := sessionLanguage(s).Content()
+	if !lang.IsEnglish() || tool.ServerID != "" {
 		return tool
 	}
 	if desc := englishSessionToolDescriptions[tool.Name]; desc != "" {
@@ -69,7 +70,7 @@ func localizeToolSchemaCopy(schema any, lang locale.Language) {
 	case map[string]any:
 		for key, value := range schema {
 			if description, ok := value.(string); ok && key == "description" {
-				schema[key] = lang.Message(description)
+				schema[key] = lang.ExactMessage(description)
 				continue
 			}
 			localizeToolSchemaCopy(value, lang)

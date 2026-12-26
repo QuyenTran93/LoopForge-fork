@@ -1,0 +1,17 @@
+{
+  "Bot 对话已停用": "Đã tắt trò chuyện với Bot",
+  "Bot 项目不存在": "Dự án của Bot không tồn tại",
+  "任务": "Tác vụ",
+  "失败": "Thất bại",
+  "定时任务通知仅支持成功或失败": "Thông báo tác vụ định kỳ chỉ hỗ trợ thành công hoặc thất bại",
+  "已取消": "Đã hủy",
+  "已完成": "Đã hoàn tất",
+  "已收到": "Đã nhận.",
+  "最多配置 3 个通知 Bot": "Cấu hình tối đa 3 Bot thông báo",
+  "澄清结论": "Kết luận làm rõ",
+  "绑定的平台账号不可用": "Tài khoản nền tảng đã liên kết không khả dụng.",
+  "该 Issue 未绑定代码仓库": "Chưa có kho mã nào được liên kết với hạng mục này.",
+  "请先绑定平台账号": "Hãy liên kết tài khoản nền tảng trước",
+  "请确认": "Xác nhận",
+  "需求": "Yêu cầu"
+}

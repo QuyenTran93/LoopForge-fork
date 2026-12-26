@@ -1096,11 +1096,11 @@ func (h *notificationHandlers) preview(c *gin.Context) {
 		values["status"] = lang.Text("任务已完成", "Task completed")
 	}
 	result := "已完成登录校验优化，并通过相关测试。\n\n```notification\n{\"title\":\"登录校验优化进展\",\"summary\":\"已完成校验优化，相关测试通过。\",\"body\":\"已完成校验优化，相关测试通过。后续可进行人工验收。\"}\n```"
-	if lang == locale.English {
+	if lang.IsEnglish() {
 		result = "Sign-in validation was improved and verified.\n\n```notification\n{\"title\":\"Sign-in validation progress\",\"summary\":\"Validation updated and tested.\",\"body\":\"The implementation is ready for acceptance.\"}\n```"
 	}
 	if req.Binding.Scope == "run" {
-		result = domain.BuildWorkflowNotificationResult(domain.Run{ExecutionContext: domain.TelemetryContext{Language: string(lang)}, WorkflowSnapshot: domain.WorkflowDefinition{Name: lang.Text("需求交付流程", "Requirement delivery"), Nodes: []domain.WorkflowNode{{ID: "plan", Name: lang.Text("需求分析", "Analyze requirement")}, {ID: "impl", Name: lang.Text("实现与验证", "Implement and verify")}}}, Nodes: map[string]*domain.NodeRun{"plan": {Status: "succeeded", Output: lang.Text("已明确验收标准", "Acceptance criteria confirmed")}, "impl": {Status: "succeeded", Output: result}}})
+		result = domain.BuildWorkflowNotificationResult(domain.Run{ExecutionContext: domain.TelemetryContext{Language: string(lang.Content())}, WorkflowSnapshot: domain.WorkflowDefinition{Name: lang.Text("需求交付流程", "Requirement delivery"), Nodes: []domain.WorkflowNode{{ID: "plan", Name: lang.Text("需求分析", "Analyze requirement")}, {ID: "impl", Name: lang.Text("实现与验证", "Implement and verify")}}}, Nodes: map[string]*domain.NodeRun{"plan": {Status: "succeeded", Output: lang.Text("已明确验收标准", "Acceptance criteria confirmed")}, "impl": {Status: "succeeded", Output: result}}})
 	}
 	content, source, err := domain.RenderNotification(req.Binding, domain.NotificationContext{Language: lang, Values: values, Result: result, Fallback: lang.Text("示例执行已完成", "Example execution completed"), SourceType: req.SourceType})
 	if err != nil {

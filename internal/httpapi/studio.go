@@ -163,7 +163,7 @@ func mcpSetupLanguage(r *http.Request) string {
 		}
 	}
 	if c, err := r.Cookie("loopforge_lang"); err == nil {
-		if lang := pick(c.Value, "en", "zh"); lang != "" {
+		if lang := pick(c.Value, "vi", "en", "zh"); lang != "" {
 			return lang
 		}
 	}

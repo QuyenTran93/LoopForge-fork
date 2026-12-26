@@ -90,7 +90,7 @@ const gateDeferInstructionZH = "defer：本项目中另一个需求必须先交�
 // appendSubmitGateInstruction appends the terminal-decision instruction.
 // allowDefer adds the defer decision; callers pass gateDeferOffered(run).
 func appendSubmitGateInstruction(lang locale.Language, prompt, rejectTarget string, retry, allowDefer bool) string {
-	if lang == locale.English {
+	if lang.IsEnglish() {
 		const tool = "Call submit_gate_result from the agentflow-gate MCP server. The tool may be listed as mcp__agentflow-gate__submit_gate_result, agentflow-gate_submit_gate_result, or agentflow-gate-submit_gate_result. If necessary, list the server's tools to locate it. Some CLIs load MCP configuration from HOME."
 		if retry {
 			decisions, deferNote := "pass, rework, fail, or human", ""

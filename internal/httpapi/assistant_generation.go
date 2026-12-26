@@ -305,7 +305,7 @@ func (h *assistantHandlers) generation(c *gin.Context) {
 	}
 	g.Events = events
 	c.Header("Cache-Control", "no-store")
-	if lang := locale.Request(c.Request); lang == locale.English {
+	if lang := locale.Request(c.Request); lang.IsEnglish() {
 		g = assistantGenerationInEnglish(g)
 	}
 	c.JSON(200, g)
@@ -505,7 +505,7 @@ func (h *assistantHandlers) executeGeneration(parent context.Context, req assist
 	if g.Status == "failed" && g.Failure == nil {
 		g.Failure = rec.diagnostics.failureForMessage(g.Error)
 	}
-	if locale.FromContext(ctx) == locale.English {
+	if locale.FromContext(ctx).IsEnglish() {
 		g = assistantGenerationInEnglish(g)
 	}
 	steer, finishErr := h.repo.CloseAssistantGenerationSteering(g.UserID, g.SessionID, g.ID)

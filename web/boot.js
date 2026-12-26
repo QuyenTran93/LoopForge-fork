@@ -1,7 +1,7 @@
 // Apply the language before paint and share it with requests and return pages.
 // Fork UI: Vietnamese (default) or English. Chinese is not a display language;
-// a stored zh preference becomes vi. The server only speaks zh/en and answers
-// Vietnamese pages in English, so text the dictionary misses is still readable.
+// a stored zh preference becomes vi. The server answers vi from its Vietnamese
+// catalog and falls back to English, so text the catalog misses stays readable.
 (() => {
   const root = document.documentElement;
   const valid = value => value === 'en' || value === 'vi';
@@ -19,8 +19,8 @@
     if (!valid(next)) return;
     const secure = window.location?.protocol === 'https:' ? '; Secure' : '';
     try {
-      // loopforge_lang is read by the server (zh|en); loopforge_ui_lang keeps the page language.
-      document.cookie = `loopforge_lang=en; Path=/; Max-Age=31536000; SameSite=Lax${secure}`;
+      // loopforge_lang is read by the server (zh|en|vi); loopforge_ui_lang keeps the page language.
+      document.cookie = `loopforge_lang=${next}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`;
       document.cookie = `loopforge_ui_lang=${next}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`;
     } catch (_) { /* The browser can restrict cookies in embedded views. */ }
   };

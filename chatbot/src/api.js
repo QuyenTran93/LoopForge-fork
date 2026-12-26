@@ -5,7 +5,7 @@ import { displayCopy, uiText } from "./display-copy.js";
 export async function api(path, options = {}) {
   const lang = globalThis.document?.documentElement?.dataset?.lang;
   const headers = { accept: "application/json" };
-  if (typeof path === "string" && path.startsWith("/api/") && (lang === "en" || lang === "zh"))
+  if (typeof path === "string" && path.startsWith("/api/") && (lang === "en" || lang === "zh" || lang === "vi"))
     headers["X-LoopForge-Language"] = lang;
   Object.assign(headers, options.headers);
   if (options.body && !(options.body instanceof FormData))

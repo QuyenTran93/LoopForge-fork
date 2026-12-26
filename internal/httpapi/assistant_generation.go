@@ -79,6 +79,7 @@ func (h *assistantHandlers) startGeneration(c *gin.Context) {
 		return
 	}
 	old, _ := h.repo.AssistantSession(ownerID, req.SessionID)
+	restoreAssistantFailures(req.Messages, old.Messages)
 	if !restoreAssistantActivities(req.Messages, old.Messages) {
 		c.JSON(409, gin.H{"error": "会话执行记录已更新，请重新打开后发送"})
 		return

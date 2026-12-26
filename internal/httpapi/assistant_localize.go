@@ -2,13 +2,17 @@ package httpapi
 
 import (
 	"net/http"
+	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/engine"
 	"agentflow/internal/locale"
+	"agentflow/internal/runtime"
 )
 
 // Assistant copy leaves the server in the reader's display language: the
@@ -18,7 +22,8 @@ import (
 // localizedAssistantCopy translates catalog-known assistant copy for lang
 // (en|vi). Chinese copy is looked up by its key. Failures are stored in the
 // content language, so a Vietnamese reader can also receive English copy;
-// it is mapped back to its Chinese key and translated from there.
+// it is mapped back to its Chinese key (exact sentence or formatted
+// pattern) and translated from there.
 func localizedAssistantCopy(lang locale.Language, text string) (string, bool) {
 	if !lang.IsEnglish() || strings.TrimSpace(text) == "" {
 		return "", false
@@ -29,15 +34,22 @@ func localizedAssistantCopy(lang locale.Language, text string) (string, bool) {
 	if lang != locale.Vietnamese {
 		return "", false
 	}
-	zh, ok := assistantEnglishSources()[strings.TrimSpace(text)]
+	trimmed := strings.TrimSpace(text)
+	if vi := assistantEnglishOnlyVietnamese[trimmed]; vi != "" {
+		return vi, true
+	}
+	zh, ok := assistantEnglishSources()[trimmed]
 	if !ok {
-		return "", false
+		zh, ok = assistantFailureEnglishSources()[trimmed]
 	}
-	translated, ok := locale.LocalizedMessage(locale.Vietnamese, zh)
-	if !ok || strings.TrimSpace(translated) == strings.TrimSpace(text) {
-		return "", false
+	if ok {
+		translated, found := locale.LocalizedMessage(locale.Vietnamese, zh)
+		if !found || strings.TrimSpace(translated) == trimmed {
+			return "", false
+		}
+		return translated, true
 	}
-	return translated, true
+	return assistantEnglishPatternVietnamese(trimmed)
 }
 
 var assistantEnglishSourceIndex = sync.OnceValue(func() map[string]string {
@@ -49,8 +61,8 @@ var assistantEnglishSourceIndex = sync.OnceValue(func() map[string]string {
 	sort.Strings(keys)
 	index := map[string]string{}
 	for _, key := range keys {
-		// Only plain sentences: a fmt pattern's English text never equals
-		// formatted copy, and the first key in order wins for shared text.
+		// Only plain sentences here; fmt patterns are matched by
+		// assistantEnglishPatterns. The first key in order wins for shared text.
 		en := strings.TrimSpace(entries[key])
 		if en == "" || len(locale.PlaceholderSignature(key)) > 0 {
 			continue
@@ -65,6 +77,206 @@ var assistantEnglishSourceIndex = sync.OnceValue(func() map[string]string {
 // assistantEnglishSources maps English catalog sentences to their Chinese key.
 func assistantEnglishSources() map[string]string { return assistantEnglishSourceIndex() }
 
+// assistantFailureEnglishSources maps the English copy of failures whose
+// Chinese text is an error value (not a literal) to that Chinese text, which
+// the catalog keys. Keep it in step with classifyAssistantFailure.
+var assistantFailureEnglishSources = sync.OnceValue(func() map[string]string {
+	return map[string]string{
+		"Another request is already running in this conversation.":                                                                     errAssistantNativeBusy.Error(),
+		"The runner bound to this conversation is no longer accessible. Start a new conversation or ask its owner to restore sharing.": errAssistantRunnerAccessRevoked.Error(),
+		"The conversation workspace changed and needs to be reinitialized.":                                                            engine.ErrConversationWorkspaceLost.Error(),
+		"Model provider rejected the credentials. Check your settings and retry.":                                                      errAssistantCredentialRejected.Error(),
+	}
+})
+
+// assistantEnglishOnlyVietnamese translates the assistant copy that exists
+// only in English (code fallbacks of the exit point and English-only
+// suggestions), so a Vietnamese reader of an English-stored failure gets it
+// in Vietnamese.
+var assistantEnglishOnlyVietnamese = func() map[string]string {
+	out := map[string]string{
+		assistantFailureGenericEnglish:                                 assistantFailureGenericVietnamese,
+		assistantFailureSuggestionEnglish:                              assistantFailureSuggestionVietnamese,
+		assistantReplyStoppedEnglish:                                   assistantReplyStoppedVietnamese,
+		"Check the CLI's authentication settings and provider access.": "Hãy kiểm tra cấu hình xác thực của CLI và quyền truy cập ở nhà cung cấp.",
+	}
+	for code, en := range assistantFailureEnglishMessages {
+		if vi := assistantFailureVietnameseMessages[code]; vi != "" {
+			out[en] = vi
+		}
+	}
+	return out
+}()
+
+const (
+	assistantReplyStoppedEnglish    = "The reply was stopped."
+	assistantReplyStoppedVietnamese = "Câu trả lời đã bị dừng."
+)
+
+// assistantEnglishPattern matches formatted English catalog copy and fills
+// the Vietnamese translation of the same key with the captured values.
+type assistantEnglishPattern struct {
+	re      *regexp.Regexp
+	vi      string
+	literal int
+}
+
+// assistantEnglishPatternMinLiteral keeps broad patterns ("%s: %s") from
+// capturing unrelated English text as values.
+const assistantEnglishPatternMinLiteral = 12
+
+var assistantEnglishPatterns = sync.OnceValue(func() []assistantEnglishPattern {
+	en := locale.CatalogEntries(locale.English)
+	vi := locale.CatalogEntries(locale.Vietnamese)
+	var out []assistantEnglishPattern
+	for key, enText := range en {
+		viText := vi[key]
+		signature := locale.PlaceholderSignature(key)
+		if len(signature) == 0 || viText == "" || locale.ContainsHan(enText) ||
+			!slices.Equal(signature, locale.PlaceholderSignature(enText)) || !slices.Equal(signature, locale.PlaceholderSignature(viText)) ||
+			strings.Contains(enText, "%[") {
+			continue
+		}
+		re, literal, ok := assistantFormatPattern(strings.TrimSpace(enText))
+		if !ok || literal < assistantEnglishPatternMinLiteral {
+			continue
+		}
+		out = append(out, assistantEnglishPattern{re: re, vi: strings.TrimSpace(viText), literal: literal})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].literal != out[j].literal {
+			return out[i].literal > out[j].literal
+		}
+		return out[i].vi < out[j].vi
+	})
+	return out
+})
+
+var assistantFormatVerb = regexp.MustCompile(`%(?:\[(\d+)\])?[-+# 0]*\d*(?:\.\d+)?([sdvq%])`)
+
+// assistantFormatPattern compiles a fmt format string into an anchored
+// regexp with one group per verb, and reports the length of its literal text.
+func assistantFormatPattern(format string) (*regexp.Regexp, int, bool) {
+	var expr strings.Builder
+	expr.WriteString(`(?s)^`)
+	last, literal, verbs := 0, 0, 0
+	for _, m := range assistantFormatVerb.FindAllStringSubmatchIndex(format, -1) {
+		expr.WriteString(regexp.QuoteMeta(format[last:m[0]]))
+		literal += m[0] - last
+		last = m[1]
+		switch format[m[4]:m[5]] {
+		case "%":
+			expr.WriteString("%")
+			literal++
+			continue
+		case "d":
+			expr.WriteString(`([-+]?\d+)`)
+		default:
+			expr.WriteString(`(.+?)`)
+		}
+		verbs++
+	}
+	expr.WriteString(regexp.QuoteMeta(format[last:]))
+	literal += len(format) - last
+	expr.WriteString(`$`)
+	if verbs == 0 {
+		return nil, 0, false
+	}
+	re, err := regexp.Compile(expr.String())
+	if err != nil {
+		return nil, 0, false
+	}
+	return re, literal, true
+}
+
+// assistantFillFormat substitutes values into the verbs of format in order;
+// "%[n]v" takes value n and "%%" becomes "%".
+func assistantFillFormat(format string, values []string) string {
+	next := 0
+	return assistantFormatVerb.ReplaceAllStringFunc(format, func(verb string) string {
+		m := assistantFormatVerb.FindStringSubmatch(verb)
+		if m[2] == "%" {
+			return "%"
+		}
+		index := next
+		if m[1] != "" {
+			if n, err := strconv.Atoi(m[1]); err == nil {
+				index = n - 1
+			}
+		}
+		next = index + 1
+		if index < 0 || index >= len(values) {
+			return verb
+		}
+		return values[index]
+	})
+}
+
+// assistantEnglishPatternVietnamese translates formatted English copy whose
+// catalog key is a fmt pattern; the most specific pattern wins.
+func assistantEnglishPatternVietnamese(text string) (string, bool) {
+	if len(text) > 4<<10 {
+		return "", false
+	}
+	for _, p := range assistantEnglishPatterns() {
+		if m := p.re.FindStringSubmatch(text); m != nil {
+			return assistantFillFormat(p.vi, m[1:]), true
+		}
+	}
+	return "", false
+}
+
+// assistantActionSentences maps each failure sentence the chat client parses
+// for an action (cliInstallHint in chatbot/src/cli-install.jsx, credentialHint
+// in chatbot/src/credentials.js) from its Chinese text to its English text,
+// for every engine. Both forms are produced by the errors themselves, so
+// the table cannot drift from them.
+var assistantActionSentences = sync.OnceValue(func() map[string]string {
+	engines := append([]string{assistantEngineCodeBuddy, assistantEngineCodex, assistantEngineClaude}, domain.AgentCLIExecutorKinds...)
+	out := map[string]string{}
+	for _, kind := range engines {
+		binary := runtime.AgentCLIBinary(kind)
+		if kind == assistantEngineClaude {
+			binary = "claude"
+		}
+		missing := assistantCLIMissingError{engine: kind, binary: binary}
+		out[missing.Error()] = missing.english()
+		for _, status := range []int{0, http.StatusUnauthorized, http.StatusForbidden} {
+			for _, runnerLogin := range []bool{false, true} {
+				credential := assistantCredentialError{engine: kind, status: status, runnerLogin: runnerLogin}
+				if _, ok := out[credential.Error()]; !ok {
+					out[credential.Error()] = credential.english()
+				}
+			}
+		}
+	}
+	return out
+})
+
+// assistantActionSentence keeps a client-parsed failure sentence readable
+// by the client: Chinese text becomes its English form for an en|vi reader
+// and the English form is kept as is. A Vietnamese translation would drop
+// the CLI install and API key actions.
+func assistantActionSentence(text string) (string, bool) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", false
+	}
+	sentences := assistantActionSentences()
+	if en, ok := sentences[text]; ok {
+		return en, true
+	}
+	if locale.ContainsHan(text) {
+		return "", false
+	}
+	for _, en := range sentences {
+		if en == text {
+			return text, true
+		}
+	}
+	return "", false
+}
+
 // localizeAssistantGeneration translates the failure and error of a
 // generation for an en|vi reader. The stored generation is not modified.
 func localizeAssistantGeneration(lang locale.Language, g domain.AssistantGeneration) domain.AssistantGeneration {
@@ -76,9 +288,9 @@ func localizeAssistantGeneration(lang locale.Language, g domain.AssistantGenerat
 		g.Failure = &failure
 		g.Error = failure.Message
 	} else if g.Status == "cancelled" && locale.ContainsHan(g.Error) {
-		g.Error = "The reply was stopped."
+		g.Error = assistantReplyStoppedEnglish
 		if lang == locale.Vietnamese {
-			g.Error = "Câu trả lời đã bị dừng."
+			g.Error = assistantReplyStoppedVietnamese
 		}
 	} else if text, ok := localizedAssistantCopy(lang, g.Error); ok {
 		g.Error = text
@@ -153,4 +365,23 @@ func assistantSessionForViewer(r *http.Request, s domain.AssistantSession, viewe
 	s = sanitizeAssistantSessionForViewer(s, viewerID)
 	s.Messages = localizeAssistantMessages(locale.Request(r), s.Messages)
 	return s
+}
+
+// restoreAssistantFailures puts back the stored failure of each assistant
+// message the client sends again. Failures are server-owned and reach the
+// client in its display language (assistantSessionForViewer), so the copy
+// a client echoes can differ from the stored one; restoring it keeps the
+// transcript comparisons byte-exact and never persists a translated or
+// client-edited failure.
+func restoreAssistantFailures(messages, stored []domain.AssistantMessage) {
+	for i := range messages {
+		if i >= len(stored) {
+			return
+		}
+		if messages[i].Failure == nil || stored[i].Failure == nil || messages[i].Role != "assistant" || stored[i].Role != "assistant" {
+			continue
+		}
+		failure := *stored[i].Failure
+		messages[i].Failure = &failure
+	}
 }

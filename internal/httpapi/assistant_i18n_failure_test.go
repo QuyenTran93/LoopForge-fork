@@ -44,8 +44,17 @@ func TestAssistantContentLanguageFailuresReachVietnamese(t *testing.T) {
 				t.Fatalf("content-language copy is Chinese: %q", stored.Message)
 			}
 			got := localizeAssistantFailure(locale.Vietnamese, stored)
-			if assistantFailureUntranslatedEnglish(got.Message) || assistantFailureUntranslatedEnglish(got.Suggestion) {
-				t.Fatalf("vi reader got English: %q / %q", got.Message, got.Suggestion)
+			if name == "credential" || name == "cli" {
+				// The chat client parses these sentences for its API key and
+				// CLI install actions, so they keep their English form.
+				if got.Message != stored.Message {
+					t.Fatalf("vi reader lost the action sentence: %q, stored %q", got.Message, stored.Message)
+				}
+			} else if looksEnglish(got.Message) {
+				t.Fatalf("vi reader got English: %q", got.Message)
+			}
+			if looksEnglish(got.Suggestion) {
+				t.Fatalf("vi reader got an English suggestion: %q", got.Suggestion)
 			}
 			if got.Code != stored.Code || got.Phase != stored.Phase || got.StatusCode != stored.StatusCode {
 				t.Fatalf("structured fields changed: %+v", got)
@@ -68,7 +77,7 @@ func TestAssistantContentLanguageFailuresReachVietnamese(t *testing.T) {
 	timeout.Message = "生成超时"
 	g := localizeAssistantGeneration(locale.Vietnamese.Content(), domain.AssistantGeneration{Status: "failed", Error: timeout.Message, Failure: &timeout})
 	out := localizeAssistantGeneration(locale.Vietnamese, g)
-	if assistantFailureUntranslatedEnglish(out.Failure.Message) || assistantFailureUntranslatedEnglish(out.Failure.Suggestion) || out.Error != out.Failure.Message {
+	if looksEnglish(out.Failure.Message) || looksEnglish(out.Failure.Suggestion) || out.Error != out.Failure.Message {
 		t.Fatalf("vi deadline failure: %q / %q (error %q)", out.Failure.Message, out.Failure.Suggestion, out.Error)
 	}
 	// Copy already in Vietnamese is kept.
@@ -76,6 +85,14 @@ func TestAssistantContentLanguageFailuresReachVietnamese(t *testing.T) {
 	if got := localizeAssistantFailure(locale.Vietnamese, vi); got != vi {
 		t.Fatalf("Vietnamese copy changed: %+v", got)
 	}
+}
+
+// looksEnglish reports copy with no Chinese and no letter only Vietnamese
+// uses: an English sentence a Vietnamese reader should not receive.
+func looksEnglish(text string) bool {
+	const vietnamese = "àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ"
+	text = strings.TrimSpace(text)
+	return text != "" && !locale.ContainsHan(text) && !strings.ContainsAny(strings.ToLower(text), vietnamese)
 }
 
 // The English of every literal failure pair must equal the catalog's English

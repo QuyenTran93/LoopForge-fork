@@ -122,51 +122,48 @@ var genericErrorFallback = [2]string{"The operation could not be completed. Try 
 
 // localizeAssistantFailure translates failure copy for the display language
 // lang (en|vi) through the catalog: Chinese copy by its key, and for
-// Vietnamese also English copy stored in the content language. Copy the
-// catalog does not know falls back to the sentence for the code, then to a
-// generic sentence, in the reader's language. Chinese readers get the
+// Vietnamese also English copy stored in the content language. Chinese copy
+// the catalog does not know falls back to the sentence for the code, then to
+// a generic sentence, in the reader's language. Sentences the chat client
+// parses for the CLI install and API key actions keep their English form,
+// and other English copy the catalog cannot map is kept as stored rather
+// than replaced by a less specific sentence. Chinese readers get the
 // failure unchanged.
 func localizeAssistantFailure(lang locale.Language, failure domain.AssistantFailure) domain.AssistantFailure {
 	if !lang.IsEnglish() {
 		return failure
 	}
-	vi := lang == locale.Vietnamese
-	if text, ok := localizedAssistantCopy(lang, failure.Message); ok {
-		failure.Message = text
-	} else if locale.ContainsHan(failure.Message) || vi && assistantFailureUntranslatedEnglish(failure.Message) {
-		failure.Message = assistantFailureFallbackMessage(lang, failure.Code)
-	}
-	if text, ok := localizedAssistantCopy(lang, failure.Suggestion); ok {
-		failure.Suggestion = text
-	} else if locale.ContainsHan(failure.Suggestion) || vi && assistantFailureUntranslatedEnglish(failure.Suggestion) {
-		failure.Suggestion = "Check any operations already completed before retrying. Download the diagnostics if the problem persists."
-		if vi {
-			failure.Suggestion = "Hãy kiểm tra các thao tác đã hoàn tất trước khi thử lại. Nếu vẫn gặp lỗi, hãy tải thông tin chẩn đoán."
+	failure.Message = localizeAssistantFailureText(lang, failure.Message, func() string {
+		return assistantFailureFallbackMessage(lang, failure.Code)
+	})
+	failure.Suggestion = localizeAssistantFailureText(lang, failure.Suggestion, func() string {
+		if lang == locale.Vietnamese {
+			return assistantFailureSuggestionVietnamese
 		}
-	}
+		return assistantFailureSuggestionEnglish
+	})
 	return failure
 }
 
-// assistantFailureUntranslatedEnglish reports failure copy stored in English
-// (the content language of a Vietnamese reader) that the catalog could not
-// map back to its Chinese key, such as text formatted with a CLI name.
-// Copy already in Vietnamese is left alone.
-func assistantFailureUntranslatedEnglish(text string) bool {
-	text = strings.TrimSpace(text)
-	if text == "" || locale.ContainsHan(text) {
-		return false
+func localizeAssistantFailureText(lang locale.Language, text string, fallback func() string) string {
+	if sentence, ok := assistantActionSentence(text); ok {
+		return sentence
 	}
-	for _, r := range strings.ToLower(text) {
-		if strings.ContainsRune(vietnameseLetters, r) {
-			return false
-		}
+	if translated, ok := localizedAssistantCopy(lang, text); ok {
+		return translated
 	}
-	return true
+	if locale.ContainsHan(text) {
+		return fallback()
+	}
+	return text
 }
 
-// vietnameseLetters are lowercase letters used by Vietnamese and not by
-// English, which tell Vietnamese copy apart from English copy.
-const vietnameseLetters = "àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ"
+const (
+	assistantFailureGenericEnglish       = "The assistant could not complete this reply. See the diagnostic report for details."
+	assistantFailureGenericVietnamese    = "Trợ lý không thể hoàn tất câu trả lời này. Hãy xem báo cáo chẩn đoán để biết chi tiết."
+	assistantFailureSuggestionEnglish    = "Check any operations already completed before retrying. Download the diagnostics if the problem persists."
+	assistantFailureSuggestionVietnamese = "Hãy kiểm tra các thao tác đã hoàn tất trước khi thử lại. Nếu vẫn gặp lỗi, hãy tải thông tin chẩn đoán."
+)
 
 // assistantFailureFallbackMessage is the sentence for code in lang (en|vi)
 // when the catalog does not know the failure's own message.
@@ -175,12 +172,12 @@ func assistantFailureFallbackMessage(lang locale.Language, code string) string {
 		if text := assistantFailureVietnameseMessages[code]; text != "" {
 			return text
 		}
-		return "Trợ lý không thể hoàn tất câu trả lời này. Hãy xem báo cáo chẩn đoán để biết chi tiết."
+		return assistantFailureGenericVietnamese
 	}
 	if text := assistantFailureEnglishMessages[code]; text != "" {
 		return text
 	}
-	return "The assistant could not complete this reply. See the diagnostic report for details."
+	return assistantFailureGenericEnglish
 }
 
 var assistantFailureEnglishMessages = map[string]string{

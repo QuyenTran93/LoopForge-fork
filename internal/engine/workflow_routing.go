@@ -468,6 +468,57 @@ func artifactAvailable(role, node *artifactIndex) []string {
 	return out
 }
 
+// sourceArtifacts holds the artifact indexes of one routing source step: its
+// own contracts and its role's (nil without a role).
+type sourceArtifacts struct {
+	node *artifactIndex
+	role *artifactIndex
+}
+
+// undeclaredArtifactMaxNames and undeclaredArtifactMaxRunes bound the
+// undeclared-artifact error: it lists at most that many names, each and the
+// quoted IDs cut to that many characters, so its size does not grow with the
+// role's contracts (an import keeps one such error per LOOP).
+const (
+	undeclaredArtifactMaxNames = 20
+	undeclaredArtifactMaxRunes = 80
+)
+
+func undeclaredArtifactError(edgeID, artifact, nodeID string, available []string) error {
+	edgeID = truncateRunes(edgeID, undeclaredArtifactMaxRunes)
+	artifact = truncateRunes(artifact, undeclaredArtifactMaxRunes)
+	nodeID = truncateRunes(nodeID, undeclaredArtifactMaxRunes)
+	if len(available) == 0 {
+		return fmt.Errorf("edge %s references undeclared artifact %q (node %s declares no artifacts)", edgeID, artifact, nodeID)
+	}
+	shown := available
+	if len(shown) > undeclaredArtifactMaxNames {
+		shown = shown[:undeclaredArtifactMaxNames]
+	}
+	names := make([]string, len(shown))
+	for i, name := range shown {
+		names[i] = truncateRunes(name, undeclaredArtifactMaxRunes)
+	}
+	list := strings.Join(names, ", ")
+	if more := len(available) - len(shown); more > 0 {
+		list += fmt.Sprintf(", and %d more", more)
+	}
+	return fmt.Errorf("edge %s references undeclared artifact %q (node %s declares: %s)", edgeID, artifact, nodeID, list)
+}
+
+// truncateRunes cuts s to at most n characters, marking a cut with "…". It
+// reads at most n characters of s and returns a copy, never s's tail.
+func truncateRunes(s string, n int) string {
+	count := 0
+	for i := range s {
+		if count == n {
+			return strings.Clone(s[:i]) + "…"
+		}
+		count++
+	}
+	return s
+}
+
 // routingArtifactIndex caches the role artifact indexes of a routing check.
 // One instance may serve the LOOPs of a bundle import so that a role used by
 // many steps or LOOPs is resolved and indexed once.
@@ -530,7 +581,7 @@ func validateRoutingWithArtifacts(wf domain.WorkflowDefinition, idx *routingArti
 	labels := map[string]map[string]bool{}
 	conditions := map[string]bool{}
 	defaults := map[string]bool{}
-	nodeArtifacts := map[string]*artifactIndex{}
+	nodeArtifacts := map[string]sourceArtifacts{}
 	for _, edge := range wf.Edges {
 		source := nodes[edge.Source]
 		if source.DefaultTarget != "" && source.DefaultTarget == edge.Target {
@@ -575,18 +626,15 @@ func validateRoutingWithArtifacts(wf domain.WorkflowDefinition, idx *routingArti
 			// its role's contracts once per role (shared across the LOOPs of
 			// one check), never once per edge or per step: a role may declare
 			// many artifacts and many steps may use it.
-			nodeIdx, seen := nodeArtifacts[source.ID]
+			// The role is looked up once per source step too: resolving it
+			// trims and compares the step's raw role ID.
+			sourceIdx, seen := nodeArtifacts[source.ID]
 			if !seen {
-				nodeIdx = newArtifactIndex(source.ArtifactOutputs)
-				nodeArtifacts[source.ID] = nodeIdx
+				sourceIdx = sourceArtifacts{node: newArtifactIndex(source.ArtifactOutputs), role: idx.role(wf, source)}
+				nodeArtifacts[source.ID] = sourceIdx
 			}
-			roleIdx := idx.role(wf, source)
-			if !artifactDeclared(roleIdx, nodeIdx, c.Artifact) {
-				available := artifactAvailable(roleIdx, nodeIdx)
-				if len(available) == 0 {
-					return fmt.Errorf("edge %s references undeclared artifact %q (node %s declares no artifacts)", edge.ID, c.Artifact, source.ID)
-				}
-				return fmt.Errorf("edge %s references undeclared artifact %q (node %s declares: %s)", edge.ID, c.Artifact, source.ID, strings.Join(available, ", "))
+			if !artifactDeclared(sourceIdx.role, sourceIdx.node, c.Artifact) {
+				return undeclaredArtifactError(edge.ID, c.Artifact, source.ID, artifactAvailable(sourceIdx.role, sourceIdx.node))
 			}
 			if source.ExecutionScope == domain.ExecutionScopeRepositories {
 				return fmt.Errorf("edge %s artifact condition is ambiguous for repository-scoped outputs", edge.ID)

@@ -3373,7 +3373,10 @@ paths:
             any depth in total, more than 1000000 object keys at any depth
             in total, more than 1000 secrets or requirements, an ID
             (including a role, LOOP node or LOOP preview executor ID, a LOOP
-            edge ID, source or target, and an MCP key) over 256 bytes, a
+            node's role or LOOP ID as written, a LOOP edge ID, source or
+            target, and an MCP key) over 256 bytes, a role or LOOP node
+            artifact name or path over 1024 bytes or media type over 256
+            bytes, a
             role model, effort or runner binding, a LOOP node runner
             binding, a LOOP preview kind or model, or an edge when,
             condition type or artifact over 256 bytes, an edge condition
@@ -3461,6 +3464,7 @@ paths:
         be absent or null, else the bundle is refused with 400 before it is
         decoded (export never writes them). Field bounds: asset, reference,
         LOOP node, role and LOOP node executor, LOOP preview executor, LOOP
+        node role and LOOP (as written, before trimming), LOOP
         edge ID, source and target, MCP key and decision newId IDs, secret
         refs and the type and ID fields of manifest assets, files, secrets
         and requirements up to 256 bytes; a manifest secret's field and name
@@ -3469,7 +3473,8 @@ paths:
         model, and an edge's when, condition type and condition artifact
         up to 256 bytes; an edge condition value, pointer and equals up to
         4096 bytes; a LOOP preview's source path and index file up to 1024
-        bytes;
+        bytes; role and LOOP node artifact names and paths up to 1024
+        bytes and media types up to 256 bytes;
         asset names up to 255 characters (and 1024 bytes); LOOP node names
         up to 1024 bytes; file paths up to 512 characters (and 1024 bytes);
         manifest requirement details up to 4096 bytes; an MCP authType and

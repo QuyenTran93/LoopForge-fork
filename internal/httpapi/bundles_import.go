@@ -470,7 +470,7 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context, importRelease *func())
 			continue // a target executor; the planner checks that it exists
 		}
 		if err := validateCatalogAgentExecutorIn(&agent, lang); err != nil {
-			state.Invalid[domain.BundleItemRef{Type: domain.BundleAssetAgent, ID: agent.ID}] = lang.Message(err.Error())
+			state.Invalid[domain.BundleItemRef{Type: domain.BundleAssetAgent, ID: agent.ID}] = domain.BundleImportReason(lang.Message(err.Error()))
 		}
 	}
 	if len(req.Bundle.Assets.Workflows) > 0 {
@@ -569,7 +569,7 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 	for _, a := range w.Agents {
 		agents[a.Def.ID] = a.Def
 		if err := repo.ValidateAgentDefinition(a.Def); err != nil {
-			invalid[a.Ref] = err.Error()
+			invalid[a.Ref] = domain.BundleImportReason(err.Error())
 		}
 	}
 	loops := map[string]bool{}
@@ -609,7 +609,7 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 			return nil, err
 		}
 		if err := h.bundleWorkflowCheck(item.Def, agents, routingCheck, state.SandboxError == ""); err != nil {
-			invalid[item.Ref] = err.Error()
+			invalid[item.Ref] = domain.BundleImportReason(err.Error())
 			continue
 		}
 		// The runner-binding check of a LOOP save, with the planned roles
@@ -625,7 +625,7 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 				if ctxErr := c.Request.Context().Err(); ctxErr != nil {
 					return nil, ctxErr
 				}
-				invalid[item.Ref] = lang.Message(err.Error())
+				invalid[item.Ref] = domain.BundleImportReason(lang.Message(err.Error()))
 				continue
 			}
 		}
@@ -651,7 +651,7 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 			reason = workflowNestedReferenceBlocker(bundlePlannedWorkflows(w), item.Def.ID, lang)
 		}
 		if reason != "" {
-			invalid[item.Ref] = reason
+			invalid[item.Ref] = domain.BundleImportReason(reason)
 		}
 	}
 	if len(w.Rules) > 0 {
@@ -666,7 +666,7 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 		}
 		for _, item := range w.Rules {
 			if err := repo.RuleWorkflowBindingsError(item.Def, loops, bound, item.Previous.WorkflowIDs); err != nil {
-				invalid[item.Ref] = err.Error()
+				invalid[item.Ref] = domain.BundleImportReason(err.Error())
 			}
 		}
 	}
@@ -675,12 +675,12 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 			continue // an undecided conflict: no row ID until skip, rename or overwrite
 		}
 		if err := repo.ValidateBundleMCPWrite(item); err != nil {
-			invalid[item.Ref] = err.Error()
+			invalid[item.Ref] = domain.BundleImportReason(err.Error())
 		}
 	}
 	for _, item := range w.Skills {
 		if err := repo.ValidateBundleFiles(item.Files, domain.SkillFileMaxBytes); err != nil {
-			invalid[item.Ref] = err.Error()
+			invalid[item.Ref] = domain.BundleImportReason(err.Error())
 		}
 	}
 	return invalid, nil

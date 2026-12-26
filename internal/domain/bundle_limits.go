@@ -140,7 +140,16 @@ func BundleFieldSizeError(b Bundle) string {
 			if msg := first(over("node ID of "+loop+":", node.ID, BundleImportMaxIDBytes),
 				over("node name of "+loop+":", node.Name, BundleImportMaxNameBytes),
 				over("node executor of "+loop+":", node.ExecutorID, BundleImportMaxIDBytes),
-				overSetting("a node runner binding of "+loop, node.ExecutionRunnerID, BundleImportMaxSettingBytes)); msg != "" {
+				overSetting("a node runner binding of "+loop, node.ExecutionRunnerID, BundleImportMaxSettingBytes),
+				// Raw, not trimmed: the reference checks above see the
+				// trimmed IDs, and a built-in preview role ID is not a
+				// reference, but the routing and runner checks compare the
+				// raw value on every visit.
+				overSetting("a node role ID of "+loop, node.AgentID, BundleImportMaxIDBytes),
+				overSetting("a node LOOP ID of "+loop, node.SOPWorkflowID, BundleImportMaxIDBytes)); msg != "" {
+				return msg
+			}
+			if msg := bundleArtifactsSizeError("a node of "+loop, node.ArtifactOutputs); msg != "" {
 				return msg
 			}
 		}
@@ -180,7 +189,8 @@ func BundleFieldSizeError(b Bundle) string {
 		if msg := first(over("the executor of "+role, agent.ExecutorID, BundleImportMaxIDBytes),
 			overSetting("the model of "+role, agent.Model, BundleImportMaxSettingBytes),
 			overSetting("the effort of "+role, agent.Effort, BundleImportMaxSettingBytes),
-			overSetting("the runner binding of "+role, agent.ExecutionRunnerID, BundleImportMaxSettingBytes)); msg != "" {
+			overSetting("the runner binding of "+role, agent.ExecutionRunnerID, BundleImportMaxSettingBytes),
+			bundleArtifactsSizeError(role, agent.ArtifactOutputs)); msg != "" {
 			return msg
 		}
 	}
@@ -231,6 +241,23 @@ func BundleFieldSizeError(b Bundle) string {
 		if msg := first(over("manifest.requirements kind", r.Kind, BundleImportMaxIDBytes), over("manifest.requirements asset type", r.AssetType, BundleImportMaxIDBytes),
 			over("manifest.requirements asset ID", r.AssetID, BundleImportMaxIDBytes), over("manifest.requirements detail", r.Detail, BundleImportMaxDetailBytes)); msg != "" {
 			return msg
+		}
+	}
+	return ""
+}
+
+// bundleArtifactsSizeError rejects an artifact contract whose name or path
+// is over the import bounds: the routing check indexes and quotes them. The
+// values are not quoted.
+func bundleArtifactsSizeError(owner string, contracts []ArtifactContract) string {
+	for _, a := range contracts {
+		switch {
+		case len(a.Name) > BundleImportMaxNameBytes:
+			return fmt.Sprintf("an artifact name of %s exceeds %d bytes", owner, BundleImportMaxNameBytes)
+		case len(a.Path) > BundleImportMaxPathBytes:
+			return fmt.Sprintf("an artifact path of %s exceeds %d bytes", owner, BundleImportMaxPathBytes)
+		case len(a.MediaType) > BundleImportMaxSettingBytes:
+			return fmt.Sprintf("an artifact media type of %s exceeds %d bytes", owner, BundleImportMaxSettingBytes)
 		}
 	}
 	return ""
@@ -476,4 +503,11 @@ func bundleTruncateBytes(s string, n int) string {
 		cut--
 	}
 	return strings.ToValidUTF8(s[:cut], "") + "…"
+}
+
+// BundleImportReason shortens a check's error to the length a plan reason
+// may have, so an import that collects one reason per asset keeps at most
+// BundleImportMaxMessageBytes for each, whatever the error quoted.
+func BundleImportReason(s string) string {
+	return bundleTruncateBytes(s, BundleImportMaxMessageBytes)
 }

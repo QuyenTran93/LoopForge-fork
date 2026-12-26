@@ -618,3 +618,38 @@ func TestEpicMiddleBlockedWhenParentFinishedAdvice(t *testing.T) {
 		}
 	}
 }
+
+// Review F30: a legacy BaseBranch holding the repository default is not an
+// epic branch in the finished-parent advice, as in the reparent guard: the
+// middle epic's own value keeps no branch cut from the parent, and a
+// grandparent keeping it does not hold the parent's work merged into main.
+func TestEpicMiddleFinishedParentAdviceIgnoresDefaultBranch(t *testing.T) {
+	detach := "Detach this issue from it, or move it under an open epic issue"
+	t.Run("own legacy default branch", func(t *testing.T) {
+		env := newEpicDispatchEnv(t)
+		middle := env.putMiddleEpic()
+		middle.RepositoryBranches, middle.BaseBranch = nil, "main"
+		middle = env.put(middle)
+		parent, _ := env.st.Issue("epic")
+		parent.Status, parent.DeliveryState = "done", "merged"
+		parent.SetDeliveryMRs([]domain.DeliveryMR{{RepositoryID: epicTestOther, URL: "https://github.com/acme/lib/pull/1", State: "merged"}})
+		parent = env.put(parent)
+		repository, _ := env.st.Repository(epicTestRepo)
+		err := middleEpicParentFinished(env.d, middle, parent, []domain.Repository{repository})
+		wantHTTPError(t, err, http.StatusConflict, detach)
+	})
+	t.Run("grandparent legacy default branch", func(t *testing.T) {
+		env := newEpicDispatchEnv(t)
+		middle := env.putMiddleEpic()
+		env.put(domain.Issue{ID: "top", Title: "top", Status: "in_progress", Number: 6, RepositoryIDs: []string{epicTestRepo}, BaseBranch: "main"})
+		parent, _ := env.st.Issue("epic")
+		parent.ParentID, parent.Status, parent.DeliveryState = "top", "done", "merged"
+		parent.SetDeliveryMRs([]domain.DeliveryMR{{RepositoryID: epicTestRepo, URL: "https://github.com/acme/app/pull/7", State: "integrated", TargetBranch: "main"}})
+		env.put(parent)
+		_, err := env.plan(middle, dispatchRequest{})
+		wantHTTPError(t, err, http.StatusConflict, "Reopen parent issue #7")
+		if strings.Contains(err.Error(), "Move this issue under issue #6") {
+			t.Fatalf("advice %q treats the grandparent's default branch as its epic branch", err)
+		}
+	})
+}

@@ -342,6 +342,19 @@ func mergedIntoEpicBranch(mr domain.DeliveryMR, parent domain.Issue, repositoryI
 	return false
 }
 
+// epicLookupIssue loads an issue for the epic delivery checks (see
+// epicWorkReaches) with a legacy BaseBranch holding the repository default
+// read as blank (see normalizeLegacyIssueBaseBranch): that value is not an
+// epic branch, so an ancestor keeping it must not count as the target of an
+// integrated delivery MR into the default branch.
+func (h issuesHandlers) epicLookupIssue(id string) (domain.Issue, bool) {
+	issue, ok := h.repo.Issue(id)
+	if ok {
+		h.normalizeLegacyIssueBaseBranch(&issue)
+	}
+	return issue, ok
+}
+
 // epicDeliveredToDefault reports a parent epic whose work reached the default
 // branch: its delivery MRs are merged (see epicDeliveryMerged), and so are
 // every ancestor's, because a nested epic's delivery MR only merges into its
@@ -688,7 +701,7 @@ func (h issuesHandlers) guardEpicReparent(v, existing domain.Issue) ([]string, e
 	for id := range kept {
 		repositoryIDs = append(repositoryIDs, id)
 	}
-	if !ok || epicWorkReaches(h.repo.Issue, old, v.ParentID, repositoryIDs) {
+	if !ok || epicWorkReaches(h.epicLookupIssue, old, v.ParentID, repositoryIDs) {
 		return nil, nil
 	}
 	return nil, HTTPError{http.StatusConflict, fmt.Sprintf("Issue #%d already records the epic branch %s, cut from the epic branch of parent issue #%d; changing its parent would merge that parent's work into the new target. Merge the epic branch into parent issue #%d's epic branch if needed and delete it on the remote, then save with clearEpicBranches: true to cut a new one from the new base (or pick a different branch) to change the parent", existing.Number, branches, old.Number, old.Number)}
@@ -777,7 +790,7 @@ func (h issuesHandlers) reparentEpicBranchSources(v *domain.Issue, existing doma
 			return
 		}
 		for id, branch := range kept {
-			if !epicDeliveredToDefault(h.repo.Issue, old, []string{id}) {
+			if !epicDeliveredToDefault(h.epicLookupIssue, old, []string{id}) {
 				continue
 			}
 			if source, known := existing.EpicBranchSourceFor(id, branch); !known || source != "" {

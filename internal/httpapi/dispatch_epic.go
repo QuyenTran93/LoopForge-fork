@@ -163,11 +163,17 @@ func middleEpicParentFinished(d *deps, issue, parent domain.Issue, repositories 
 	if state == "" {
 		return nil
 	}
+	// Like guardEpicReparent (see reparentKeptBranches), a legacy BaseBranch
+	// holding the repository default is not an epic branch: such a repository
+	// keeps no branch cut from the parent.
+	h := issuesHandlers{deps: d}
+	h.normalizeLegacyIssueBaseBranch(&issue)
+	h.normalizeLegacyIssueBaseBranch(&parent)
 	var repositoryIDs []string
 	fromParent := false
 	for _, repository := range repositories {
 		branch := issue.WorkBranchForRepository(repository.ID)
-		if branch == "" {
+		if branch == "" || issueSharedBranch(branch, repository) {
 			continue
 		}
 		repositoryIDs = append(repositoryIDs, repository.ID)
@@ -182,10 +188,10 @@ func middleEpicParentFinished(d *deps, issue, parent domain.Issue, repositories 
 	}
 	advice := "Detach this issue from it, or move it under an open epic issue; its epic branch only adds work already delivered by the parent"
 	grandparentID := strings.TrimSpace(parent.ParentID)
-	grandparent, hasGrandparent := d.repo.Issue(grandparentID)
+	grandparent, hasGrandparent := h.epicLookupIssue(grandparentID)
 	switch {
-	case !fromParent || epicDeliveredToDefault(d.repo.Issue, parent, repositoryIDs):
-	case grandparentID != "" && grandparentID != parent.ID && hasGrandparent && epicWorkReaches(d.repo.Issue, parent, grandparentID, repositoryIDs):
+	case !fromParent || epicDeliveredToDefault(h.epicLookupIssue, parent, repositoryIDs):
+	case grandparentID != "" && grandparentID != parent.ID && hasGrandparent && epicWorkReaches(h.epicLookupIssue, parent, grandparentID, repositoryIDs):
 		advice = fmt.Sprintf("Move this issue under issue #%d, the parent's parent, whose epic branch already holds the parent's merged work, or reopen parent issue #%d", grandparent.Number, parent.Number)
 	default:
 		advice = fmt.Sprintf("Reopen parent issue #%d. To detach or move this epic instead, merge its epic branch into parent issue #%d's epic branch if needed and delete it on the remote, then save it with the new parent and clearEpicBranches: true to cut a new one from the new base", parent.Number, parent.Number)
@@ -213,9 +219,10 @@ func orphanedMiddleEpic(d *deps, issue domain.Issue, repositories []domain.Repos
 	var kept []string
 	for _, repository := range repositories {
 		// The issue has children, so any recorded work branch (an epic
-		// branch or a manually named one) is its epic branch.
+		// branch or a manually named one) is its epic branch, except the
+		// repository default (a legacy BaseBranch), which is no epic branch.
 		branch := issue.WorkBranchForRepository(repository.ID)
-		if branch == "" {
+		if branch == "" || issueSharedBranch(branch, repository) {
 			continue
 		}
 		// A branch the platform cut from the default branch holds no work

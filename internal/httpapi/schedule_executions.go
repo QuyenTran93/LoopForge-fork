@@ -151,8 +151,8 @@ func (h *scheduleHandlers) scheduleExecutionViews(items []domain.ScheduleJobExec
 	}
 	out := make([]scheduleJobExecutionView, len(items))
 	for i, e := range items {
+		e.Error = localizeScheduleError(e.Error, e.Blockers, lang)
 		e.Blockers = localizeScheduleBlockers(e.Blockers, lang)
-		e.Error = localizeScheduleError(e.Error, lang)
 		out[i] = scheduleJobExecutionView{ScheduleJobExecution: e}
 		if alive, checked := exists[e.SessionID]; checked && e.Status != "running" {
 			out[i].SessionGone = !alive

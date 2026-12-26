@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"sort"
 	"strings"
 
 	"agentflow/internal/domain"
@@ -151,12 +152,21 @@ func localizeScheduleBlockers(blockers []domain.ScheduleJobBlocker, lang locale.
 
 // localizeScheduleError returns a schedule job's lastError (or an
 // execution's error) in the display language. A job waiting on a baseline
-// stores its blockers' reasons joined with "; ", so each part is translated
-// on its own; other errors are a tool's or the platform's message and only
-// go through exact or anchored catalog copy. The stored text is not modified.
-func localizeScheduleError(text string, lang locale.Language) string {
+// stores its baseline blockers' reasons joined with "; "; blockers are the
+// stored (untranslated) blockers of the same job or execution, so that text
+// is rebuilt from each blocker's translated reason (a reason such as an
+// AlignConflictError message may itself contain "; "). Other errors are a
+// tool's or the platform's message and only go through exact or anchored
+// catalog copy. The stored text is not modified.
+func localizeScheduleError(text string, blockers []domain.ScheduleJobBlocker, lang locale.Language) string {
 	if !lang.IsEnglish() || strings.TrimSpace(text) == "" {
 		return text
+	}
+	if parts, ok := splitBlockerReasons(text, blockers); ok {
+		for i, part := range parts {
+			parts[i] = lang.Display(part)
+		}
+		return strings.Join(parts, "; ")
 	}
 	if translated := lang.DisplayFreeText(text); translated != text {
 		return translated
@@ -169,6 +179,55 @@ func localizeScheduleError(text string, lang locale.Language) string {
 		parts[i] = lang.DisplayFreeText(part)
 	}
 	return strings.Join(parts, "; ")
+}
+
+// splitBlockerReasons splits text into the baseline blocker reasons it was
+// joined from (in any order, each reason trimmed as the scheduler stores it).
+// ok is false when text is not exactly such a join.
+func splitBlockerReasons(text string, blockers []domain.ScheduleJobBlocker) ([]string, bool) {
+	var reasons []string
+	seen := map[string]bool{}
+	for _, blocker := range blockers {
+		if blocker.IsDependency() {
+			continue
+		}
+		reason := strings.TrimSpace(blocker.Reason)
+		if reason == "" || seen[reason] {
+			continue
+		}
+		seen[reason] = true
+		reasons = append(reasons, reason)
+	}
+	if len(reasons) == 0 {
+		return nil, false
+	}
+	// Longest reasons first, so a reason that is a prefix of another does not
+	// cut the longer one short.
+	sort.SliceStable(reasons, func(i, j int) bool { return len(reasons[i]) > len(reasons[j]) })
+	used := make([]bool, len(reasons))
+	var match func(rest string, acc []string) ([]string, bool)
+	match = func(rest string, acc []string) ([]string, bool) {
+		for i, reason := range reasons {
+			if used[i] || !strings.HasPrefix(rest, reason) {
+				continue
+			}
+			tail := rest[len(reason):]
+			if tail != "" && !strings.HasPrefix(tail, "; ") {
+				continue
+			}
+			used[i] = true
+			next := append(acc, reason)
+			if tail == "" {
+				return next, true
+			}
+			if out, ok := match(tail[len("; "):], next); ok {
+				return out, true
+			}
+			used[i] = false
+		}
+		return nil, false
+	}
+	return match(text, nil)
 }
 
 // restoreTranscriptNotes returns messages with the platform's transcript

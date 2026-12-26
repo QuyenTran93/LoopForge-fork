@@ -367,19 +367,52 @@ func TestLocalizeScheduleErrorWhileWaitingOnBaseline(t *testing.T) {
 		"vi": "baseline của kho đang bị chặn; LOOP đã bị huỷ.",
 	}
 	for lang, want := range cases {
-		if got := localizeScheduleError(stored, locale.Language(lang)); got != want {
+		if got := localizeScheduleError(stored, nil, locale.Language(lang)); got != want {
 			t.Errorf("%s lastError = %q, want %q", lang, got, want)
 		}
 	}
-	if got := localizeScheduleError(conflict, locale.Vietnamese); !strings.HasPrefix(got, "Nhánh tích hợp agentflow/integration xung đột với nhánh mặc định main (a.go).") {
+	if got := localizeScheduleError(conflict, nil, locale.Vietnamese); !strings.HasPrefix(got, "Nhánh tích hợp agentflow/integration xung đột với nhánh mặc định main (a.go).") {
 		t.Errorf("vi conflict = %q", got)
 	}
-	if got := localizeScheduleError(conflict, locale.English); got != conflict {
+	if got := localizeScheduleError(conflict, nil, locale.English); got != conflict {
 		t.Errorf("en conflict = %q", got)
 	}
 	free := "git fetch failed; exit status 128"
-	if got := localizeScheduleError(free, locale.English); got != free {
+	if got := localizeScheduleError(free, nil, locale.English); got != free {
 		t.Errorf("free text rewritten: %q", got)
+	}
+}
+
+// Two repositories conflicting in one execution store both AlignConflictError
+// messages (each containing "; ") joined with "; "; every reason is
+// translated, not only the start and end of the joined text.
+func TestLocalizeScheduleErrorWithSeveralBaselineConflicts(t *testing.T) {
+	first := (&engine.AlignConflictError{Integrate: "agentflow/integration", Default: "main", Files: []string{"a.go"}}).Error()
+	second := (&engine.AlignConflictError{Integrate: "agentflow/integration", Default: "develop", Files: []string{"b.go"}}).Error()
+	blockers := []domain.ScheduleJobBlocker{
+		{Kind: domain.ScheduleBlockerBaseline, RepositoryID: "repo-a", Reason: first},
+		{Kind: domain.ScheduleBlockerBaseline, RepositoryID: "repo-b", Reason: second},
+		{Kind: domain.ScheduleBlockerDependency, IssueID: "issue-1", Reason: "前置需求未完成"},
+	}
+	stored := second + "; " + first
+	for _, lang := range []locale.Language{locale.Vietnamese, locale.English, locale.Language("zh")} {
+		want := lang.Display(second) + "; " + lang.Display(first)
+		got := localizeScheduleError(stored, blockers, lang)
+		if got != want {
+			t.Errorf("%s lastError = %q, want %q", lang, got, want)
+		}
+	}
+	vi := localizeScheduleError(stored, blockers, locale.Vietnamese)
+	if strings.Contains(vi, "Integration branch") || strings.Contains(vi, "Scheduled dispatch") {
+		t.Errorf("vi lastError keeps English: %q", vi)
+	}
+	if !strings.Contains(vi, "nhánh mặc định develop (b.go)") || !strings.Contains(vi, "nhánh mặc định main (a.go)") {
+		t.Errorf("vi lastError misses a conflict: %q", vi)
+	}
+	// Text that is not a join of the blockers' reasons falls back.
+	free := "git fetch failed; exit status 128"
+	if got := localizeScheduleError(free, blockers, locale.Vietnamese); got != localizeScheduleError(free, nil, locale.Vietnamese) {
+		t.Errorf("free text = %q", got)
 	}
 }
 

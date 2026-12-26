@@ -89,7 +89,14 @@ func (h *assistantHandlers) runSOPHelper(ctx context.Context, execution domain.T
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return "", fmt.Errorf("Model call failed: %s", truncateRunes(redactSOPHelperText(err.Error(), user), 400))
+		// The helper error leaves the server as a run error, which never passes
+		// the HTTP error writer, so catalog copy (e.g. a rejected CodeBuddy key)
+		// is translated into the run's language here.
+		lang := locale.Language(execution.Language)
+		if !lang.Supported() {
+			lang = locale.Default()
+		}
+		return "", fmt.Errorf("Model call failed: %s", truncateRunes(redactSOPHelperText(lang.Message(err.Error()), user), 400))
 	}
 	return redactSOPHelperText(raw, user), nil
 }

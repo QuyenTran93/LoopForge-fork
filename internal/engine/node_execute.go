@@ -1258,7 +1258,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				workspace := runnerWorkspaceRel(current, node.ID)
 				result, dispatchErr := e.dispatchRunnerTask(ctx, execMachine, current, effectiveNode, sb, workspace, ex, agent, assets, prompt, invocationID, options, sink)
 				if ex.Kind == "codebuddy" && ctx.Err() == nil {
-					dispatchErr = runtime.ExplainCodeBuddyCredentialRejection(sb.credentialSnapshot().CodeBuddy, result, dispatchErr)
+					dispatchErr = runtime.ExplainCodeBuddyCredentialRejection(lang, sb.credentialSnapshot().CodeBuddy, result, dispatchErr)
 				}
 				if dispatchErr == nil {
 					gateExec = func(command string, target executionTarget, gateSink runtime.EventSink) (string, error) {
@@ -1289,7 +1289,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			}
 			result, runErr := e.runner.Run(ctx, sb, invocationID, ex, agent, boundAssets, prompt, options, sink)
 			if ex.Kind == "codebuddy" && ctx.Err() == nil {
-				runErr = runtime.ExplainCodeBuddyCredentialRejection(sb.credentialSnapshot().CodeBuddy, result, runErr)
+				runErr = runtime.ExplainCodeBuddyCredentialRejection(lang, sb.credentialSnapshot().CodeBuddy, result, runErr)
 			}
 			return result, runErr
 		}

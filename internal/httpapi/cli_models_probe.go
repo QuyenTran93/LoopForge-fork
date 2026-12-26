@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"agentflow/internal/runtime"
 
 	"github.com/gin-gonic/gin"
@@ -41,12 +42,12 @@ const assistantAnthropicAPIBase = "https://api.anthropic.com"
 func (h *usersHandlers) probeCLIModels(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || id <= 0 {
-		c.JSON(http.StatusBadRequest, cliModelProbeResult{Error: "valid user id is required"})
+		c.JSON(http.StatusBadRequest, localizedProbeResult(c, cliModelProbeResult{Error: "valid user id is required"}))
 		return
 	}
 	current, ok := h.requestUser(c.Request, false)
 	if !ok || current.ID != id {
-		c.JSON(http.StatusForbidden, cliModelProbeResult{Error: "Models can only be obtained using the credentials of the currently logged in user"})
+		c.JSON(http.StatusForbidden, localizedProbeResult(c, cliModelProbeResult{Error: "只能使用当前登录用户的凭据获取模型"}))
 		return
 	}
 	var req struct {
@@ -66,11 +67,11 @@ func (h *usersHandlers) probeCLIModels(c *gin.Context) {
 	}
 	engine := strings.TrimSpace(req.Engine)
 	if engine != assistantEngineCodeBuddy && !slices.Contains(assistantCLIEngines(), engine) {
-		c.JSON(http.StatusBadRequest, cliModelProbeResult{Error: "Unsupported CLI:" + engine})
+		c.JSON(http.StatusBadRequest, localizedProbeResult(c, cliModelProbeResult{Error: "不支持的 CLI：" + engine}))
 		return
 	}
 	if req.BaseURL != nil && !validCLIBaseURL(*req.BaseURL) {
-		c.JSON(http.StatusOK, cliModelProbeResult{Error: errInvalidCLIBaseURL})
+		c.JSON(http.StatusOK, localizedProbeResult(c, cliModelProbeResult{Error: errInvalidCLIBaseURL}))
 		return
 	}
 	apiKey, baseURL, protocol, environment := strings.TrimSpace(req.APIKey), "", "", ""
@@ -94,7 +95,7 @@ func (h *usersHandlers) probeCLIModels(c *gin.Context) {
 	if engine == assistantEngineClaude && req.ClaudeCodeAuthMode != "" {
 		apiKey, err = domain.NormalizeClaudeCodeCredential(apiKey, req.ClaudeCodeAuthMode)
 		if err != nil {
-			c.JSON(http.StatusOK, cliModelProbeResult{Error: err.Error()})
+			c.JSON(http.StatusOK, localizedProbeResult(c, cliModelProbeResult{Error: err.Error()}))
 			return
 		}
 	}
@@ -107,7 +108,7 @@ func (h *usersHandlers) probeCLIModels(c *gin.Context) {
 	if engine == assistantEngineCodeBuddy && req.Environment != nil {
 		selected, ok := domain.NormalizeCodeBuddyInternetEnvironment(*req.Environment)
 		if !ok {
-			c.JSON(http.StatusBadRequest, cliModelProbeResult{Error: "Please select a valid CodeBuddy network environment"})
+			c.JSON(http.StatusBadRequest, localizedProbeResult(c, cliModelProbeResult{Error: "请选择有效的 CodeBuddy 网络环境"}))
 			return
 		}
 		endpointTypeChanged := domain.CodeBuddyUsesEnterpriseEndpoint(environment) != domain.CodeBuddyUsesEnterpriseEndpoint(selected)
@@ -119,35 +120,35 @@ func (h *usersHandlers) probeCLIModels(c *gin.Context) {
 	configuredBaseURL := baseURL
 	enterprise := engine == assistantEngineCodeBuddy && domain.CodeBuddyUsesEnterpriseEndpoint(environment)
 	if enterprise && baseURL == "" {
-		c.JSON(http.StatusOK, cliModelProbeResult{Error: domain.ErrCodeBuddyEnterpriseEndpointRequired.Error()})
+		c.JSON(http.StatusOK, localizedProbeResult(c, cliModelProbeResult{Error: domain.ErrCodeBuddyEnterpriseEndpointRequired.Error()}))
 		return
 	}
 	if engine == assistantEngineCodeBuddy && (baseURL == "" || enterprise) {
 		credential := runtime.CodeBuddyCredential{APIKey: apiKey, BaseURL: baseURL, InternetEnvironment: environment}
 		if req.ConnectOnly {
-			c.JSON(http.StatusOK, probeCodeBuddyConnection(c.Request.Context(), id, credential))
+			c.JSON(http.StatusOK, localizedProbeResult(c, probeCodeBuddyConnection(c.Request.Context(), id, credential)))
 			return
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 		defer cancel()
 		if enterprise {
-			c.JSON(http.StatusOK, probeEnterpriseCodeBuddyModels(ctx, credential))
+			c.JSON(http.StatusOK, localizedProbeResult(c, probeEnterpriseCodeBuddyModels(ctx, credential)))
 			return
 		}
 		models := cliModelsOf(codeBuddyDiscoveredModels(discoverCLIModels(ctx, environment, apiKey)))
 		if len(models) == 0 {
 			if _, err := resolveAssistantEngineBin(engine); errors.Is(err, errAssistantCLIMissing) {
-				c.JSON(http.StatusOK, cliModelProbeResult{Error: err.Error()})
+				c.JSON(http.StatusOK, localizedProbeResult(c, cliModelProbeResult{Error: err.Error()}))
 				return
 			}
-			c.JSON(http.StatusOK, cliModelProbeResult{Error: "CodeBuddy CLI No model returned, please check CLI and personal credentials"})
+			c.JSON(http.StatusOK, localizedProbeResult(c, cliModelProbeResult{Error: "CodeBuddy CLI 没有返回模型，请检查 CLI 和个人凭据"}))
 			return
 		}
 		source := "official"
 		if apiKey == "" {
 			source = "builtin"
 		}
-		c.JSON(http.StatusOK, cliModelProbeResult{Models: cliModelsWithEfforts(engine, models, ""), Source: source})
+		c.JSON(http.StatusOK, localizedProbeResult(c, cliModelProbeResult{Models: cliModelsWithEfforts(engine, models, ""), Source: source}))
 		return
 	}
 	if engine == runtime.AgentCLICursor {
@@ -155,11 +156,11 @@ func (h *usersHandlers) probeCLIModels(c *gin.Context) {
 		return
 	}
 	if baseURL == "" && apiKey == "" {
-		c.JSON(http.StatusOK, cliModelProbeResult{Models: cliModelsWithEfforts(engine, cliModelsOf(assistantEngineBuiltinModels(engine)), ""), Source: "builtin"})
+		c.JSON(http.StatusOK, localizedProbeResult(c, cliModelProbeResult{Models: cliModelsWithEfforts(engine, cliModelsOf(assistantEngineBuiltinModels(engine)), ""), Source: "builtin"}))
 		return
 	}
 	if apiKey == "" {
-		c.JSON(http.StatusOK, cliModelProbeResult{Error: "Please fill in first" + assistantEngineLabel(engine) + " API Key"})
+		c.JSON(http.StatusOK, localizedProbeResult(c, cliModelProbeResult{Error: "请先填写 " + assistantEngineLabel(engine) + " API Key"}))
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
@@ -187,22 +188,22 @@ func (h *usersHandlers) probeCLIModels(c *gin.Context) {
 	} else if baseURL != "" {
 		models, err = assistantEngineDiscover(ctx, engine, anthropic, apiKey, baseURL)
 	} else {
-		c.JSON(http.StatusOK, cliModelProbeResult{Error: "Please fill in the Base URL of the model service in your personal configuration first."})
+		c.JSON(http.StatusOK, localizedProbeResult(c, cliModelProbeResult{Error: "请先在个人配置中填写模型服务的 Base URL"}))
 		return
 	}
 	if err != nil {
 		if status := assistantHTTPStatus(err.Error()); engine == assistantEngineCodeBuddy && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
-			c.JSON(http.StatusOK, cliModelProbeResult{Code: "credential_rejected", Error: runtime.CodeBuddyCredentialRejectionMessage(runtime.CodeBuddyCredential{BaseURL: baseURL}, status)})
+			c.JSON(http.StatusOK, localizedProbeResult(c, cliModelProbeResult{Code: "credential_rejected", Error: runtime.CodeBuddyCredentialRejectionMessage(runtime.CodeBuddyCredential{BaseURL: baseURL}, status)}))
 			return
 		}
-		c.JSON(http.StatusOK, cliModelProbeResult{Error: "Failed to get model list:" + err.Error()})
+		c.JSON(http.StatusOK, localizedProbeResult(c, cliModelProbeResult{Error: modelListFailure(c, err)}))
 		return
 	}
 	if len(models) == 0 {
-		c.JSON(http.StatusOK, cliModelProbeResult{Connected: true, Error: "The service does not return available models. You can add models manually."})
+		c.JSON(http.StatusOK, localizedProbeResult(c, cliModelProbeResult{Connected: true, Error: "服务没有返回可用模型，可以手动添加模型"}))
 		return
 	}
-	c.JSON(http.StatusOK, cliModelProbeResult{Models: cliModelsWithEfforts(engine, cliModelsOf(models), configuredBaseURL), Source: source, Connected: true})
+	c.JSON(http.StatusOK, localizedProbeResult(c, cliModelProbeResult{Models: cliModelsWithEfforts(engine, cliModelsOf(models), configuredBaseURL), Source: source, Connected: true}))
 }
 
 func probeEnterpriseCodeBuddyModels(ctx context.Context, credential runtime.CodeBuddyCredential) cliModelProbeResult {
@@ -247,9 +248,9 @@ func probeCodeBuddyConnection(ctx context.Context, userID int64, credential runt
 	case errors.Is(err, errAssistantCLIMissing):
 		return cliModelProbeResult{Error: err.Error()}
 	case ctx.Err() != nil:
-		return cliModelProbeResult{Error: "CodeBuddy connection test timed out, please check the network and retry"}
+		return cliModelProbeResult{Error: "CodeBuddy 连接测试超时，请检查网络后重试"}
 	default:
-		return cliModelProbeResult{Error: "Unable to verify the CodeBuddy connection, please check the CLI, network and key and retry"}
+		return cliModelProbeResult{Error: "无法验证 CodeBuddy 连接，请检查 CLI、网络和密钥后重试"}
 	}
 }
 
@@ -360,25 +361,25 @@ func geminiModelsPageURL(baseURL, pageToken string) (string, error) {
 // the models a key may use depend on its account plan.
 func (h *usersHandlers) probeCursorModels(c *gin.Context, apiKey string) {
 	if apiKey == "" {
-		c.JSON(http.StatusOK, cliModelProbeResult{Error: "Please fill in first" + assistantEngineLabel(runtime.AgentCLICursor) + " API Key"})
+		c.JSON(http.StatusOK, localizedProbeResult(c, cliModelProbeResult{Error: "请先填写 " + assistantEngineLabel(runtime.AgentCLICursor) + " API Key"}))
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
 	defer cancel()
 	models, err := cursorAgentModels(ctx, apiKey)
 	if errors.Is(err, errAssistantCLIMissing) {
-		c.JSON(http.StatusOK, cliModelProbeResult{Models: cliModelsWithEfforts(runtime.AgentCLICursor, cliModelsOf(assistantEngineBuiltinModels(runtime.AgentCLICursor)), ""), Source: "builtin"})
+		c.JSON(http.StatusOK, localizedProbeResult(c, cliModelProbeResult{Models: cliModelsWithEfforts(runtime.AgentCLICursor, cliModelsOf(assistantEngineBuiltinModels(runtime.AgentCLICursor)), ""), Source: "builtin"}))
 		return
 	}
 	if err != nil {
-		c.JSON(http.StatusOK, cliModelProbeResult{Error: "Failed to get model list:" + err.Error()})
+		c.JSON(http.StatusOK, localizedProbeResult(c, cliModelProbeResult{Error: modelListFailure(c, err)}))
 		return
 	}
 	if len(models) == 0 {
-		c.JSON(http.StatusOK, cliModelProbeResult{Error: "Cursor CLI does not return available models, you can add models manually"})
+		c.JSON(http.StatusOK, localizedProbeResult(c, cliModelProbeResult{Error: "Cursor CLI 没有返回可用模型，可以手动添加模型"}))
 		return
 	}
-	c.JSON(http.StatusOK, cliModelProbeResult{Models: cliModelsWithEfforts(runtime.AgentCLICursor, models, ""), Source: "official"})
+	c.JSON(http.StatusOK, localizedProbeResult(c, cliModelProbeResult{Models: cliModelsWithEfforts(runtime.AgentCLICursor, models, ""), Source: "official"}))
 }
 
 var cursorModelLine = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*) - (.+)$`)
@@ -406,12 +407,12 @@ func cursorAgentModels(ctx context.Context, apiKey string) ([]domain.CLIModel, e
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, errors.New("Cursor CLI response timeout")
+			return nil, errors.New("Cursor CLI 响应超时")
 		}
 		if strings.Contains(strings.ToLower(string(out)), "unauthorized") || strings.Contains(string(out), "401") {
 			return nil, assistantCredentialError{engine: runtime.AgentCLICursor}
 		}
-		return nil, fmt.Errorf("cursor-agent models exit: %v", err)
+		return nil, fmt.Errorf("cursor-agent models 退出：%v", err)
 	}
 	return cursorModelFamilies(parseCursorModels(string(out))), nil
 }
@@ -458,4 +459,21 @@ func cliModelsWithEfforts(engine string, models []domain.CLIModel, baseURL strin
 		models[i].DiscoveredReasoningEfforts = &levels
 	}
 	return models
+}
+
+// localizedProbeResult translates platform copy in the probe's Error field for
+// the request's display language. The probe answers 200 with a structured
+// result, so the error writer never sees this field.
+// modelListFailure reports a failed model listing. The cause is often a
+// Chinese error of its own (Gemini, Cursor), so it is translated before the
+// sentence is matched against the "获取模型列表失败：%s" catalog pattern.
+func modelListFailure(c *gin.Context, err error) string {
+	return "获取模型列表失败：" + locale.Request(c.Request).Message(err.Error())
+}
+
+func localizedProbeResult(c *gin.Context, result cliModelProbeResult) cliModelProbeResult {
+	if result.Error != "" {
+		result.Error = locale.Request(c.Request).Message(result.Error)
+	}
+	return result
 }

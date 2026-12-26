@@ -516,23 +516,41 @@ func TestStudioServesWorkspaceExtensionNLSInRequestedLanguage(t *testing.T) {
 		"extensions/agentflow-workspace/package.nls.zh-cn.json": {Data: []byte(`{"agentflow.refresh.title":"刷新"}`)},
 	}
 	h := studioFileServer(static)
-	for query, want := range map[string]string{
-		"":            "Refresh",
-		"?nls=vi":     "Làm mới",
-		"?nls=zh-cn":  "刷新",
-		"?nls=fr":     "Refresh",
-		"?nls=../x":   "Refresh",
-		"?nls=VI&x=1": "Làm mới",
+	for _, tc := range []struct{ cookie, query, want string }{
+		{"", "", "Refresh"},
+		{"en", "", "Refresh"},
+		{"vi", "", "Làm mới"},
+		{"VI", "", "Làm mới"},
+		{"zh", "", "刷新"},
+		{"fr", "", "Refresh"},
+		{"../x", "", "Refresh"},
+		// A query no longer selects the bundle: the extension URL stays query-free.
+		{"", "?nls=vi", "Refresh"},
 	} {
-		req := httptest.NewRequest(http.MethodGet, "/extensions/agentflow-workspace/package.nls.json"+query, nil)
+		req := httptest.NewRequest(http.MethodGet, "/extensions/agentflow-workspace/package.nls.json"+tc.query, nil)
+		if tc.cookie != "" {
+			req.AddCookie(&http.Cookie{Name: "loopforge_ui_lang", Value: tc.cookie})
+		}
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
-			t.Fatalf("%q: status=%d body=%q, want %q", query, rec.Code, rec.Body.String(), want)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.want) {
+			t.Fatalf("cookie=%q query=%q: status=%d body=%q, want %q", tc.cookie, tc.query, rec.Code, rec.Body.String(), tc.want)
 		}
 		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
-			t.Fatalf("%q: cache control %q", query, cc)
+			t.Fatalf("cookie=%q: cache control %q", tc.cookie, cc)
 		}
+		if vary := rec.Header().Get("Vary"); !strings.Contains(vary, "Cookie") {
+			t.Fatalf("cookie=%q: vary %q", tc.cookie, vary)
+		}
+	}
+	// The extension location must stay query-free, or VS Code cannot identify
+	// the extension and activation fails (nullExtensionDescription).
+	js, err := os.ReadFile(filepath.Join("..", "..", "web", "vscode.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(js), "URI.parse(`${location.origin}/extensions/agentflow-workspace`)") {
+		t.Fatalf("web/vscode.js must register the workspace extension by a query-free URI")
 	}
 	// The real bundle ships the Vietnamese titles the web workbench asks for.
 	vi, err := os.ReadFile(filepath.Join("..", "..", "web", "extensions", "agentflow-workspace", "package.nls.vi.json"))

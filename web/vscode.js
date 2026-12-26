@@ -537,9 +537,10 @@
         })()
       });
       // VS Code for the Web reads only package.nls.json of a location-based
-      // extension, so the URL names the language and the server answers with
-      // package.nls.<lang>.json (command titles); English needs no query.
-      const extensionUri = URI.parse(`${location.origin}/extensions/agentflow-workspace${english ? '' : vietnamese ? '?nls=vi' : '?nls=zh-cn'}`);
+      // extension. The URL must stay query-free (a query stops VS Code from
+      // identifying the extension and activation fails), so the server picks
+      // the bundle from the loopforge_ui_lang cookie set by boot.js.
+      const extensionUri = URI.parse(`${location.origin}/extensions/agentflow-workspace`);
       return workbench.create(editor, {
         additionalBuiltinExtensions: [extensionUri],
         folderUri,

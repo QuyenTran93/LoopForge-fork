@@ -212,22 +212,28 @@ func serveMCPSetup(static fs.FS, w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// extensionNLSLanguages are the package.nls.<lang>.json bundles the workspace
-// extension ships besides the English package.nls.json.
-var extensionNLSLanguages = map[string]bool{"vi": true, "zh-cn": true}
+// extensionNLSBundles maps the page language cookie (loopforge_ui_lang) to the
+// package.nls.<lang>.json bundle the workspace extension ships besides the
+// English package.nls.json.
+var extensionNLSBundles = map[string]string{"vi": "vi", "zh": "zh-cn"}
 
-// serveExtensionNLS answers package.nls.json?nls=<lang> with that language's
-// bundle. VS Code for the Web only reads package.nls.json for extensions given
-// by location (additionalBuiltinExtensions) and never the
-// package.nls.<lang>.json files, so web/vscode.js names the language in the
-// extension URL and the server picks the bundle. Without a known language the
-// English package.nls.json is served as usual.
+// serveExtensionNLS answers package.nls.json in the page language. VS Code for
+// the Web only reads package.nls.json for extensions given by location
+// (additionalBuiltinExtensions) and never the package.nls.<lang>.json files.
+// The extension URL cannot carry the language (a query breaks extension
+// identification and activation), so the loopforge_ui_lang cookie picks the
+// bundle. English or an unknown language gets package.nls.json as usual.
 func serveExtensionNLS(static fs.FS, w http.ResponseWriter, r *http.Request) bool {
-	lang := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("nls")))
-	if !extensionNLSLanguages[lang] {
+	w.Header().Add("Vary", "Cookie")
+	c, err := r.Cookie("loopforge_ui_lang")
+	if err != nil {
 		return false
 	}
-	raw, err := fs.ReadFile(static, "extensions/agentflow-workspace/package.nls."+lang+".json")
+	bundle, ok := extensionNLSBundles[strings.ToLower(strings.TrimSpace(c.Value))]
+	if !ok {
+		return false
+	}
+	raw, err := fs.ReadFile(static, "extensions/agentflow-workspace/package.nls."+bundle+".json")
 	if err != nil {
 		return false
 	}

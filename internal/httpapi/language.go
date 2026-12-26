@@ -120,30 +120,46 @@ var genericErrorMessages = map[int][2]string{
 
 var genericErrorFallback = [2]string{"The operation could not be completed. Try again or contact your administrator.", "Không thể hoàn tất thao tác. Hãy thử lại hoặc liên hệ quản trị viên."}
 
-// localizeAssistantFailure translates catalog-known failure copy for lang;
-// unknown Chinese copy falls back to the English sentence for the code until
-// the assistant catalog (D4) provides it.
+// localizeAssistantFailure translates failure copy for the display language
+// lang (en|vi) through the catalog: Chinese copy by its key, and for
+// Vietnamese also English copy stored in the content language. Copy the
+// catalog does not know falls back to the sentence for the code, then to a
+// generic sentence, in the reader's language. Chinese readers get the
+// failure unchanged.
 func localizeAssistantFailure(lang locale.Language, failure domain.AssistantFailure) domain.AssistantFailure {
 	if !lang.IsEnglish() {
 		return failure
 	}
-	if locale.ContainsHan(failure.Message) {
-		if text, ok := locale.LocalizedMessage(lang, failure.Message); ok {
-			failure.Message = text
-		} else if text := assistantFailureEnglishMessages[failure.Code]; text != "" {
-			failure.Message = lang.Message(text)
-		} else {
-			failure.Message = "The assistant could not complete this reply. See the diagnostic report for details."
-		}
+	vi := lang == locale.Vietnamese
+	if text, ok := localizedAssistantCopy(lang, failure.Message); ok {
+		failure.Message = text
+	} else if locale.ContainsHan(failure.Message) {
+		failure.Message = assistantFailureFallbackMessage(lang, failure.Code)
 	}
-	if locale.ContainsHan(failure.Suggestion) {
-		if text, ok := locale.LocalizedMessage(lang, failure.Suggestion); ok {
-			failure.Suggestion = text
-		} else {
-			failure.Suggestion = "Check any operations already completed before retrying. Download the diagnostics if the problem persists."
+	if text, ok := localizedAssistantCopy(lang, failure.Suggestion); ok {
+		failure.Suggestion = text
+	} else if locale.ContainsHan(failure.Suggestion) {
+		failure.Suggestion = "Check any operations already completed before retrying. Download the diagnostics if the problem persists."
+		if vi {
+			failure.Suggestion = "Hãy kiểm tra các thao tác đã hoàn tất trước khi thử lại. Nếu vẫn gặp lỗi, hãy tải thông tin chẩn đoán."
 		}
 	}
 	return failure
+}
+
+// assistantFailureFallbackMessage is the sentence for code in lang (en|vi)
+// when the catalog does not know the failure's own message.
+func assistantFailureFallbackMessage(lang locale.Language, code string) string {
+	if lang == locale.Vietnamese {
+		if text := assistantFailureVietnameseMessages[code]; text != "" {
+			return text
+		}
+		return "Trợ lý không thể hoàn tất câu trả lời này. Hãy xem báo cáo chẩn đoán để biết chi tiết."
+	}
+	if text := assistantFailureEnglishMessages[code]; text != "" {
+		return text
+	}
+	return "The assistant could not complete this reply. See the diagnostic report for details."
 }
 
 var assistantFailureEnglishMessages = map[string]string{
@@ -162,4 +178,24 @@ var assistantFailureEnglishMessages = map[string]string{
 	"WORKSPACE_REBOUND":                "The workspace was reassigned. Resend your last message.",
 	"EXECUTION_MACHINE_UNAVAILABLE":    "The execution machine for this conversation is unavailable.",
 	"EXECUTION_MACHINE_ACCESS_REVOKED": "The execution machine is no longer available to this account.",
+}
+
+// assistantFailureVietnameseMessages mirrors assistantFailureEnglishMessages
+// for Vietnamese readers.
+var assistantFailureVietnameseMessages = map[string]string{
+	"CLI_EXIT_NONZERO":                 "CLI đã thoát trước khi hoàn tất câu trả lời này.",
+	"CLI_NOT_INSTALLED":                "Máy thực thi chưa cài CLI đã chọn.",
+	"EXECUTION_TIMEOUT":                "Trợ lý đã hết thời gian chờ.",
+	"EXECUTION_CANCELLED":              "Trợ lý đã bị dừng.",
+	"EXECUTION_LIMIT":                  "Trợ lý đã đạt giới hạn thực thi trước khi hoàn tất câu trả lời này.",
+	"AUTHENTICATION_FAILED":            "Nhà cung cấp đã từ chối thông tin xác thực đã cấu hình.",
+	"PERMISSION_DENIED":                "Nhà cung cấp không cấp quyền cho thao tác này.",
+	"QUOTA_EXCEEDED":                   "Đã vượt hạn mức hoặc số dư ở nhà cung cấp.",
+	"CONTEXT_LIMIT_EXCEEDED":           "Hội thoại quá dài so với mô hình đã chọn.",
+	"SHARED_SESSION_BUSY":              "Một yêu cầu khác đang chạy trong hội thoại chung này.",
+	"CONVERSATION_STATE_ERROR":         "Trợ lý không tải được trạng thái hội thoại gốc.",
+	"WORKSPACE_BOUND_ELSEWHERE":        "Không gian làm việc vẫn đang gắn với một phiên bản nền tảng khác.",
+	"WORKSPACE_REBOUND":                "Không gian làm việc đã được gán lại. Hãy gửi lại tin nhắn vừa rồi.",
+	"EXECUTION_MACHINE_UNAVAILABLE":    "Máy thực thi của hội thoại này không khả dụng.",
+	"EXECUTION_MACHINE_ACCESS_REVOKED": "Máy thực thi không còn khả dụng với tài khoản này.",
 }

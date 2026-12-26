@@ -305,9 +305,7 @@ func (h *assistantHandlers) generation(c *gin.Context) {
 	}
 	g.Events = events
 	c.Header("Cache-Control", "no-store")
-	if lang := locale.Request(c.Request); lang.IsEnglish() {
-		g = assistantGenerationInEnglish(g)
-	}
+	g = localizeAssistantGeneration(locale.Request(c.Request), g)
 	c.JSON(200, g)
 }
 
@@ -326,21 +324,6 @@ func (w *generationHTTPWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 func (w *generationHTTPWriter) Flush() {}
-
-func assistantGenerationInEnglish(g domain.AssistantGeneration) domain.AssistantGeneration {
-	if g.Failure != nil {
-		failure := localizeAssistantFailure(locale.English, *g.Failure)
-		g.Failure = &failure
-		g.Error = failure.Message
-	} else if locale.ContainsHan(g.Error) {
-		if g.Status == "cancelled" {
-			g.Error = "The reply was stopped."
-		} else {
-			g.Error = englishErrorMessage(g.Error, http.StatusBadRequest)
-		}
-	}
-	return g
-}
 
 func (h *assistantHandlers) executeGeneration(parent context.Context, req assistantRequest, g domain.AssistantGeneration, actor *auth.User) {
 	ctx, cancel := context.WithCancel(parent)
@@ -505,9 +488,10 @@ func (h *assistantHandlers) executeGeneration(parent context.Context, req assist
 	if g.Status == "failed" && g.Failure == nil {
 		g.Failure = rec.diagnostics.failureForMessage(g.Error)
 	}
-	if locale.FromContext(ctx).IsEnglish() {
-		g = assistantGenerationInEnglish(g)
-	}
+	// The finished generation is stored, so it is written in the content
+	// language; readers get their display language where it leaves the
+	// server (generation endpoint and stream).
+	g = localizeAssistantGeneration(locale.FromContext(ctx).Content(), g)
 	steer, finishErr := h.repo.CloseAssistantGenerationSteering(g.UserID, g.SessionID, g.ID)
 	if finishErr != nil {
 		fmt.Printf("assistant generation steering close failed: %T\n", finishErr)

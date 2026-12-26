@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"agentflow/internal/runtime"
 	"github.com/gin-gonic/gin"
 )
@@ -384,7 +385,7 @@ func TestAssistantDiagnosticCapturesGatewayToolLifecycleAndRedactsSuccess(t *tes
 	if !bytes.Contains(raw, []byte("mcp.gateway_initialized")) || !bytes.Contains(raw, []byte("mcp.tools_listed")) {
 		t.Fatalf("missing gateway timeline milestones: %s", raw)
 	}
-	translated, _ := json.Marshal(englishDiagnosticTimeline(report.Timeline))
+	translated, _ := json.Marshal(localizeAssistantDiagnosticTimeline(locale.English, report.Timeline))
 	if !bytes.Contains(translated, []byte("CLI connected to the LoopForge session MCP gateway.")) ||
 		!bytes.Contains(translated, []byte("The gateway returned")) ||
 		bytes.Contains(translated, []byte("平台网关返回")) {

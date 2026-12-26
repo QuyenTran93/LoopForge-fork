@@ -150,17 +150,19 @@ func epicParentFinishedState(parent domain.Issue) (state, advice string) {
 
 // middleEpicParentFinished refuses with 409 the dispatch of a middle epic
 // whose parent is finished, with advice that matches guardEpicReparent: once
-// the parent is delivered (merged or done) its work is in the default branch,
-// so the epic may be detached or moved as is; otherwise (closed on its tracker
-// or cancelled) its recorded epic branch still holds the parent's work and has
-// to be merged if needed and deleted before the move.
-func middleEpicParentFinished(parent domain.Issue) error {
+// the parent's work reached the default branch (its delivery MR and every
+// ancestor's are merged, see epicDeliveredToDefault) the epic may be detached
+// or moved as is; otherwise (done or closed without a merge, cancelled, or
+// merged only into an ancestor epic still open) its recorded epic branch still
+// holds the parent's work and has to be merged if needed and deleted before
+// the move.
+func middleEpicParentFinished(d *deps, parent domain.Issue) error {
 	state, _ := epicParentFinishedState(parent)
 	if state == "" {
 		return nil
 	}
 	advice := "Detach this issue from it, or move it under an open epic issue; its epic branch only adds work already delivered by the parent"
-	if !epicParentDelivered(parent) {
+	if !epicDeliveredToDefault(d.repo.Issue, parent) {
 		advice = fmt.Sprintf("Reopen parent issue #%d. To detach or move this epic instead, merge its epic branch into parent issue #%d's epic branch if needed and delete it on the remote, then save it with the new parent and clearEpicBranches: true to cut a new one from the new base", parent.Number, parent.Number)
 	}
 	return HTTPError{http.StatusConflict, fmt.Sprintf("Parent issue #%d is %s; its epic branch no longer receives merge requests from this nested epic. %s", parent.Number, state, advice)}
@@ -185,7 +187,9 @@ func orphanedMiddleEpic(d *deps, issue domain.Issue, repositories []domain.Repos
 	}
 	var kept []string
 	for _, repository := range repositories {
-		if branch := issue.WorkBranchForRepository(repository.ID); recordedEpicBranchName(issue.Number, branch) {
+		// The issue has children, so any recorded work branch (an epic
+		// branch or a manually named one) is its epic branch.
+		if branch := issue.WorkBranchForRepository(repository.ID); branch != "" {
 			kept = append(kept, fmt.Sprintf("%s (repository %s)", branch, epicRepositoryName(repository)))
 		}
 	}

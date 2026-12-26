@@ -363,6 +363,11 @@ func (h issuesHandlers) issues(c *gin.Context) {
 				return
 			}
 			reparentWarnings = warnings
+			if err := h.refuseClearedEpicBranchesOnRemote(c, existing, clearedEpicBranches); err != nil {
+				respond(c, err)
+				return
+			}
+			reparentWarnings = append(reparentWarnings, h.nestedEpicsBelowWarning(existing, clearedEpicBranches)...)
 		}
 		// Epic branch names are validated here, before any other write; the
 		// branches are only pushed and recorded once the issue is stored.

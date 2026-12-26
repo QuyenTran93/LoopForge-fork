@@ -30,3 +30,21 @@ func (e *Engine) EnsureRemoteBranch(ctx context.Context, userID int64, repositor
 	defer cancel()
 	return gitwork.EnsureRemoteBranch(e.gitContextForRepository(ctx, userID, rc, remote), remote, branch, from)
 }
+
+// RemoteBranchExists reports whether branch exists on repository's remote,
+// using userID's git credentials.
+func (e *Engine) RemoteBranchExists(ctx context.Context, userID int64, repository domain.Repository, branch string) (bool, error) {
+	rc := domain.RepositoryContext{
+		RepositoryID: repository.ID, Provider: repository.Provider, Name: repository.Name,
+		GongfengProjectID: repository.GongfengProjectID, WebURL: repository.WebURL, CloneURL: repository.CloneURL,
+		BaseBranch: repository.DefaultBranch, DefaultBranch: repository.DefaultBranch, IntegrateBranch: repository.IntegrateBranch,
+		LocalPath: repository.LocalPath,
+	}
+	remote := repositoryCheckoutRemote(rc)
+	if remote == "" {
+		return false, fmt.Errorf("repository %s has no clone URL", repository.Name)
+	}
+	ctx, cancel := context.WithTimeout(ctx, gitwork.EnsureRemoteBranchTimeout)
+	defer cancel()
+	return gitwork.RemoteBranchExists(e.gitContextForRepository(ctx, userID, rc, remote), remote, branch)
+}

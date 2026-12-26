@@ -469,18 +469,7 @@ func EnsureRemoteBranch(ctx context.Context, remote, branch, from string) (bool,
 	}
 	defer os.RemoveAll(workspace)
 	ref := "refs/heads/" + branch
-	exists := func() (bool, error) {
-		out, err := Watch(ctx, workspace, procwatch.Options{Label: "检查远端史诗分支"}, "ls-remote", "--heads", "--", remote, ref)
-		if err != nil {
-			return false, err
-		}
-		for _, line := range strings.Split(out, "\n") {
-			if _, name, ok := strings.Cut(strings.TrimSpace(line), "\t"); ok && name == ref {
-				return true, nil
-			}
-		}
-		return false, nil
-	}
+	exists := func() (bool, error) { return remoteHeadExists(ctx, workspace, remote, ref) }
 	if found, err := exists(); err != nil || found {
 		if err != nil {
 			err = remoteBranchErr(ctx, err)
@@ -511,6 +500,44 @@ func EnsureRemoteBranch(ctx context.Context, remote, branch, from string) (bool,
 		return false, fmt.Errorf("push %s: %w", branch, remoteBranchErr(ctx, pushErr))
 	}
 	return true, nil
+}
+
+// remoteHeadExists reports whether ref (refs/heads/...) exists on remote.
+func remoteHeadExists(ctx context.Context, workspace, remote, ref string) (bool, error) {
+	out, err := Watch(ctx, workspace, procwatch.Options{Label: "检查远端史诗分支"}, "ls-remote", "--heads", "--", remote, ref)
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if _, name, ok := strings.Cut(strings.TrimSpace(line), "\t"); ok && name == ref {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// RemoteBranchExists reports whether branch exists on remote, within
+// EnsureRemoteBranchTimeout.
+func RemoteBranchExists(ctx context.Context, remote, branch string) (bool, error) {
+	branch = strings.TrimSpace(branch)
+	if !domain.ValidNewWorkBranchName(branch) {
+		return false, fmt.Errorf("invalid branch name %q", branch)
+	}
+	if err := ValidateRemoteURL(remote, true); err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, EnsureRemoteBranchTimeout)
+	defer cancel()
+	workspace, err := os.MkdirTemp("", "loopforge-branch-check-")
+	if err != nil {
+		return false, err
+	}
+	defer os.RemoveAll(workspace)
+	found, err := remoteHeadExists(ctx, workspace, remote, "refs/heads/"+branch)
+	if err != nil {
+		return false, remoteBranchErr(ctx, err)
+	}
+	return found, nil
 }
 
 // remoteBranchErr wraps err with context.DeadlineExceeded when the git

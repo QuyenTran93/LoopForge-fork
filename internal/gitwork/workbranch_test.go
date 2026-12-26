@@ -354,6 +354,15 @@ func TestEnsureRemoteBranch(t *testing.T) {
 	if _, err := EnsureRemoteBranch(ctx, remote, "-bad", "main"); err == nil {
 		t.Fatal("invalid branch name must be rejected")
 	}
+	if found, err := RemoteBranchExists(ctx, remote, "feature/epic-7"); err != nil || !found {
+		t.Fatalf("RemoteBranchExists(existing) = %v, %v", found, err)
+	}
+	if found, err := RemoteBranchExists(ctx, remote, "feature/epic-8"); err != nil || found {
+		t.Fatalf("RemoteBranchExists(missing) = %v, %v", found, err)
+	}
+	if _, err := RemoteBranchExists(ctx, remote, "-bad"); err == nil {
+		t.Fatal("RemoteBranchExists must reject an invalid branch name")
+	}
 
 	// A server that supports partial fetch serves the blob-less fetch; the
 	// branch is still created at the tip of main.

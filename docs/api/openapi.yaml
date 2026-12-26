@@ -2466,7 +2466,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "409":
-          description: "AGENTFLOW_EPIC_BRANCHES enabled: the save changes the parent of an issue with children (or detaches it) while it keeps an epic branch it already records, cut from the epic branch of a parent that still exists and has not delivered its work (`Issue #N already records the epic branch … cut from the epic branch of parent issue #M; changing its parent would …`). Merge that branch into the parent's epic branch if needed and delete it on the remote, then save with clearEpicBranches: true (branch fields may be omitted; a new epic branch is cut from the new base) or record a different branch. Finished epics, top-level epics and epics whose parent is delivered (merged or done) move without a 409; clearing a parent that no longer exists is stored with a warning."
+          description: "AGENTFLOW_EPIC_BRANCHES enabled: the save changes the parent of an epic (or detaches it) while it keeps an epic branch it already records (any branch while it has children, or a branch named like its own epic branch; finished epics included), cut from the epic branch of a parent that still exists and whose work has not reached the main branch (`Issue #N already records the epic branch … cut from the epic branch of parent issue #M; changing its parent would …`). Merge that branch into the parent's epic branch if needed and delete it on the remote, then save with clearEpicBranches: true (branch fields may be omitted; a new epic branch is cut from the new base) or record a different branch. A clearEpicBranches move is also refused while a cleared branch still exists on the remote or the remote cannot be checked (`Issue #N cannot clear the epic branch …`). When the parent was deleted, moving the epic under another epic is refused (`The parent issue of #N no longer exists …`), while clearing the parent is stored with a warning. Top-level epics and epics whose parent is delivered (its delivery MR and every ancestor's are merged) move without a 409."
           content:
             application/json:
               schema:
@@ -2485,7 +2485,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "409":
-          description: "AGENTFLOW_EPIC_BRANCHES enabled: the save changes the parent of an issue with children (or detaches it) while it keeps an epic branch it already records, cut from the epic branch of a parent that still exists and has not delivered its work (`Issue #N already records the epic branch … cut from the epic branch of parent issue #M; changing its parent would …`). Merge that branch into the parent's epic branch if needed and delete it on the remote, then save with clearEpicBranches: true (branch fields may be omitted; a new epic branch is cut from the new base) or record a different branch. Finished epics, top-level epics and epics whose parent is delivered (merged or done) move without a 409; clearing a parent that no longer exists is stored with a warning."
+          description: "AGENTFLOW_EPIC_BRANCHES enabled: the save changes the parent of an epic (or detaches it) while it keeps an epic branch it already records (any branch while it has children, or a branch named like its own epic branch; finished epics included), cut from the epic branch of a parent that still exists and whose work has not reached the main branch (`Issue #N already records the epic branch … cut from the epic branch of parent issue #M; changing its parent would …`). Merge that branch into the parent's epic branch if needed and delete it on the remote, then save with clearEpicBranches: true (branch fields may be omitted; a new epic branch is cut from the new base) or record a different branch. A clearEpicBranches move is also refused while a cleared branch still exists on the remote or the remote cannot be checked (`Issue #N cannot clear the epic branch …`). When the parent was deleted, moving the epic under another epic is refused (`The parent issue of #N no longer exists …`), while clearing the parent is stored with a warning. Top-level epics and epics whose parent is delivered (its delivery MR and every ancestor's are merged) move without a 409."
           content:
             application/json:
               schema:
@@ -2756,7 +2756,7 @@ paths:
     post:
       tags: [Issues, Tasks]
       operationId: dispatchIssue
-      description: "With AGENTFLOW_EPIC_BRANCHES enabled, a child (or middle epic) is refused with 409 when its parent has no usable epic branch or is finished; a middle epic under a finished parent is told to detach it once the parent is delivered (merged or done), otherwise to merge its epic branch if needed and delete it before moving it. An epic with children whose parent was deleted while it keeps its recorded epic branch is refused with 409 (`The parent issue of #N no longer exists, but #N keeps the epic branch …`) until it is saved without a parent."
+      description: "With AGENTFLOW_EPIC_BRANCHES enabled, a child (or middle epic) is refused with 409 when its parent has no usable epic branch or is finished; a middle epic under a finished parent is told to detach it once the parent's work reached the main branch (its delivery MR and every ancestor's are merged), otherwise to merge its epic branch if needed and delete it before moving it. An epic with children whose parent was deleted while it keeps its recorded epic branch (generated or manually named) is refused with 409 (`The parent issue of #N no longer exists, but #N keeps the epic branch …`) until it is saved without a parent."
       requestBody:
         content:
           application/json:
@@ -5752,7 +5752,7 @@ components:
                   warnings:
                     type: array
                     items: {type: string}
-                    description: Non-fatal save warnings, present only when non-empty. With AGENTFLOW_EPIC_BRANCHES enabled they name each repository whose epic branch could not be created, verified or recorded (including a missing source branch), was owned by another issue, already existed, was kept because the request left it blank, or was skipped because a middle epic's parent has no usable epic branch for it.
+                    description: Non-fatal save warnings, present only when non-empty. With AGENTFLOW_EPIC_BRANCHES enabled they name each repository whose epic branch could not be created, verified or recorded (including a missing source branch), was owned by another issue, already existed, was kept because the request left it blank, was skipped because a middle epic's parent has no usable epic branch for it, or was not recorded because the issue moved or its parent's epic branch changed while it was being created; a move with clearEpicBranches also names the nested epics below that still record branches cut from the old epic branch.
     Workflow:
       description: Workflow definition
       content:

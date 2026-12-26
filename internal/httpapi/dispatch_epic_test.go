@@ -11,6 +11,7 @@ import (
 	"agentflow/internal/engine"
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
+	"agentflow/internal/schedule"
 	"agentflow/internal/tracker"
 )
 
@@ -536,7 +537,19 @@ func TestEpicMiddleDispatchRefusedWhenParentDeleted(t *testing.T) {
 	for _, req := range []dispatchRequest{{}, {ScheduleJobID: "job-1"}} {
 		_, err := env.plan(middle, req)
 		wantHTTPError(t, err, http.StatusConflict, "The parent issue of #8 no longer exists, but #8 keeps the epic branch feature/epic-8 (repository app)")
+		// Review F9: a scheduled job skips this refusal instead of failing.
+		if !schedule.IsEpicDispatchRefusal(err) {
+			t.Fatalf("orphaned middle epic refusal is not skipped by scheduled jobs: %v", err)
+		}
 	}
+	// Review F14: a manually named epic branch is refused the same way.
+	manual := middle
+	manual.RepositoryBranches = map[string]string{epicTestRepo: "feature/payments"}
+	manual.BaseBranch = "feature/payments"
+	manual = env.put(manual)
+	_, err := env.plan(manual, dispatchRequest{})
+	wantHTTPError(t, err, http.StatusConflict, "keeps the epic branch feature/payments (repository app)")
+	middle = env.put(middle)
 	middle.ParentID = ""
 	middle = env.put(middle)
 	plan, err := env.plan(middle, dispatchRequest{})
@@ -548,39 +561,47 @@ func TestEpicMiddleDispatchRefusedWhenParentDeleted(t *testing.T) {
 	}
 }
 
-// Review F8: a middle epic under a finished parent gets advice that matches
-// the reparent guard: detach freely once the parent is delivered, otherwise
-// merge if needed and delete the epic branch before moving it.
+// Review F8/F11: a middle epic under a finished parent gets advice that
+// matches the reparent guard: detach freely once the parent's work reached the
+// default branch (its delivery MR and every ancestor's are merged), otherwise
+// merge if needed and delete the epic branch before moving it. Done or closed
+// without a merge, closed on the tracker, or merged under an open epic do not
+// count as delivered.
 func TestEpicMiddleBlockedWhenParentFinishedAdvice(t *testing.T) {
+	reopen := "Reopen parent issue #7. To detach or move this epic instead, merge its epic branch into parent issue #7's epic branch if needed and delete it on the remote, then save it with the new parent and clearEpicBranches: true"
+	detach := "Detach this issue from it, or move it under an open epic issue"
 	for name, tc := range map[string]struct {
-		mutate func(*domain.Issue)
+		mutate func(env *epicDispatchEnv, parent *domain.Issue)
 		want   string
 		reject string
 	}{
-		"cancelled": {func(i *domain.Issue) { i.Status = "cancelled" }, "Reopen parent issue #7. To detach or move this epic instead, merge its epic branch into parent issue #7's epic branch if needed and delete it on the remote, then save it with the new parent and clearEpicBranches: true", ""},
-		"tracker closed": {func(i *domain.Issue) {
+		"cancelled": {func(_ *epicDispatchEnv, i *domain.Issue) { i.Status = "cancelled" }, reopen, detach},
+		"tracker closed": {func(_ *epicDispatchEnv, i *domain.Issue) {
 			i.Status = "in_progress"
 			i.Source = "github"
 			i.ExternalRef = &domain.ExternalRef{Source: "github", ExternalID: "41", ExternalState: "closed"}
-		}, "delete it on the remote", ""},
-		"delivered": {func(i *domain.Issue) { i.Status = "in_review"; i.DeliveryState = "merged" }, "Detach this issue from it, or move it under an open epic issue", "Reopen"},
-		"done":      {func(i *domain.Issue) { i.Status = "done" }, "Detach this issue from it, or move it under an open epic issue", "Reopen"},
+		}, "delete it on the remote", detach},
+		"done":      {func(_ *epicDispatchEnv, i *domain.Issue) { i.Status = "done" }, reopen, detach},
+		"closed":    {func(_ *epicDispatchEnv, i *domain.Issue) { i.Status = "closed" }, reopen, detach},
+		"delivered": {func(_ *epicDispatchEnv, i *domain.Issue) { i.Status = "in_review"; i.DeliveryState = "merged" }, detach, "Reopen"},
+		"merged under an open epic": {func(env *epicDispatchEnv, i *domain.Issue) {
+			top := env.put(domain.Issue{ID: "top", ProjectID: i.ProjectID, Title: "top", Status: "in_progress", Number: 6})
+			i.ParentID, i.Status, i.DeliveryState = top.ID, "done", "merged"
+		}, reopen, detach},
 	} {
 		env := newEpicDispatchEnv(t)
 		middle := env.putMiddleEpic()
 		parent, _ := env.st.Issue("epic")
-		tc.mutate(&parent)
+		tc.mutate(env, &parent)
 		parent = env.put(parent)
-		want := tc.want
-		if name == "tracker closed" && epicParentDelivered(parent) {
-			// The store marks a tracker-closed issue closed: the guard
-			// treats it as delivered, so the advice matches.
-			want = "Detach this issue from it"
-		}
 		_, err := env.plan(middle, dispatchRequest{})
-		wantHTTPError(t, err, http.StatusConflict, want)
+		wantHTTPError(t, err, http.StatusConflict, tc.want)
 		if tc.reject != "" && strings.Contains(err.Error(), tc.reject) {
 			t.Fatalf("%s: advice %q must not contain %q", name, err, tc.reject)
+		}
+		// Review F9: a scheduled job skips this refusal instead of failing.
+		if !schedule.IsEpicDispatchRefusal(err) {
+			t.Fatalf("%s: refusal is not skipped by scheduled jobs: %v", name, err)
 		}
 	}
 }

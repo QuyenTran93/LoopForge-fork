@@ -305,5 +305,5 @@ func (h *assistantHandlers) editSession(c *gin.Context) {
 	}
 	saved, _ := h.repo.AssistantSession(resultOwner, resultID)
 	saved.Executor = h.forkExecutor(c, saved, user.ID)
-	c.JSON(200, sanitizeAssistantSessionForViewer(saved, user.ID))
+	c.JSON(200, assistantSessionForViewer(c.Request, saved, user.ID))
 }

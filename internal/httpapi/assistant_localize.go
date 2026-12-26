@@ -121,3 +121,36 @@ func localizeAssistantDiagnosticTimeline(lang locale.Language, timeline []domain
 	}
 	return events
 }
+
+// localizeAssistantMessages translates the failures saved on assistant
+// messages for an en|vi reader. The stored messages are not modified: the
+// slice and each changed failure are copied.
+func localizeAssistantMessages(lang locale.Language, messages []domain.AssistantMessage) []domain.AssistantMessage {
+	if !lang.IsEnglish() {
+		return messages
+	}
+	var out []domain.AssistantMessage
+	for i := range messages {
+		if messages[i].Failure == nil {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(messages)
+		}
+		failure := localizeAssistantFailure(lang, *messages[i].Failure)
+		out[i].Failure = &failure
+	}
+	if out == nil {
+		return messages
+	}
+	return out
+}
+
+// assistantSessionForViewer prepares a stored conversation for the viewer:
+// private fields are dropped and saved failures are shown in the request's
+// display language.
+func assistantSessionForViewer(r *http.Request, s domain.AssistantSession, viewerID int64) domain.AssistantSession {
+	s = sanitizeAssistantSessionForViewer(s, viewerID)
+	s.Messages = localizeAssistantMessages(locale.Request(r), s.Messages)
+	return s
+}

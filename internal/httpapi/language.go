@@ -133,12 +133,12 @@ func localizeAssistantFailure(lang locale.Language, failure domain.AssistantFail
 	vi := lang == locale.Vietnamese
 	if text, ok := localizedAssistantCopy(lang, failure.Message); ok {
 		failure.Message = text
-	} else if locale.ContainsHan(failure.Message) {
+	} else if locale.ContainsHan(failure.Message) || vi && assistantFailureUntranslatedEnglish(failure.Message) {
 		failure.Message = assistantFailureFallbackMessage(lang, failure.Code)
 	}
 	if text, ok := localizedAssistantCopy(lang, failure.Suggestion); ok {
 		failure.Suggestion = text
-	} else if locale.ContainsHan(failure.Suggestion) {
+	} else if locale.ContainsHan(failure.Suggestion) || vi && assistantFailureUntranslatedEnglish(failure.Suggestion) {
 		failure.Suggestion = "Check any operations already completed before retrying. Download the diagnostics if the problem persists."
 		if vi {
 			failure.Suggestion = "Hãy kiểm tra các thao tác đã hoàn tất trước khi thử lại. Nếu vẫn gặp lỗi, hãy tải thông tin chẩn đoán."
@@ -146,6 +146,27 @@ func localizeAssistantFailure(lang locale.Language, failure domain.AssistantFail
 	}
 	return failure
 }
+
+// assistantFailureUntranslatedEnglish reports failure copy stored in English
+// (the content language of a Vietnamese reader) that the catalog could not
+// map back to its Chinese key, such as text formatted with a CLI name.
+// Copy already in Vietnamese is left alone.
+func assistantFailureUntranslatedEnglish(text string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" || locale.ContainsHan(text) {
+		return false
+	}
+	for _, r := range strings.ToLower(text) {
+		if strings.ContainsRune(vietnameseLetters, r) {
+			return false
+		}
+	}
+	return true
+}
+
+// vietnameseLetters are lowercase letters used by Vietnamese and not by
+// English, which tell Vietnamese copy apart from English copy.
+const vietnameseLetters = "àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ"
 
 // assistantFailureFallbackMessage is the sentence for code in lang (en|vi)
 // when the catalog does not know the failure's own message.

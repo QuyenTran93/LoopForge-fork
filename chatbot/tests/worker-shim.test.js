@@ -74,8 +74,9 @@ test("pages that kept their origin and non-http scripts are left alone", () => {
 });
 
 // Runs a bootstrap in a fake worker scope; import() is replaced by load.
-// Like a worker global scope, onmessage is an accessor on its prototype.
-function runBootstrap(code, load) {
+// onmessage is an accessor on its prototype, or (as in browsers, which put
+// the attributes of the [Global] worker scope on the instance) its own.
+function runBootstrap(code, load, { ownOnmessage = false } = {}) {
   const listeners = [];
   let handler = null;
   const proto = {};
@@ -107,7 +108,13 @@ function runBootstrap(code, load) {
     };
     scope.dispatchEvent(event);
   }
-  const original = { fetch: scope.fetch, importScripts: scope.importScripts, addEventListener: scope.addEventListener };
+  if (ownOnmessage) Object.defineProperty(scope, "onmessage", Object.getOwnPropertyDescriptor(proto, "onmessage"));
+  const original = {
+    fetch: scope.fetch,
+    importScripts: scope.importScripts,
+    addEventListener: scope.addEventListener,
+    onmessage: Object.getOwnPropertyDescriptor(scope, "onmessage"),
+  };
   new Function("self", "__load", "XMLHttpRequest", "importScripts", code.replace(/import\(/g, "__load("))(
     scope,
     load,
@@ -196,4 +203,24 @@ test("a module worker that sets onmessage gets the early messages", async () => 
   expect(Object.prototype.hasOwnProperty.call(scope, "onmessage")).toBe(false);
   post("c");
   expect(got).toEqual(["a", "b", "c"]);
+});
+
+test("a module worker awaiting onmessage on the worker scope itself gets the early message", async () => {
+  load();
+  new window.Worker("/preview/t/m.js", { type: "module" });
+  const code = await blobs[0].text();
+  // const first = await new Promise((r) => { onmessage = r; }): import()
+  // cannot resolve before a message arrives.
+  const { scope, post, original } = runBootstrap(code, () => new Promise(() => {}), { ownOnmessage: true });
+  post("hello");
+  const first = await new Promise((resolve) => {
+    scope.onmessage = resolve;
+  });
+  expect(first.data).toBe("hello");
+  // The scope's own accessor is put back, not deleted.
+  expect(Object.getOwnPropertyDescriptor(scope, "onmessage")).toEqual(original.onmessage);
+  const got = [];
+  scope.onmessage = (e) => got.push(e.data);
+  post("next");
+  expect(got).toEqual(["next"]);
 });

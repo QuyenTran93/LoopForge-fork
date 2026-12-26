@@ -7,8 +7,12 @@ import { resolve } from "node:path";
 import { beforeAll, describe, expect, test, vi } from "vitest";
 
 const source = readFileSync(resolve(__dirname, "../../internal/preview/devserver_intercept.js"), "utf8");
+// New windows are handled by the history shim, which dev server pages get
+// right after the intercept (and run previews share).
+const historyShim = readFileSync(resolve(__dirname, "../../internal/preview/history_shim.js"), "utf8");
 const prefix = "/devpreview/run-i/3000";
 let fetched;
+const opened = vi.fn(() => null);
 
 // jsdom has no CSS Typed OM; stand-ins record what the patched methods pass.
 const typedOM = [];
@@ -23,6 +27,7 @@ beforeAll(() => {
   history.replaceState(null, "", `${prefix}/app/`);
   fetched = vi.fn(async () => new Response("ok"));
   window.fetch = fetched;
+  window.open = opened;
   delete window.__AGENTFLOW_DEV_SERVER__;
   (0, eval)(
     source
@@ -30,6 +35,7 @@ beforeAll(() => {
       .replace("__AF_PORT__", "3000")
       .replace("__AF_COOKIE__", JSON.stringify("af_devpreview_run-i_3000_")),
   );
+  (0, eval)(historyShim.replace("__AF_PREFIX__", JSON.stringify(prefix)).replace("__AF_ROUTED__", "false"));
 });
 
 test("credentialed fetches to the preview become same-origin ones", async () => {
@@ -284,6 +290,28 @@ test("style text changed in place or appended as strings moves root url() under 
   expect(p.textContent).toBe("url(/bg.png)");
 });
 
+test("root url() assigned to element.style or attached through an Attr node moves under the prefix", () => {
+  const moved = `url(${location.origin}${prefix}/bg.png)`;
+  const a = document.createElement("div");
+  a.style = "background-image: url(/bg.png)";
+  expect(a.getAttribute("style")).toContain(`${prefix}/bg.png`);
+  const b = document.createElement("div");
+  const attr = document.createAttribute("style");
+  attr.value = "background: url(/bg.png)";
+  b.setAttributeNode(attr);
+  expect(b.getAttribute("style")).toBe(`background: ${moved}`);
+  const c = document.createElement("div");
+  const named = document.createAttribute("style");
+  named.value = "background: url(/bg.png)";
+  c.attributes.setNamedItem(named);
+  expect(c.getAttribute("style")).toBe(`background: ${moved}`);
+  const img = document.createElementNS("http://www.w3.org/2000/svg", "image");
+  const xlink = document.createAttributeNS("http://www.w3.org/1999/xlink", "xlink:href");
+  xlink.value = "/pic.png";
+  img.setAttributeNodeNS(xlink);
+  expect(img.getAttributeNS("http://www.w3.org/1999/xlink", "href")).toBe(`${location.origin}${prefix}/pic.png`);
+});
+
 describe("links that open a new window", () => {
   function link(attrs) {
     const a = document.createElement("a");
@@ -366,5 +394,64 @@ describe("links that open a new window", () => {
     expect(b.getAttribute("href")).toBe("/stop2");
     a.remove();
     b.remove();
+  });
+
+  test("links inside shadow trees, open or closed, move under the prefix", () => {
+    for (const mode of ["open", "closed"]) {
+      const host = document.createElement("div");
+      document.body.appendChild(host);
+      const root = host.attachShadow({ mode });
+      const a = document.createElement("a");
+      a.setAttribute("href", `/shadow-${mode}`);
+      a.setAttribute("target", "_blank");
+      root.appendChild(a);
+      let read = null;
+      const last = () => (read = a.getAttribute("href"));
+      window.addEventListener("click", last);
+      a.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true, cancelable: true, button: 0 }));
+      window.removeEventListener("click", last);
+      expect(read).toBe(at(`/shadow-${mode}`));
+      host.remove();
+    }
+  });
+
+  test("links clicked while detached from the document move under the prefix", async () => {
+    const a = document.createElement("a");
+    a.setAttribute("href", "/detached");
+    a.setAttribute("target", "_blank");
+    const wrapper = document.createElement("div");
+    wrapper.appendChild(a);
+    let read = null;
+    // Added during dispatch, so it runs after the shim's listener on the top.
+    a.addEventListener("click", () => wrapper.addEventListener("click", () => (read = a.getAttribute("href")), { once: true }));
+    a.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    expect(read).toBe(at("/detached"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(a.getAttribute("href")).toBe("/detached");
+    // click() on a detached element (tests/setup.js stubs the anchor one).
+    const stub = Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype, "click");
+    delete HTMLAnchorElement.prototype.click;
+    try {
+      const b = document.createElement("a");
+      b.setAttribute("href", "/detached-click");
+      b.setAttribute("target", "_blank");
+      const box = document.createElement("div");
+      box.appendChild(b);
+      let seen = null;
+      // Added during dispatch, so it runs after the shim's listener on the top.
+      b.addEventListener("click", () => box.addEventListener("click", () => (seen = b.getAttribute("href")), { once: true }));
+      b.click();
+      expect(seen).toBe(at("/detached-click"));
+    } finally {
+      if (stub) Object.defineProperty(HTMLAnchorElement.prototype, "click", stub);
+    }
+  });
+
+  test("window.open moves root and localhost addresses under the prefix", () => {
+    window.open("/w?x=1", "_blank");
+    window.open("http://localhost:3000/l");
+    window.open("https://example.test/e");
+    expect(opened.mock.calls.map((c) => c[0])).toEqual([at("/w?x=1"), at("/l"), "https://example.test/e"]);
+    expect(opened.mock.calls[0][1]).toBe("_blank");
   });
 });

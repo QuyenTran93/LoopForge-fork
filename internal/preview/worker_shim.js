@@ -38,15 +38,19 @@
           // onmessage) or has loaded, whichever comes first. A module whose
           // top-level await waits for a message registers its listener
           // before import() can resolve, so it is not left waiting.
-          "(function(){var q=[],done=false,t=0,A=self.addEventListener,od=null,p=Object.getPrototypeOf(self);" +
-          "while(p&&!(od=Object.getOwnPropertyDescriptor(p,'onmessage')))p=Object.getPrototypeOf(p);" +
-          "if(od&&(!od.set||!od.get||Object.prototype.hasOwnProperty.call(self,'onmessage')))od=null;" +
+          // onmessage is an accessor of the worker global itself (WebIDL puts
+          // the attributes of a [Global] interface on the instance, as
+          // browsers do), or else of one of its prototypes; the wrapper goes
+          // on the instance and the original is put back afterwards.
+          "(function(){var q=[],done=false,t=0,A=self.addEventListener,own=Object.getOwnPropertyDescriptor(self,'onmessage'),od=own||null,p=Object.getPrototypeOf(self);" +
+          "while(!od&&p&&!(od=Object.getOwnPropertyDescriptor(p,'onmessage')))p=Object.getPrototypeOf(p);" +
+          "if(od&&(!od.set||!od.get||(own&&!own.configurable)))od=null;" +
           "function h(e){if(done)return;e.stopImmediatePropagation();q.push(e)}" +
           "A.call(self,'message',h);" +
           "function soon(){if(!done&&!t)t=setTimeout(flush,0)}" +
           "self.addEventListener=function(y){var r=A.apply(this==null?self:this,arguments);if(String(y)==='message'&&(this==null||this===self))soon();return r};" +
           "if(od)Object.defineProperty(self,'onmessage',{configurable:true,enumerable:od.enumerable,get:function(){return od.get.call(self)},set:function(v){od.set.call(self,v);if(v)soon()}});" +
-          "function flush(){if(done)return;done=true;if(t)clearTimeout(t);self.removeEventListener('message',h);self.addEventListener=A;if(od)delete self.onmessage;" +
+          "function flush(){if(done)return;done=true;if(t)clearTimeout(t);self.removeEventListener('message',h);self.addEventListener=A;if(od){if(own)Object.defineProperty(self,'onmessage',own);else delete self.onmessage}" +
           "var l=q;q=[];for(var k=0;k<l.length;k++){var e=l[k];" +
           "self.dispatchEvent(new MessageEvent('message',{data:e.data,origin:e.origin,lastEventId:e.lastEventId,source:e.source,ports:e.ports?Array.prototype.slice.call(e.ports):[]}))}}" +
           "import(" + s + ").then(flush,function(e){flush();setTimeout(function(){throw e})})})();"

@@ -443,9 +443,11 @@
   // dashed (style["background-image"]) and vendor names alike, and Firefox
   // keeps them on CSS2Properties. All of them go through fixCSS, which
   // leaves values without a root url() untouched.
+  var declarationProtos = [];
   function patchDeclarations(Ctor) {
     var proto = Ctor && Ctor.prototype;
-    if (!proto) return;
+    if (!proto || declarationProtos.indexOf(proto) >= 0) return;
+    declarationProtos.push(proto);
     var names = Object.getOwnPropertyNames(proto);
     for (var i = 0; i < names.length; i++) {
       if (names[i] === "parentRule" || names[i] === "length") continue;
@@ -458,6 +460,143 @@
     patchDeclarations(window.CSSStyleDeclaration);
   }
   if (window.CSS2Properties) patchDeclarations(window.CSS2Properties);
+  // Newer engines keep the property setters on CSSStyleProperties (the
+  // prototype of element.style) rather than CSSStyleDeclaration; patch every
+  // prototype of an inline style object, whatever it is called.
+  if (window.CSSStyleProperties) patchDeclarations(window.CSSStyleProperties);
+  try {
+    var seen = [];
+    for (var sp = Object.getPrototypeOf(document.createElement("div").style); sp && sp !== Object.prototype; sp = Object.getPrototypeOf(sp)) {
+      if (seen.indexOf(sp) >= 0) break;
+      seen.push(sp);
+      if (sp.constructor && sp.constructor.prototype === sp) patchDeclarations(sp.constructor);
+    }
+  } catch (e) {}
+  // Chromium keeps the property names of a style object (backgroundImage,
+  // "background-image", …) as its own interceptor properties rather than
+  // prototype accessors, so the patches above never see
+  // el.style.backgroundImage = "url(/a.png)". There the style objects that
+  // pages write to (element.style and rule.style) are handed out through a
+  // Proxy that fixes every string written to them; one proxy per object, so
+  // el.style === el.style still holds, and methods run on the real object.
+  function styleNeedsProxy() {
+    try {
+      var probe = document.createElement("div").style;
+      if (!Object.prototype.hasOwnProperty.call(probe, "backgroundImage")) return false;
+      for (var pr = Object.getPrototypeOf(probe); pr; pr = Object.getPrototypeOf(pr)) {
+        if (Object.getOwnPropertyDescriptor(pr, "backgroundImage")) return false;
+      }
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  if (typeof Proxy === "function" && typeof WeakMap === "function" && styleNeedsProxy()) {
+    var styleProxies = new WeakMap();
+    var proxyOf = function (decl) {
+      if (!decl || typeof decl !== "object") return decl;
+      var known = styleProxies.get(decl);
+      if (known) return known;
+      var methods = {};
+      known = new Proxy(decl, {
+        get: function (target, prop) {
+          var value = Reflect.get(target, prop, target);
+          if (typeof value !== "function") return value;
+          if (!methods[prop] || methods[prop].orig !== value) {
+            var bound = function () {
+              return value.apply(target, arguments);
+            };
+            bound.orig = value;
+            methods[prop] = bound;
+          }
+          return methods[prop];
+        },
+        set: function (target, prop, value) {
+          if (typeof value === "string" && typeof prop === "string") value = fixCSS(value);
+          return Reflect.set(target, prop, value, target);
+        },
+      });
+      styleProxies.set(decl, known);
+      return known;
+    };
+    [window.HTMLElement, window.SVGElement, window.MathMLElement, window.CSSStyleRule, window.CSSKeyframeRule, window.CSSPageRule].forEach(function (Ctor) {
+      var proto = Ctor && Ctor.prototype;
+      var desc = proto && Object.getOwnPropertyDescriptor(proto, "style");
+      if (!desc || !desc.get || desc.configurable === false) return;
+      Object.defineProperty(proto, "style", {
+        configurable: true,
+        enumerable: desc.enumerable,
+        get: function () {
+          return proxyOf(desc.get.call(this));
+        },
+        set: desc.set
+          ? function (value) {
+              return desc.set.call(this, typeof value === "string" ? fixCSS(value) : value);
+            }
+          : undefined,
+      });
+    });
+  }
+  // element.style = "background: url(/a.png)" forwards to style.cssText
+  // natively, without going through the patched cssText setter.
+  [window.HTMLElement, window.SVGElement, window.MathMLElement, window.Element].forEach(function (Ctor) {
+    patchProperty(Ctor, "style", function (value) {
+      return typeof value === "string" ? fixCSS(value) : value;
+    });
+  });
+  // An Attr filled in before it is attached (createAttribute("style"),
+  // then setAttributeNode or attributes.setNamedItem) has no element yet
+  // when its value is set; it is fixed when attached.
+  function fixAttrNode(el, attr) {
+    try {
+      if (!el || !attr || attr.nodeType !== 2) return;
+      var ns = attr.namespaceURI;
+      if (ns && ns !== "http://www.w3.org/1999/xlink") return;
+      var value = attr.value;
+      var next = fixNamed(el, ns ? "xlink:" + attr.localName : attr.name, value);
+      if (next !== value) attr.value = next;
+    } catch (e) {}
+  }
+  ["setAttributeNode", "setAttributeNodeNS"].forEach(function (name) {
+    var orig = Element.prototype[name];
+    if (typeof orig !== "function") return;
+    Element.prototype[name] = function (attr) {
+      fixAttrNode(this, attr);
+      return orig.apply(this, arguments);
+    };
+  });
+  if (window.NamedNodeMap) {
+    var ownerOf = function (map) {
+      try {
+        var any = map.length ? map.item(0) : null;
+        if (any && any.ownerElement) return any.ownerElement;
+      } catch (e) {}
+      return mapOwners && mapOwners.get(map);
+    };
+    var mapOwners = typeof WeakMap === "function" ? new WeakMap() : null;
+    var attributesDesc = Object.getOwnPropertyDescriptor(Element.prototype, "attributes");
+    if (mapOwners && attributesDesc && attributesDesc.get && attributesDesc.configurable !== false) {
+      Object.defineProperty(Element.prototype, "attributes", {
+        configurable: true,
+        enumerable: attributesDesc.enumerable,
+        get: function () {
+          var map = attributesDesc.get.call(this);
+          try {
+            if (map && !mapOwners.has(map)) mapOwners.set(map, this);
+          } catch (e) {}
+          return map;
+        },
+      });
+    }
+    ["setNamedItem", "setNamedItemNS"].forEach(function (name) {
+      var orig = NamedNodeMap.prototype[name];
+      if (typeof orig !== "function") return;
+      NamedNodeMap.prototype[name] = function (attr) {
+        fixAttrNode(ownerOf(this), attr);
+        return orig.apply(this, arguments);
+      };
+    });
+  }
   // CSS Typed OM: el.attributeStyleMap.set("background-image", "url(/a.png)")
   // and CSSStyleValue.parse("background-image", "url(/a.png)").
   function patchCSSValues(proto, name, from) {
@@ -664,103 +803,7 @@
       }
     };
   }
-  var oopenWindow = window.open;
-  window.open = function (u) {
-    if (arguments.length > 0 && u != null && u !== "") {
-      try {
-        arguments[0] = fix(u instanceof URL ? u.href : u);
-      } catch (e) {}
-    }
-    return oopenWindow.apply(this, arguments);
-  };
-  // A link that opens a new window or tab (target=_blank or a named
-  // target, a modifier click, a middle click) leaves this page: the history
-  // shim routes same-frame clicks only, and the new window has no Referer
-  // that would bring a root path back, so it would load the platform page
-  // at that path. As with forms, the href is moved under the prefix last,
-  // after the page's own handlers have read it (or from a wrapped
-  // stopPropagation), and put back once the browser has read it.
-  var family = "/preview/";
-  function newWindow(e, a) {
-    if (e.type === "auxclick") return e.button === 1;
-    if (e.button !== 0) return false;
-    if (e.ctrlKey || e.metaKey || e.shiftKey) return true;
-    var target = a.getAttribute("target");
-    if (target == null) {
-      var base = document.querySelector("base[target]");
-      target = base ? base.getAttribute("target") : "";
-    }
-    target = String(target).toLowerCase();
-    return target !== "" && target !== "_self" && target !== "_parent" && target !== "_top";
-  }
-  function fixAnchor(e) {
-    var node = e.target;
-    if (node && node.nodeType !== 1) node = node.parentElement;
-    var a = node && node.closest ? node.closest("a[href],area[href]") : null;
-    if (!a || a.hasAttribute("download") || !newWindow(e, a)) return null;
-    var value = a.getAttribute("href");
-    var fixed;
-    try {
-      var u = new URL(value, document.baseURI);
-      if (u.pathname.indexOf(family) === 0 && u.origin === loc.origin) return null;
-      fixed = fix(u.href);
-      if (fixed === u.href) return null;
-    } catch (err) {
-      return null;
-    }
-    osetAttribute.call(a, "href", fixed);
-    return function () {
-      try {
-        if (a.getAttribute("href") === fixed) osetAttribute.call(a, "href", value);
-      } catch (err) {}
-    };
-  }
-  function wrapEvent(e, name, after) {
-    var orig = e[name];
-    if (typeof orig !== "function") return;
-    try {
-      Object.defineProperty(e, name, {
-        configurable: true,
-        writable: true,
-        value: function () {
-          var result = orig.apply(this, arguments);
-          after();
-          return result;
-        },
-      });
-    } catch (err) {}
-  }
-  var linkClicks = typeof WeakMap === "function" ? new WeakMap() : null;
-  ["click", "auxclick"].forEach(function (type) {
-    window.addEventListener(
-      type,
-      function (e) {
-        if (!linkClicks) return;
-        var restore = null;
-        var done = false;
-        function apply() {
-          if (done || e.defaultPrevented) return;
-          done = true;
-          restore = fixAnchor(e);
-          if (restore) setTimeout(restore, 0);
-        }
-        wrapEvent(e, "stopPropagation", apply);
-        wrapEvent(e, "stopImmediatePropagation", apply);
-        wrapEvent(e, "preventDefault", function () {
-          if (restore && e.defaultPrevented) restore();
-        });
-        linkClicks.set(e, apply);
-      },
-      true,
-    );
-    window.addEventListener(type, function (e) {
-      if (e.defaultPrevented) return;
-      var apply = linkClicks && linkClicks.get(e);
-      if (apply) apply();
-      else {
-        var restore = fixAnchor(e);
-        if (restore) setTimeout(restore, 0);
-      }
-    });
-  });
+  // New windows (window.open, target=_blank and named-target links, modifier
+  // and middle clicks) are moved under the prefix by the history shim
+  // (history_shim.js), which run previews share; it uses fix() above.
 })();

@@ -87,3 +87,49 @@ func TestRunHTMLArtifactServedInOpaqueSandboxAndDownloadable(t *testing.T) {
 		t.Fatalf("unexpected html download headers: code=%d ct=%q cd=%q csp=%q", dlRec.Code, dlRec.Header().Get("Content-Type"), dlRec.Header().Get("Content-Disposition"), dlRec.Header().Get("Content-Security-Policy"))
 	}
 }
+
+// A non-HTML artifact shown inline is workspace-authored as well: an SVG
+// opened in a window of its own (a preview popup may leave the sandbox) must
+// not run its scripts on the platform origin with the viewer's session.
+func TestRunSVGArtifactServedInlineWithoutScripts(t *testing.T) {
+	t.Setenv("AGENTFLOW_AUTH_REQUIRED", "true")
+	f := cvBNewHTTPFixture(t)
+	svg := `<svg xmlns="http://www.w3.org/2000/svg"><script href="/preview/tok/x.js"/><script>fetch('/api/platform/admins',{method:'PUT'})</script></svg>`
+	pdf := "%PDF-1.4\n%%EOF\n"
+	run := domain.Run{
+		ID:               "run-svg-art-1",
+		WorkflowID:       "wf-proto",
+		Status:           "succeeded",
+		ExecutionContext: domain.TelemetryContext{ProjectID: "platform"},
+		Artifacts: []domain.Artifact{
+			{ID: "art-svg-1", RunID: "run-svg-art-1", NodeID: "design", Attempt: 1, Name: "diagram", Path: "diagram.svg", MediaType: "image/svg+xml", Size: int64(len(svg)), SHA256: "svg1", Content: svg},
+			{ID: "art-pdf-1", RunID: "run-svg-art-1", NodeID: "design", Attempt: 1, Name: "report", Path: "report.pdf", MediaType: "application/pdf", Size: int64(len(pdf)), SHA256: "pdf1", Content: pdf},
+		},
+	}
+	if err := f.s.PutRun(run); err != nil {
+		t.Fatalf("PutRun: %v", err)
+	}
+	get := func(id string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/runs/run-svg-art-1/artifacts/"+id, nil)
+		rec := httptest.NewRecorder()
+		f.h.ServeHTTP(rec, authedRequest(t, req, f.user))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for artifact %s, got %d: %s", id, rec.Code, rec.Body.String())
+		}
+		return rec
+	}
+	rec := get("art-svg-1")
+	csp := rec.Header().Get("Content-Security-Policy")
+	if !strings.HasPrefix(csp, "sandbox;") || strings.Contains(csp, "script-src") || strings.Contains(csp, "allow-") ||
+		!strings.Contains(csp, "default-src 'none'") || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("svg artifact must be sandboxed with no scripts: csp=%q nosniff=%q", csp, rec.Header().Get("X-Content-Type-Options"))
+	}
+	if !strings.HasPrefix(rec.Header().Get("Content-Type"), "image/svg+xml") || !strings.HasPrefix(rec.Header().Get("Content-Disposition"), "inline") {
+		t.Fatalf("svg artifact should still render inline: ct=%q cd=%q", rec.Header().Get("Content-Type"), rec.Header().Get("Content-Disposition"))
+	}
+	rec = get("art-pdf-1")
+	csp = rec.Header().Get("Content-Security-Policy")
+	if strings.Contains(csp, "sandbox") || strings.Contains(csp, "script-src") || !strings.Contains(csp, "default-src 'none'") {
+		t.Fatalf("pdf artifact must run no scripts and stay viewable: csp=%q", csp)
+	}
+}

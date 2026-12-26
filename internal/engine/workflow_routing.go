@@ -424,6 +424,7 @@ func validateRoutingWithArtifacts(wf domain.WorkflowDefinition, resolve func(dom
 	labels := map[string]map[string]bool{}
 	conditions := map[string]bool{}
 	defaults := map[string]bool{}
+	artifactNames := map[string]map[string]bool{}
 	for _, edge := range wf.Edges {
 		source := nodes[edge.Source]
 		if source.DefaultTarget != "" && source.DefaultTarget == edge.Target {
@@ -464,24 +465,29 @@ func validateRoutingWithArtifacts(wf domain.WorkflowDefinition, resolve func(dom
 				labels[edge.Source][label] = true
 			}
 		case "artifact":
-			found := false
-			contracts := source.ArtifactOutputs
-			if resolve != nil {
-				contracts = resolve(wf, source)
-			}
-			for _, contract := range contracts {
-				if contract.Name == c.Artifact {
-					found = true
+			// Resolve and index the source's contracts once per source step,
+			// not once per edge: a step may have many artifact edges.
+			declared, seen := artifactNames[source.ID]
+			if !seen {
+				contracts := source.ArtifactOutputs
+				if resolve != nil {
+					contracts = resolve(wf, source)
 				}
-			}
-			if !found {
-				available := make([]string, 0, len(contracts))
+				declared = make(map[string]bool, len(contracts))
 				for _, contract := range contracts {
-					if name := strings.TrimSpace(contract.Name); name != "" {
+					declared[contract.Name] = true
+				}
+				artifactNames[source.ID] = declared
+			}
+			if !declared[c.Artifact] {
+				available := make([]string, 0, len(declared))
+				for name := range declared {
+					if name = strings.TrimSpace(name); name != "" {
 						available = append(available, name)
 					}
 				}
 				sort.Strings(available)
+				available = slices.Compact(available)
 				if len(available) == 0 {
 					return fmt.Errorf("edge %s references undeclared artifact %q (node %s declares no artifacts)", edge.ID, c.Artifact, source.ID)
 				}

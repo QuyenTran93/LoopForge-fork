@@ -289,7 +289,7 @@ func BundleRequestSizeError(decisions map[string]BundleImportDecision, secrets m
 // BundleImportCheck runs every bundle check an import applies right after
 // decoding, before verification and planning, in the same order. Export runs
 // it too, so an exported bundle is always importable. tooLarge tells a size
-// or count bound (bundle_too_large) from another rejection.
+// or count bound (413 bundle_limit_exceeded) from another rejection.
 func BundleImportCheck(b Bundle) (msg string, tooLarge bool) {
 	if msg := BundleLimitError(b); msg != "" {
 		return msg, true

@@ -600,6 +600,11 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 		runnerCheck = h.engine.NewRunnerBindingCheck(c.Request.Context(), lang, agents, planned)
 	}
 	for _, item := range w.Workflows {
+		// Stop between LOOPs once the client has gone: the remaining
+		// checks would only be discarded.
+		if err := c.Request.Context().Err(); err != nil {
+			return nil, err
+		}
 		if err := h.bundleWorkflowCheck(item.Def, agents, state.SandboxError == ""); err != nil {
 			invalid[item.Ref] = err.Error()
 			continue

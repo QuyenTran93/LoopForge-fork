@@ -3370,7 +3370,8 @@ paths:
             edges in total, more than 100000 list items and map entries at
             any depth in total, more than 1000000 object keys at any depth
             in total, more than 1000 secrets or requirements, an ID
-            (including a role or LOOP node executor ID) over 256 bytes, a
+            (including a role, LOOP node or LOOP preview executor ID, a LOOP
+            edge ID, source or target, and an MCP key) over 256 bytes, a
             role model, effort or runner binding, a LOOP node runner
             binding, a LOOP preview kind or model, or an edge when,
             condition type or artifact over 256 bytes, an edge condition
@@ -3447,14 +3448,18 @@ paths:
         at most 1000000 object keys at any depth in total (repeated and
         unknown keys count too; the scan stops at the first bound passed),
         and declares at most 1000 secrets and 1000 requirements; decisions and
-        secrets at most 1000 entries each. A LOOP in the bundle must not
+        secrets at most 1000 entries each. JSON is nested at most 10000
+        levels deep (400 bundle_invalid_request beyond that). A LOOP in the bundle must not
         carry run-only fields (sopCheckpoint, sandboxSnapshot,
         executorDefaults, routingRoleFingerprints, groupSopHandoff,
         groupCompletion, groupMembers, groupHistory, groupPlan): each must
         be absent or null, else the bundle is refused with 400 before it is
         decoded (export never writes them). Field bounds: asset, reference,
-        LOOP node, role and LOOP node executor and decision newId IDs and
-        secret refs up to 256 bytes; a role's model, effort and runner
+        LOOP node, role and LOOP node executor, LOOP preview executor, LOOP
+        edge ID, source and target, MCP key and decision newId IDs, secret
+        refs and the type and ID fields of manifest assets, files, secrets
+        and requirements up to 256 bytes; a manifest secret's field and name
+        up to 256 bytes and its hint up to 1024 bytes; a role's model, effort and runner
         binding, a LOOP node's runner binding, a LOOP preview's kind and
         model, and an edge's when, condition type and condition artifact
         up to 256 bytes; an edge condition value, pointer and equals up to

@@ -104,7 +104,7 @@ func (h *assistantHandlers) sessionActivity(c *gin.Context, ownerID int64, sessi
 					}
 				}
 			}
-			c.JSON(200, page)
+			writeTranscriptJSON(c, 200, page)
 			return
 		}
 		page, err := h.repo.AssistantActivityPage(sessionID, ref, cursor, dispatch)
@@ -116,11 +116,11 @@ func (h *assistantHandlers) sessionActivity(c *gin.Context, ownerID int64, sessi
 			c.JSON(404, gin.H{"error": "执行记录不存在"})
 			return
 		}
-		c.JSON(200, page)
+		writeTranscriptJSON(c, 200, page)
 		return
 	}
 	if message.ActivityRef == "" {
-		c.JSON(200, message.Activity)
+		writeTranscriptJSON(c, 200, message.Activity)
 		return
 	}
 	// Older clients used this endpoint without a cursor and expect an array.
@@ -141,5 +141,5 @@ func (h *assistantHandlers) sessionActivity(c *gin.Context, ownerID int64, sessi
 		c.JSON(404, gin.H{"error": "执行记录不存在"})
 		return
 	}
-	c.JSON(200, events)
+	writeTranscriptJSON(c, 200, events)
 }

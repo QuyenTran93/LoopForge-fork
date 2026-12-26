@@ -363,12 +363,13 @@ func (h *runsHandlers) run(c *gin.Context) {
 			return
 		}
 		events := make([]domain.TelemetryEvent, 0, len(page.Events))
+		lang := locale.Request(c.Request)
 		for _, event := range page.Events {
 			safe := slimTelemetryEvent(event)
 			if c.Query("expanded") == "true" {
 				safe = expandedTelemetryEvent(event)
 			}
-			events = append(events, safe)
+			events = append(events, localizeTelemetryEvent(safe, lang))
 		}
 		c.JSON(200, map[string]any{"runId": id, "sequence": page.Sequence, "events": events, "nextAfter": page.NextAfter, "nextBefore": page.NextBefore, "hasMore": page.HasMore})
 	case "/api/runs/:id/logs":
@@ -606,6 +607,18 @@ func publicRun(run domain.Run, summary bool, languages ...locale.Language) domai
 	if len(languages) > 0 {
 		lang = languages[0]
 	}
+	if len(languages) == 0 {
+		return publicRunView(run, summary, lang)
+	}
+	// Platform copy follows the reader's display language, not the run's.
+	// Node text is translated before the view clips it; events after the
+	// view caps them.
+	run = publicRunView(localizeRunNodes(run, languages[0]), summary, lang)
+	run.Events = localizeRunEvents(run.Events, languages[0])
+	return run
+}
+
+func publicRunView(run domain.Run, summary bool, lang locale.Language) domain.Run {
 	run.WorkflowSnapshot = run.WorkflowSnapshot.LocalizedTemplate(lang)
 	run.MarkStaleArtifacts()
 	if run.ArtifactCount == 0 {
@@ -686,7 +699,11 @@ func publicRun(run domain.Run, summary bool, languages ...locale.Language) domai
 
 // publicLiveRun keeps finished-node output, artifact metadata and admission
 // decisions in SSE. Logs and telemetry arrive as deltas.
-func publicLiveRun(run domain.Run) domain.Run {
+func publicLiveRun(run domain.Run, languages ...locale.Language) domain.Run {
+	if len(languages) > 0 {
+		// Translate node text before the view clips it.
+		run = localizeRunNodes(run, languages[0])
+	}
 	// A published snapshot can include the full event history. Read admission
 	// events from it before the detail view's history cap is applied.
 	events := run.Events
@@ -709,6 +726,9 @@ func publicLiveRun(run domain.Run) domain.Run {
 		}
 	}
 	run.Input = clipRunText(run.Input, 500)
+	if len(languages) > 0 {
+		run.Events = localizeRunEvents(run.Events, languages[0])
+	}
 	return run
 }
 

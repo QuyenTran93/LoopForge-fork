@@ -27,6 +27,12 @@
  *    falls back to English at runtime, which beats a broken sentence.
  *    Keys in scripts/i18n-go-vi-fallback.txt (fragments spliced into English
  *    text) deliberately have no Vietnamese entry and are never seeded.
+ *  - keeps internal/locale/stored_english.json in sync (--write writes it,
+ *    --check fails when it is stale): for each key with a Vietnamese entry,
+ *    the English arguments of .Text(zh, en) that differ from the English
+ *    catalog entry. Runs of en content store that inline English, so the Go
+ *    reverse lookup needs it to show the Vietnamese entry to Vietnamese
+ *    readers.
  *
  * Usage:
  *   node scripts/i18n-catalog-sync.mjs --check
@@ -48,6 +54,8 @@ export const BASELINE_DIR = "scripts/i18n-go-baseline";
 export const ALLOWLIST_FILE = "scripts/i18n-go-allowlist.txt";
 /** Keys that stay English for Vietnamese users (fragments spliced into English text). */
 export const VI_FALLBACK_FILE = "scripts/i18n-go-vi-fallback.txt";
+/** Inline English the engine stores for a key, where it differs from the catalog. */
+export const STORED_EN_FILE = "internal/locale/stored_english.json";
 
 const HAN = /[\u3400-\u9fff]/;
 const SKIP_FILES = new Set(["generic_test_helpers.go"]);
@@ -388,6 +396,33 @@ export function seedCatalogs(keys, catalogs, root = repoRoot()) {
   return added;
 }
 
+// ---------------------------------------------------------------- stored English
+
+const verbCount = (text) => (placeholderSignature(text) ? placeholderSignature(text).split(",").length : 0);
+
+/**
+ * Inline English arguments of .Text(zh, en) that differ from the English
+ * catalog entry of a key with a Vietnamese entry: {key: [english...]}, keys
+ * and variants sorted. A variant must have as many fmt verbs as its key.
+ */
+export function computeStoredEnglish(keys, catalogs) {
+  const en = merged(catalogs, "en");
+  const vi = merged(catalogs, "vi");
+  const out = {};
+  for (const key of [...keys.keys()].sort()) {
+    if (!vi[key]) continue;
+    const variants = [...keys.get(key).enArgs]
+      .filter((v) => v && v !== en[key] && v.trim() && verbCount(v) === verbCount(key))
+      .sort();
+    if (variants.length) out[key] = variants;
+  }
+  return out;
+}
+
+export function formatStoredEnglish(stored) {
+  return `${JSON.stringify(stored, null, 2)}\n`;
+}
+
 // ---------------------------------------------------------------- baseline
 
 export function readKeyList(file) {
@@ -487,6 +522,12 @@ export function run(argv = process.argv.slice(2), root = repoRoot()) {
     for (const lang of LANGS) for (const area of AREAS) writeCatalog(root, lang, area, catalogs[lang][area]);
     lines.push(`seeded ${added.en} en and ${added.vi} vi entries`);
   }
+  const storedFile = join(root, STORED_EN_FILE);
+  const stored = formatStoredEnglish(computeStoredEnglish(keys, catalogs));
+  if (flags.has("--write")) {
+    mkdirSync(dirname(storedFile), { recursive: true });
+    writeFileSync(storedFile, stored);
+  }
   const allowlist = readKeyList(join(root, ALLOWLIST_FILE));
   const viFallback = readKeyList(join(root, VI_FALLBACK_FILE));
   let baselines = readBaselines(root);
@@ -521,6 +562,11 @@ export function run(argv = process.argv.slice(2), root = repoRoot()) {
       lines.push(`${report.unlisted.length} new Chinese keys miss a translation. Add them to ${CATALOG_DIR}/{en,vi}/<area>.json (or run --write to seed from Text/web dictionaries).`);
       status = 1;
     }
+  }
+  if ((existsSync(storedFile) ? readFileSync(storedFile, "utf8") : "{}\n") !== stored) {
+    const action = flags.has("--check") ? "error" : "note";
+    lines.push(`${action}: ${STORED_EN_FILE} is out of date with the English Text() arguments. Run --write to regenerate it.`);
+    if (flags.has("--check")) status = 1;
   }
   return { status, output: lines.join("\n"), report };
 }

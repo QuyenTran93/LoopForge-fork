@@ -258,5 +258,6 @@
   "项目或业务域不存在": "Dự án hoặc lĩnh vực kinh doanh không tồn tại.",
   "项目标识已被占用，请换一个": "ID dự án này đã được sử dụng. Hãy chọn ID khác.",
   "预览转发繁忙，请稍后重试": "Chuyển tiếp xem trước đang bận. Hãy thử lại sau.",
-  "，平均 Token 变化 %+.1f%%": ", thay đổi token trung bình %+.1f%%"
+  "，平均 Token 变化 %+.1f%%": ", thay đổi token trung bình %+.1f%%",
+  "；对齐 Run 启动失败：": "; không khởi động được Run căn chỉnh: "
 }

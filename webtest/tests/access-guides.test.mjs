@@ -88,6 +88,18 @@ test('token management renders CLI-agnostic MCP prompt, standing setup card, and
   assert.match(promptPlaceholder, /占位符/);
   assert.equal(app.evaluate(`credentialHint('工蜂 Authentication failed，需由责任人处理').field`), 'gitToken');
   assert.match(app.evaluate(`credentialActionHTML('CodeBuddy API Key 被拒绝')`), /codeBuddyApiKey/);
+  // The run API translates the engine's missing-key errors for en/vi readers;
+  // the configure-credential button must survive that translation.
+  for (const [field, message] of [
+    ['codeBuddyApiKey', 'CodeBuddy personal API Key is not configured'],
+    ['codeBuddyApiKey', 'Chưa cấu hình CodeBuddy API Key cá nhân'],
+    ['codexApiKey', 'Codex personal API Key is not configured'],
+    ['codexApiKey', 'Chưa cấu hình Codex API Key cá nhân'],
+    ['claudeCodeApiKey', 'Claude Code personal API Key is not configured'],
+    ['claudeCodeApiKey', 'Chưa cấu hình Claude Code API Key cá nhân'],
+  ]) {
+    assert.equal(app.evaluate(`credentialHint(${JSON.stringify(message)})?.field`), field, message);
+  }
 
   for (const [id, label] of Object.entries({cursor:'Cursor CLI', opencode:'OpenCode', agy:'Antigravity', kimi:'Kimi Code', pi:'Pi', dsh:'DeepSeek Harness', zcode:'ZCode'})) {
     assert.equal(app.evaluate(`credentialHint('${label} 拒绝了你的 API Key（401/403）').field`), 'agentCli.' + id);

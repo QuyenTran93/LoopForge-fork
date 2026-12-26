@@ -19,6 +19,14 @@ test('failed script cards show bounded, escaped output next to the exit code', a
   const silent = card({status: 'failed', error: 'Run: exit status 9', output: '# 脚本执行结果\n\n- 语言：Shell\n- 状态：失败\n- 耗时：3 ms\n- 标准输出：无\n'}, 'script');
   assert.match(silent, /exit status 9/);
   assert.doesNotMatch(silent, /脚本末尾输出|Last script output|标准输出/);
+  for (const output of [
+    '# Script result\n\n- Language: Shell\n- Status: Failed\n- Duration: 3 ms\n- Standard output: None\n',
+    '# Kết quả chạy tập lệnh\n\n- Ngôn ngữ: Shell\n- Trạng thái: Thất bại\n- Thời gian: 3 ms\n- Đầu ra chuẩn: không có\n',
+  ]) {
+    const translated = card({status: 'failed', error: 'Run: exit status 9', output}, 'script');
+    assert.match(translated, /exit status 9/);
+    assert.doesNotMatch(translated, /脚本末尾输出|Last script output|Standard output|Đầu ra chuẩn/);
+  }
   assert.doesNotMatch(card(node, 'agent'), /missing/);
   assert.doesNotMatch(card({...node, error: 'artifact contract: missing invoice'}, 'script'), /currency/);
   assert.equal(card({...node, status: 'succeeded'}, 'script'), '');

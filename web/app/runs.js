@@ -1425,8 +1425,9 @@ function gateResultCardHTML(nr,nodeType,wf,node){
   if(script&&(!error||/(?:^|:\s*)exit status \d+\s*$/.test(error))){
     const output=(nr.outputTail||nr.output||'').trim();
     // Runs recorded before failed scripts stopped storing the "no stdout"
-    // summary would otherwise show that summary as the script's output.
-    if(output&&!/^# 脚本执行结果\n[\s\S]*- 标准输出：无$/.test(output)){
+    // summary would otherwise show that summary as the script's output. The
+    // server translates that summary for en/vi readers, so match all three.
+    if(output&&!/^# (?:脚本执行结果|Script result|Kết quả chạy tập lệnh)\n[\s\S]*- (?:标准输出：无|Standard output: None|Đầu ra chuẩn: không có)$/.test(output)){
       const tail=output.slice(-600).replace(/^[\uDC00-\uDFFF]/,'').split(/\r?\n/).slice(-5).join('\n');
       outputHTML=`<div class="node-error-detail"><strong>${lfT('脚本末尾输出','Last script output')}</strong><pre>${nr.outputTail||tail!==output?'…':''}${escapeHTML(tail)}</pre></div>`;
     }
@@ -2519,7 +2520,7 @@ function runNodeForDisplay(run,node){
 function runStepStatusText(result){
   if(result?.status==='succeeded'&&result.humanOverride?.kind==='approve')return lfT('人工批准（原失败）','Approved despite failure');
   if(result?.status==='succeeded'&&result.humanOverride?.kind==='pass')return lfT('人工跳过','Skipped by operator');
-  if(result?.status==='succeeded')return /^(?:人工(?:通过|跳过)|已人工跳过|manually passed|passed by operator|skipped by operator)/i.test(result.activity||'')?lfT('人工跳过','Skipped by operator'):lfT('执行完成','Execution finished');
+  if(result?.status==='succeeded')return /^(?:人工(?:通过|跳过)|已人工跳过|manually passed|passed by operator|skipped by operator|đã cho tập lệnh qua thủ công)/i.test(result.activity||'')?lfT('人工跳过','Skipped by operator'):lfT('执行完成','Execution finished');
   if(result?.status==='waiting_approval'&&/用户暂停|paused by user/i.test(String(result.activity||'')))return lfT('已暂停','Paused');
   return statusText(result?.status)||lfT('待执行','Pending');
 }

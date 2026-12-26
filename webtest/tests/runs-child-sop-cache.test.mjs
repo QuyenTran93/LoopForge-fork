@@ -403,6 +403,11 @@ test('runStepStatusText recognizes English and Chinese manually passed script ac
     app.evaluate(`runStepStatusText({ status: 'succeeded', activity: '人工通过脚本' })`),
     'Skipped by operator',
   );
+  // Vietnamese readers get the engine activity translated at the exit point.
+  assert.equal(
+    app.evaluate(`runStepStatusText({ status: 'succeeded', activity: 'Đã cho tập lệnh qua thủ công để tiếp tục các bước sau' })`),
+    'Skipped by operator',
+  );
   assert.equal(
     app.evaluate(`runStepStatusText({ status: 'succeeded', activity: 'Step finished' })`),
     'Execution finished',

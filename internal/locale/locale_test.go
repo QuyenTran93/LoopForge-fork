@@ -263,17 +263,29 @@ func TestVietnameseWorkspaceNoticesKeepIssueAndRunOrder(t *testing.T) {
 }
 
 // A format-string zh matches only its own key, and a broad Vietnamese pattern
-// never captures literal copy of a message English knows more precisely.
+// never captures literal copy of a message the catalog knows more precisely.
 func TestBroadVietnamesePatternsDoNotCaptureOtherMessages(t *testing.T) {
 	const zh, en = "子 LOOP %s 已完成，交接 %d 个产物", "Child LOOP %s completed and handed off %d artifacts."
-	if got := Vietnamese.Text(zh, en); got != en {
-		t.Fatalf("Text(format string) = %q, want English fallback", got)
+	if got := Vietnamese.Text(zh, en); got != "LOOP con %s đã hoàn tất và bàn giao %d tạo phẩm." {
+		t.Fatalf("Text(format string) = %q, want its own Vietnamese entry", got)
 	}
-	if got := Vietnamese.Message("子 LOOP r1 已完成，交接 3 个产物"); got != "Child LOOP r1 completed and handed off 3 artifacts." {
+	if got := Vietnamese.Message("子 LOOP r1 已完成，交接 3 个产物"); got != "LOOP con r1 đã hoàn tất và bàn giao 3 tạo phẩm." {
 		t.Fatalf("Message = %q", got)
 	}
 	if got := Vietnamese.Message("子 LOOP r1 failed"); got != "LOOP con r1 đã kết thúc với trạng thái failed." {
 		t.Fatalf("broad pattern no longer matches its own message: %q", got)
+	}
+	// A format string without a Vietnamese entry falls back to the caller's
+	// English instead of a broader Vietnamese pattern.
+	vi := CatalogEntries(Vietnamese)
+	for key, english := range CatalogEntries(English) {
+		if vi[key] != "" || !hasVerbs(key) {
+			continue
+		}
+		if got := Vietnamese.Text(key, english); got != english {
+			t.Fatalf("Text(%q) = %q, want English fallback %q", key, got, english)
+		}
+		return
 	}
 }
 

@@ -1848,7 +1848,7 @@ function previewPaneHTML(run){
         </div>
       </div>
     </div>
-    <iframe data-preview-frame data-run-id="${escapeHTML(run.id)}" data-session-url="${escapeHTML(frameUrl)}" aria-label="前端预览" src="${escapeHTML(activeHref||frameUrl)}" sandbox="allow-scripts allow-forms allow-modals allow-downloads allow-same-origin" referrerpolicy="no-referrer"></iframe>
+    <iframe data-preview-frame data-run-id="${escapeHTML(run.id)}" data-session-url="${escapeHTML(frameUrl)}" aria-label="前端预览" src="${escapeHTML(activeHref||frameUrl)}" sandbox="allow-scripts allow-forms allow-modals allow-downloads allow-popups allow-popups-to-escape-sandbox allow-same-origin" referrerpolicy="no-referrer"></iframe>
   </section>`;
 }
 function stopPreviewPoll(){

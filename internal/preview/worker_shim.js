@@ -34,10 +34,20 @@
         ? // The page may post to the worker before import() has run the
           // module and it has registered its listeners. Those messages are
           // held back (this listener is the first one) and dispatched again,
-          // in order, once the module has loaded.
-          "(function(){var q=[],done=false;function h(e){if(done)return;e.stopImmediatePropagation();q.push(e)}" +
-          "self.addEventListener('message',h);" +
-          "function flush(){done=true;self.removeEventListener('message',h);var l=q;q=[];for(var k=0;k<l.length;k++){var e=l[k];" +
+          // in order, once the module registers a message listener (or sets
+          // onmessage) or has loaded, whichever comes first. A module whose
+          // top-level await waits for a message registers its listener
+          // before import() can resolve, so it is not left waiting.
+          "(function(){var q=[],done=false,t=0,A=self.addEventListener,od=null,p=Object.getPrototypeOf(self);" +
+          "while(p&&!(od=Object.getOwnPropertyDescriptor(p,'onmessage')))p=Object.getPrototypeOf(p);" +
+          "if(od&&(!od.set||!od.get||Object.prototype.hasOwnProperty.call(self,'onmessage')))od=null;" +
+          "function h(e){if(done)return;e.stopImmediatePropagation();q.push(e)}" +
+          "A.call(self,'message',h);" +
+          "function soon(){if(!done&&!t)t=setTimeout(flush,0)}" +
+          "self.addEventListener=function(y){var r=A.apply(this==null?self:this,arguments);if(String(y)==='message'&&(this==null||this===self))soon();return r};" +
+          "if(od)Object.defineProperty(self,'onmessage',{configurable:true,enumerable:od.enumerable,get:function(){return od.get.call(self)},set:function(v){od.set.call(self,v);if(v)soon()}});" +
+          "function flush(){if(done)return;done=true;if(t)clearTimeout(t);self.removeEventListener('message',h);self.addEventListener=A;if(od)delete self.onmessage;" +
+          "var l=q;q=[];for(var k=0;k<l.length;k++){var e=l[k];" +
           "self.dispatchEvent(new MessageEvent('message',{data:e.data,origin:e.origin,lastEventId:e.lastEventId,source:e.source,ports:e.ports?Array.prototype.slice.call(e.ports):[]}))}}" +
           "import(" + s + ").then(flush,function(e){flush();setTimeout(function(){throw e})})})();"
         : "importScripts(" + s + ");");

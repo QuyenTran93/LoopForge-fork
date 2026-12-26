@@ -69,6 +69,8 @@ async function testDownload({status = 200, type = 'application/zip', message = '
   assert.doesNotMatch(context.previewPaneHTML(run), /data-preview-site-menu/);
   assert.match(context.previewPaneHTML(run), /aria-label="前端预览"/);
   assert.doesNotMatch(context.previewPaneHTML(run), /<iframe[^>]*title=/);
+  // target=_blank links and window.open work in the pane, as documented.
+  assert.match(context.previewPaneHTML(run), /<iframe[^>]*sandbox="[^"]*\ballow-popups allow-popups-to-escape-sandbox\b/);
   context.state.runPreview.info.repositorySites = true;
   assert.match(context.previewPaneHTML(run), /data-preview-site-menu/);
   assert.match(context.previewPaneHTML(run), /data-preview-open aria-label="独立窗口"/);

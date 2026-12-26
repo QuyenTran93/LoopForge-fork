@@ -74,9 +74,21 @@ test("pages that kept their origin and non-http scripts are left alone", () => {
 });
 
 // Runs a bootstrap in a fake worker scope; import() is replaced by load.
+// Like a worker global scope, onmessage is an accessor on its prototype.
 function runBootstrap(code, load) {
   const listeners = [];
-  const scope = {
+  let handler = null;
+  const proto = {};
+  Object.defineProperty(proto, "onmessage", {
+    configurable: true,
+    get: () => handler,
+    set(fn) {
+      if (handler) listeners.splice(listeners.indexOf(handler), 1);
+      handler = fn;
+      if (fn) listeners.push(fn);
+    },
+  });
+  const scope = Object.assign(Object.create(proto), {
     importScripts: vi.fn(),
     fetch: vi.fn(),
     addEventListener: (type, fn) => listeners.push(fn),
@@ -87,7 +99,7 @@ function runBootstrap(code, load) {
         if (event.__stopped) break;
       }
     },
-  };
+  });
   function post(data) {
     const event = new MessageEvent("message", { data });
     event.stopImmediatePropagation = () => {
@@ -95,7 +107,7 @@ function runBootstrap(code, load) {
     };
     scope.dispatchEvent(event);
   }
-  const original = { fetch: scope.fetch, importScripts: scope.importScripts };
+  const original = { fetch: scope.fetch, importScripts: scope.importScripts, addEventListener: scope.addEventListener };
   new Function("self", "__load", "XMLHttpRequest", "importScripts", code.replace(/import\(/g, "__load("))(
     scope,
     load,
@@ -146,4 +158,42 @@ test("SharedWorker is not wrapped: browsers refuse it in an opaque origin", () =
   const created = load();
   new window.SharedWorker("/preview/t/s.js");
   expect(created).toEqual([{ url: "/preview/t/s.js", shared: true }]);
+});
+
+test("a module worker whose top-level await waits for a message gets it", async () => {
+  load();
+  new window.Worker("/preview/t/m.js", { type: "module" });
+  const code = await blobs[0].text();
+  // import() does not resolve until the module's top-level await does.
+  const { scope, post, original } = runBootstrap(code, () => new Promise(() => {}));
+  post("hello");
+  const got = [];
+  await new Promise((resolve) => {
+    scope.addEventListener("message", (e) => {
+      got.push(e.data);
+      resolve();
+    });
+  });
+  expect(got).toEqual(["hello"]);
+  // The bootstrap gets out of the way once it has handed the queue over.
+  expect(scope.addEventListener).toBe(original.addEventListener);
+  post("next");
+  expect(got).toEqual(["hello", "next"]);
+});
+
+test("a module worker that sets onmessage gets the early messages", async () => {
+  load();
+  new window.Worker("/preview/t/m.js", { type: "module" });
+  const code = await blobs[0].text();
+  const { scope, post } = runBootstrap(code, () => new Promise(() => {}));
+  post("a");
+  post("b");
+  const got = [];
+  scope.onmessage = (e) => got.push(e.data);
+  expect(got).toEqual([]);
+  await new Promise((r) => setTimeout(r, 5));
+  expect(got).toEqual(["a", "b"]);
+  expect(Object.prototype.hasOwnProperty.call(scope, "onmessage")).toBe(false);
+  post("c");
+  expect(got).toEqual(["a", "b", "c"]);
 });

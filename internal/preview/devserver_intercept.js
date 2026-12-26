@@ -281,6 +281,46 @@
     } catch (e) {}
     return osetAttribute.call(this, name, value);
   };
+  // The same attributes set by namespace (xlink:href on SVG <use>/<image>)
+  // or through their Attr node (el.attributes.style.value = …).
+  function fixNamed(el, name, value) {
+    var lower = String(name).toLowerCase();
+    var colon = lower.indexOf(":");
+    if (colon >= 0 && lower.slice(0, colon) === "xlink") lower = lower.slice(colon + 1);
+    if (resource(el, lower)) return fixAttr(lower, value);
+    if (lower === "style") return fixCSS(value);
+    return value;
+  }
+  var osetAttributeNS = Element.prototype.setAttributeNS;
+  if (osetAttributeNS) {
+    Element.prototype.setAttributeNS = function (ns, name, value) {
+      try {
+        if (arguments.length > 2 && (ns == null || ns === "" || ns === "http://www.w3.org/1999/xlink")) {
+          arguments[2] = fixNamed(this, name, value);
+        }
+      } catch (e) {}
+      return osetAttributeNS.apply(this, arguments);
+    };
+  }
+  function attrValue(attr, value) {
+    try {
+      if (attr && attr.ownerElement && !attr.namespaceURI) return fixNamed(attr.ownerElement, attr.name, value);
+    } catch (e) {}
+    return value;
+  }
+  function patchAttrSetter(proto, prop) {
+    var desc = proto && Object.getOwnPropertyDescriptor(proto, prop);
+    if (!desc || !desc.set || desc.configurable === false) return;
+    Object.defineProperty(proto, prop, {
+      configurable: true,
+      enumerable: desc.enumerable,
+      get: desc.get,
+      set: function (value) {
+        return desc.set.call(this, this && this.nodeType === 2 ? attrValue(this, value) : value);
+      },
+    });
+  }
+  if (window.Attr) patchAttrSetter(Attr.prototype, "value");
   function patchProperty(Ctor, prop, fixer) {
     var proto = Ctor && Ctor.prototype;
     var desc = proto && Object.getOwnPropertyDescriptor(proto, prop);
@@ -399,27 +439,44 @@
       return orig.apply(this, arguments);
     };
   }
+  // Every property setter of a declaration can take a url(): camelCase,
+  // dashed (style["background-image"]) and vendor names alike, and Firefox
+  // keeps them on CSS2Properties. All of them go through fixCSS, which
+  // leaves values without a root url() untouched.
+  function patchDeclarations(Ctor) {
+    var proto = Ctor && Ctor.prototype;
+    if (!proto) return;
+    var names = Object.getOwnPropertyNames(proto);
+    for (var i = 0; i < names.length; i++) {
+      if (names[i] === "parentRule" || names[i] === "length") continue;
+      var desc = Object.getOwnPropertyDescriptor(proto, names[i]);
+      if (desc && desc.set) patchProperty(Ctor, names[i], fixCSS);
+    }
+  }
   if (window.CSSStyleDeclaration) {
-    var declProto = CSSStyleDeclaration.prototype;
-    patchCSSMethod(declProto, "setProperty", 1);
-    patchProperty(window.CSSStyleDeclaration, "cssText", fixCSS);
-    [
-      "background",
-      "backgroundImage",
-      "borderImage",
-      "borderImageSource",
-      "listStyle",
-      "listStyleImage",
-      "mask",
-      "maskImage",
-      "webkitMaskImage",
-      "content",
-      "cursor",
-      "shapeOutside",
-      "filter",
-    ].forEach(function (prop) {
-      patchProperty(window.CSSStyleDeclaration, prop, fixCSS);
-    });
+    patchCSSMethod(CSSStyleDeclaration.prototype, "setProperty", 1);
+    patchDeclarations(window.CSSStyleDeclaration);
+  }
+  if (window.CSS2Properties) patchDeclarations(window.CSS2Properties);
+  // CSS Typed OM: el.attributeStyleMap.set("background-image", "url(/a.png)")
+  // and CSSStyleValue.parse("background-image", "url(/a.png)").
+  function patchCSSValues(proto, name, from) {
+    var orig = proto && proto[name];
+    if (typeof orig !== "function") return;
+    proto[name] = function () {
+      for (var i = from; i < arguments.length; i++) {
+        if (typeof arguments[i] === "string") arguments[i] = fixCSS(arguments[i]);
+      }
+      return orig.apply(this, arguments);
+    };
+  }
+  if (window.StylePropertyMap) {
+    patchCSSValues(StylePropertyMap.prototype, "set", 1);
+    patchCSSValues(StylePropertyMap.prototype, "append", 1);
+  }
+  if (window.CSSStyleValue) {
+    patchCSSValues(CSSStyleValue, "parse", 1);
+    patchCSSValues(CSSStyleValue, "parseAll", 1);
   }
   if (window.CSSStyleSheet) {
     patchCSSMethod(CSSStyleSheet.prototype, "insertRule", 0);
@@ -437,7 +494,9 @@
       enumerable: textContent.enumerable,
       get: textContent.get,
       set: function (value) {
-        return textContent.set.call(this, inStyle(this) ? fixCSS(value) : value);
+        if (this && this.nodeType === 2) value = attrValue(this, value);
+        else if (inStyle(this)) value = fixCSS(value);
+        return textContent.set.call(this, value);
       },
     });
   }
@@ -450,6 +509,61 @@
       }
     } catch (e) {}
   }
+  // Text of a <style> changed in place, or added as strings (nodeValue of
+  // an Attr goes through attrValue, like Attr.value).
+  if (window.CharacterData) {
+    var dataDesc = Object.getOwnPropertyDescriptor(CharacterData.prototype, "data");
+    if (dataDesc && dataDesc.set && dataDesc.configurable !== false) {
+      Object.defineProperty(CharacterData.prototype, "data", {
+        configurable: true,
+        enumerable: dataDesc.enumerable,
+        get: dataDesc.get,
+        set: function (value) {
+          return dataDesc.set.call(this, this && this.nodeType === 3 && inStyle(this.parentNode) ? fixCSS(value) : value);
+        },
+      });
+    }
+  }
+  var nodeValueDesc = Object.getOwnPropertyDescriptor(Node.prototype, "nodeValue");
+  if (nodeValueDesc && nodeValueDesc.set && nodeValueDesc.configurable !== false) {
+    Object.defineProperty(Node.prototype, "nodeValue", {
+      configurable: true,
+      enumerable: nodeValueDesc.enumerable,
+      get: nodeValueDesc.get,
+      set: function (value) {
+        if (this && this.nodeType === 2) value = attrValue(this, value);
+        else if (this && this.nodeType === 3 && inStyle(this.parentNode)) value = fixCSS(value);
+        return nodeValueDesc.set.call(this, value);
+      },
+    });
+  }
+  if (window.HTMLElement) {
+    ["innerText", "outerText"].forEach(function (prop) {
+      var desc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, prop);
+      if (!desc || !desc.set || desc.configurable === false) return;
+      Object.defineProperty(HTMLElement.prototype, prop, {
+        configurable: true,
+        enumerable: desc.enumerable,
+        get: desc.get,
+        set: function (value) {
+          return desc.set.call(this, prop === "innerText" && inStyle(this) ? fixCSS(value) : value);
+        },
+      });
+    });
+  }
+  ["append", "prepend", "replaceChildren"].forEach(function (name) {
+    var orig = Element.prototype[name];
+    if (typeof orig !== "function") return;
+    Element.prototype[name] = function () {
+      if (inStyle(this)) {
+        for (var i = 0; i < arguments.length; i++) {
+          if (typeof arguments[i] === "string") arguments[i] = fixCSS(arguments[i]);
+          else fixStyleText(this, arguments[i]);
+        }
+      }
+      return orig.apply(this, arguments);
+    };
+  });
   var oappendChild = Node.prototype.appendChild;
   Node.prototype.appendChild = function (node) {
     fixStyleText(this, node);
@@ -559,4 +673,94 @@
     }
     return oopenWindow.apply(this, arguments);
   };
+  // A link that opens a new window or tab (target=_blank or a named
+  // target, a modifier click, a middle click) leaves this page: the history
+  // shim routes same-frame clicks only, and the new window has no Referer
+  // that would bring a root path back, so it would load the platform page
+  // at that path. As with forms, the href is moved under the prefix last,
+  // after the page's own handlers have read it (or from a wrapped
+  // stopPropagation), and put back once the browser has read it.
+  var family = "/preview/";
+  function newWindow(e, a) {
+    if (e.type === "auxclick") return e.button === 1;
+    if (e.button !== 0) return false;
+    if (e.ctrlKey || e.metaKey || e.shiftKey) return true;
+    var target = a.getAttribute("target");
+    if (target == null) {
+      var base = document.querySelector("base[target]");
+      target = base ? base.getAttribute("target") : "";
+    }
+    target = String(target).toLowerCase();
+    return target !== "" && target !== "_self" && target !== "_parent" && target !== "_top";
+  }
+  function fixAnchor(e) {
+    var node = e.target;
+    if (node && node.nodeType !== 1) node = node.parentElement;
+    var a = node && node.closest ? node.closest("a[href],area[href]") : null;
+    if (!a || a.hasAttribute("download") || !newWindow(e, a)) return null;
+    var value = a.getAttribute("href");
+    var fixed;
+    try {
+      var u = new URL(value, document.baseURI);
+      if (u.pathname.indexOf(family) === 0 && u.origin === loc.origin) return null;
+      fixed = fix(u.href);
+      if (fixed === u.href) return null;
+    } catch (err) {
+      return null;
+    }
+    osetAttribute.call(a, "href", fixed);
+    return function () {
+      try {
+        if (a.getAttribute("href") === fixed) osetAttribute.call(a, "href", value);
+      } catch (err) {}
+    };
+  }
+  function wrapEvent(e, name, after) {
+    var orig = e[name];
+    if (typeof orig !== "function") return;
+    try {
+      Object.defineProperty(e, name, {
+        configurable: true,
+        writable: true,
+        value: function () {
+          var result = orig.apply(this, arguments);
+          after();
+          return result;
+        },
+      });
+    } catch (err) {}
+  }
+  var linkClicks = typeof WeakMap === "function" ? new WeakMap() : null;
+  ["click", "auxclick"].forEach(function (type) {
+    window.addEventListener(
+      type,
+      function (e) {
+        if (!linkClicks) return;
+        var restore = null;
+        var done = false;
+        function apply() {
+          if (done || e.defaultPrevented) return;
+          done = true;
+          restore = fixAnchor(e);
+          if (restore) setTimeout(restore, 0);
+        }
+        wrapEvent(e, "stopPropagation", apply);
+        wrapEvent(e, "stopImmediatePropagation", apply);
+        wrapEvent(e, "preventDefault", function () {
+          if (restore && e.defaultPrevented) restore();
+        });
+        linkClicks.set(e, apply);
+      },
+      true,
+    );
+    window.addEventListener(type, function (e) {
+      if (e.defaultPrevented) return;
+      var apply = linkClicks && linkClicks.get(e);
+      if (apply) apply();
+      else {
+        var restore = fixAnchor(e);
+        if (restore) setTimeout(restore, 0);
+      }
+    });
+  });
 })();

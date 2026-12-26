@@ -4,13 +4,22 @@
 // would leave the preview, since such pages send no Referer.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { beforeAll, expect, test, vi } from "vitest";
+import { beforeAll, describe, expect, test, vi } from "vitest";
 
 const source = readFileSync(resolve(__dirname, "../../internal/preview/devserver_intercept.js"), "utf8");
 const prefix = "/devpreview/run-i/3000";
 let fetched;
 
+// jsdom has no CSS Typed OM; stand-ins record what the patched methods pass.
+const typedOM = [];
+function StylePropertyMapStub() {}
+StylePropertyMapStub.prototype.set = (p, v) => typedOM.push([p, v]);
+StylePropertyMapStub.prototype.append = (p, v) => typedOM.push([p, v]);
+const CSSStyleValueStub = { parse: (p, v) => typedOM.push([p, v]), parseAll: (p, v) => typedOM.push([p, v]) };
+
 beforeAll(() => {
+  window.StylePropertyMap = StylePropertyMapStub;
+  window.CSSStyleValue = CSSStyleValueStub;
   history.replaceState(null, "", `${prefix}/app/`);
   fetched = vi.fn(async () => new Response("ok"));
   window.fetch = fetched;
@@ -210,4 +219,152 @@ test("rules inserted into a stylesheet move root url() under the prefix", () => 
   style.sheet.insertRule(".d { background-image: url(/bg.png) }", 0);
   expect(style.sheet.cssRules[0].cssText).toContain(`${prefix}/bg.png`);
   style.remove();
+});
+
+test("root url() set through any style property, attribute node or typed OM moves under the prefix", () => {
+  const moved = `${prefix}/bg.png`;
+  const el = document.createElement("div");
+  el.style.backgroundImage = "url(/bg.png)";
+  expect(el.style.backgroundImage).toContain(moved);
+  el.style["background-image"] = "url(/bg2.png)";
+  expect(el.style.backgroundImage).toContain(`${prefix}/bg2.png`);
+  el.style.listStyleImage = "url(/li.png)";
+  expect(el.style.listStyleImage).toContain(`${prefix}/li.png`);
+  el.style = "background: url(/st.png)";
+  expect(el.getAttribute("style")).toContain(`${prefix}/st.png`);
+  // Values without a root url() are untouched.
+  el.style.color = "red";
+  expect(el.style.color).toBe("red");
+  el.setAttributeNS(null, "style", "background-image: url(/ns.png)");
+  expect(el.getAttribute("style")).toContain(`${prefix}/ns.png`);
+  el.attributes.style.value = "background-image: url(/attr.png)";
+  expect(el.getAttribute("style")).toContain(`${prefix}/attr.png`);
+  el.attributes.style.nodeValue = "background-image: url(/nv.png)";
+  expect(el.getAttribute("style")).toContain(`${prefix}/nv.png`);
+  el.attributes.style.textContent = "background-image: url(/tc.png)";
+  expect(el.getAttribute("style")).toContain(`${prefix}/tc.png`);
+  const attr = document.createAttribute("style");
+  attr.value = "background-image: url(/detached.png)";
+  expect(attr.value).toBe("background-image: url(/detached.png)");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", "/sprite.svg#i");
+  expect(use.getAttributeNS("http://www.w3.org/1999/xlink", "href")).toBe(`${location.origin}${prefix}/sprite.svg#i`);
+});
+
+test("typed OM style values move root url() under the prefix", () => {
+  new StylePropertyMapStub().set("background-image", "url(/a.png)");
+  new StylePropertyMapStub().append("mask-image", "url(/b.png)");
+  CSSStyleValueStub.parse("background-image", "url(/c.png)");
+  CSSStyleValueStub.parseAll("background-image", "url(//cdn.test/d.png)");
+  expect(typedOM).toEqual([
+    ["background-image", `url(${location.origin}${prefix}/a.png)`],
+    ["mask-image", `url(${location.origin}${prefix}/b.png)`],
+    ["background-image", `url(${location.origin}${prefix}/c.png)`],
+    ["background-image", "url(//cdn.test/d.png)"],
+  ]);
+});
+
+test("style text changed in place or appended as strings moves root url() under the prefix", () => {
+  const moved = `url(${location.origin}${prefix}/bg.png)`;
+  const style = document.createElement("style");
+  style.append(".a { background: url(/bg.png) }");
+  expect(style.textContent).toBe(`.a { background: ${moved} }`);
+  style.replaceChildren(document.createTextNode(".b { background: url(/bg.png) }"));
+  expect(style.textContent).toBe(`.b { background: ${moved} }`);
+  style.firstChild.data = ".c { background: url(/bg.png) }";
+  expect(style.textContent).toBe(`.c { background: ${moved} }`);
+  style.firstChild.nodeValue = ".d { background: url(/bg.png) }";
+  expect(style.textContent).toBe(`.d { background: ${moved} }`);
+  style.prepend(".e { background: url(/bg.png) }");
+  expect(style.firstChild.data).toBe(`.e { background: ${moved} }`);
+  // Text outside <style> is left alone.
+  const p = document.createElement("p");
+  p.append("url(/bg.png)");
+  p.firstChild.data = "url(/bg.png)";
+  expect(p.textContent).toBe("url(/bg.png)");
+});
+
+describe("links that open a new window", () => {
+  function link(attrs) {
+    const a = document.createElement("a");
+    for (const [k, v] of Object.entries(attrs)) a.setAttribute(k, v);
+    a.textContent = "go";
+    // tests/setup.js cancels every anchor click it finds with
+    // closest("a[href]") so that jsdom never navigates; hide these anchors
+    // from that lookup only, so cancellation stays up to the test.
+    const closest = Element.prototype.closest;
+    a.closest = function (selector) {
+      return selector === "a[href]" ? null : closest.call(this, selector);
+    };
+    document.body.appendChild(a);
+    return a;
+  }
+  // The href the browser reads: after every listener has run.
+  function clickAndRead(a, init = {}, type = "click") {
+    let read = null;
+    const last = () => (read = a.getAttribute("href"));
+    window.addEventListener(type, last);
+    a.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ...init }));
+    window.removeEventListener(type, last);
+    return read;
+  }
+  const at = (p) => `${location.origin}${prefix}${p}`;
+
+  test("root and localhost hrefs move under the prefix and are put back", async () => {
+    const a = link({ href: "/docs?q=1#x", target: "_blank" });
+    expect(clickAndRead(a)).toBe(at("/docs?q=1#x"));
+    // Page code reading the href later sees what it wrote.
+    await new Promise((r) => setTimeout(r, 0));
+    expect(a.getAttribute("href")).toBe("/docs?q=1#x");
+    const local = link({ href: "http://localhost:3000/a", target: "named" });
+    expect(clickAndRead(local)).toBe(at("/a"));
+    a.remove();
+    local.remove();
+  });
+
+  test("modifier and middle clicks count as new windows", () => {
+    const a = link({ href: "/m" });
+    expect(clickAndRead(a, { ctrlKey: true })).toBe(at("/m"));
+    expect(clickAndRead(a, { metaKey: true })).toBe(at("/m"));
+    expect(clickAndRead(a, { shiftKey: true })).toBe(at("/m"));
+    expect(clickAndRead(a, { button: 1 }, "auxclick")).toBe(at("/m"));
+    a.remove();
+  });
+
+  test("same-frame clicks, other origins, preview paths and cancelled clicks are left alone", () => {
+    const self = link({ href: "/s" });
+    expect(clickAndRead(self)).toBe("/s");
+    const other = link({ href: "https://example.test/x", target: "_blank" });
+    expect(clickAndRead(other)).toBe("https://example.test/x");
+    const inside = link({ href: `${prefix}/in`, target: "_blank" });
+    expect(clickAndRead(inside)).toBe(`${prefix}/in`);
+    const family = link({ href: "/preview/t/", target: "_blank" });
+    expect(clickAndRead(family)).toBe("/preview/t/");
+    const cancelled = link({ href: "/c", target: "_blank" });
+    cancelled.addEventListener("click", (e) => e.preventDefault());
+    expect(clickAndRead(cancelled)).toBe("/c");
+    for (const a of [self, other, inside, family, cancelled]) a.remove();
+  });
+
+  test("a page handler that stops propagation still gets the rewrite", () => {
+    const a = link({ href: "/stop", target: "_blank" });
+    let readByPage = null;
+    a.addEventListener("click", (e) => {
+      readByPage = a.getAttribute("href");
+      e.stopPropagation();
+    });
+    a.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    expect(readByPage).toBe("/stop");
+    expect(a.getAttribute("href")).toBe(at("/stop"));
+    // A later preventDefault puts it back.
+    const b = link({ href: "/stop2", target: "_blank" });
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+    });
+    b.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    expect(b.getAttribute("href")).toBe("/stop2");
+    a.remove();
+    b.remove();
+  });
 });

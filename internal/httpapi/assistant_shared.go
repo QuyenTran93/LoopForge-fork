@@ -102,7 +102,7 @@ func (h *assistantHandlers) runConversation(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "no-store")
 	session.IssueID = r.ExecutionContext.IssueID
-	writeTranscriptJSON(c, 200, sanitizeAssistantSessionForViewer(session, user.ID))
+	writeTranscriptJSON(c, 200, assistantSessionForViewer(c.Request, session, user.ID))
 }
 func sharedTranscriptPrefix(old []assistantMessage, next []assistantMessage) bool {
 	if len(next) < len(old) {

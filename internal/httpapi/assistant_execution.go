@@ -179,5 +179,5 @@ func (h *assistantHandlers) sessionMode(c *gin.Context) {
 		return
 	}
 	saved, _ = h.repo.AssistantSession(owner, saved.ID)
-	writeTranscriptJSON(c, 200, sanitizeAssistantSessionForViewer(saved, user.ID))
+	writeTranscriptJSON(c, 200, assistantSessionForViewer(c.Request, saved, user.ID))
 }

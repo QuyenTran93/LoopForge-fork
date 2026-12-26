@@ -505,7 +505,7 @@ func (h *assistantHandlers) decideProposal(c *gin.Context) {
 	if body.Decision != domain.AssistantProposalAccepted && draft.Proposal.Timing == assistantProposalStart {
 		followUp = &assistantProposalFollowUp{Text: assistantProposalDeclinedText}
 	}
-	writeTranscriptJSON(c, 200, gin.H{"session": sanitizeAssistantSessionForViewer(stored, user.ID), "followUp": followUp})
+	writeTranscriptJSON(c, 200, gin.H{"session": assistantSessionForViewer(c.Request, stored, user.ID), "followUp": followUp})
 }
 
 const assistantProposalDeclinedText = "No LOOP; finish this yourself."

@@ -20,17 +20,11 @@
   "API 地址已跨源变更，请重新填写自定义审查 API Key": [
     "API origin changed. Re-enter the custom review API key."
   ],
-  "CLI 异常退出，未完成本轮回复": [
-    "The CLI exited unexpectedly before finishing the reply."
-  ],
   "LOOP「%s」近 %d 次运行统计：平均 Token %d、平均工具调用 %.1f 次、平均耗时 %.1fs、一次成功率 %.0f%%。%s": [
     "LOOP %q, last %d runs: average tokens %d, tool calls %.1f, duration %.1fs, first-pass success %.0f%%. %s"
   ],
   "「%s」执行 %d 次，返工 %d 次": [
     "%q executed %d times, including %d reworks"
-  ],
-  "下载诊断信息交给管理员排查；重试前请检查已执行的操作。": [
-    "Download the diagnostics for an administrator to review, and check completed actions before retrying."
   ],
   "仓库「%s」未找到匹配的个人 SSH 密钥，请核对检出权限。": [
     "Repository %q has no matching personal SSH key. Check the checkout credentials."

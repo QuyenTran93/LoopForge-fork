@@ -121,7 +121,7 @@ func (h *assistantHandlers) forkSession(c *gin.Context) {
 		return
 	}
 	saved, _ := h.repo.AssistantSession(user.ID, branch.ID)
-	writeTranscriptJSON(c, 201, saved)
+	writeTranscriptJSON(c, 201, assistantSessionForViewer(c.Request, saved, user.ID))
 }
 
 // Older forks stored the model and transcript without the source executor.
@@ -305,5 +305,5 @@ func (h *assistantHandlers) editSession(c *gin.Context) {
 	}
 	saved, _ := h.repo.AssistantSession(resultOwner, resultID)
 	saved.Executor = h.forkExecutor(c, saved, user.ID)
-	writeTranscriptJSON(c, 200, sanitizeAssistantSessionForViewer(saved, user.ID))
+	writeTranscriptJSON(c, 200, assistantSessionForViewer(c.Request, saved, user.ID))
 }

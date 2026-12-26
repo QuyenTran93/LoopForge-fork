@@ -63,7 +63,7 @@ func (h *assistantHandlers) sessionIssue(c *gin.Context) {
 		c.JSON(409, gin.H{"error": err.Error()})
 		return
 	}
-	writeTranscriptJSON(c, 200, sanitizeAssistantSessionForViewer(saved, user.ID))
+	writeTranscriptJSON(c, 200, assistantSessionForViewer(c.Request, saved, user.ID))
 }
 func (h *assistantHandlers) issueConversations(c *gin.Context) {
 	user, ok := h.requestUser(c.Request, true)

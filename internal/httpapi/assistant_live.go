@@ -113,7 +113,8 @@ func (l *assistantLiveGeneration) signal() <-chan struct{} {
 	return l.changed
 }
 func writeAssistantSSE(c *gin.Context, g domain.AssistantGeneration) {
-	raw, _ := transcriptJSON(g, locale.Request(c.Request))
+	lang := locale.Request(c.Request)
+	raw, _ := transcriptJSON(localizeAssistantGeneration(lang, g), lang)
 	_, _ = c.Writer.Write(append(append([]byte("event: generation\ndata: "), raw...), []byte("\n\n")...))
 	c.Writer.Flush()
 }

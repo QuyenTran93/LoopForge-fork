@@ -2,6 +2,7 @@ package repo
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -18,6 +19,43 @@ type payloadRow struct {
 	Payload []byte     `gorm:"column:payload"`
 	Created *time.Time `gorm:"column:created_at"`
 	Updated *time.Time `gorm:"column:updated_at"`
+}
+
+// payloadOneErr is payloadOne that tells a missing row (ok false, nil error)
+// from a failed read or an undecodable payload (an error).
+func payloadOneErr[T any](db *gorm.DB, table, id string) (T, bool, error) {
+	var zero T
+	var row payloadRow
+	err := db.Table(table).Where("id = ?", id).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return zero, false, nil
+	}
+	if err != nil {
+		return zero, false, fmt.Errorf("%s read: %w", table, err)
+	}
+	var item T
+	if err := json.Unmarshal(row.Payload, &item); err != nil {
+		return zero, false, fmt.Errorf("%s %q payload: %w", table, id, err)
+	}
+	return item, true, nil
+}
+
+// payloadListErr reads every row of a JSON payload table. A failed read is an
+// error (payloadList returns an empty list); undecodable rows are skipped as
+// payloadList does.
+func payloadListErr[T any](db *gorm.DB, table string) ([]T, error) {
+	var rows []payloadRow
+	if err := db.Table(table).Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("%s read: %w", table, err)
+	}
+	out := make([]T, 0, len(rows))
+	for _, row := range rows {
+		var item T
+		if json.Unmarshal(row.Payload, &item) == nil {
+			out = append(out, item)
+		}
+	}
+	return out, nil
 }
 
 // payloadOne reads a single JSON payload row by primary key.
@@ -65,6 +103,23 @@ func upsert(db *gorm.DB, table string, values map[string]any) error {
 	sort.Strings(cols)
 	cl := clause.OnConflict{DoUpdates: clause.AssignmentColumns(cols)}
 	if err := db.Table(table).Clauses(cl).Create(values).Error; err != nil {
+		return fmt.Errorf("%s write: %w", table, err)
+	}
+	return nil
+}
+
+// errCatalogRowExists is returned by insertCatalogRow when the primary key is
+// already taken.
+var errCatalogRowExists = errors.New("the ID already exists")
+
+// insertCatalogRow inserts a new row with a plain INSERT: unlike upsert, a row
+// created concurrently with the same primary key is never replaced.
+func insertCatalogRow(db *gorm.DB, table string, values map[string]any) error {
+	err := db.Table(table).Create(values).Error
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return errCatalogRowExists
+	}
+	if err != nil {
 		return fmt.Errorf("%s write: %w", table, err)
 	}
 	return nil

@@ -79,3 +79,63 @@ func TestOpenAPIIsValidYAML(t *testing.T) {
 		t.Fatal("openapi.yaml has no paths")
 	}
 }
+
+// openAPISchemaKeywords are the keys a schema object of this contract uses;
+// anything else in a schema is text cut off by an unquoted comma in an
+// inline map (review 28a25e8d F8).
+var openAPISchemaKeywords = map[string]bool{
+	"type": true, "description": true, "items": true, "properties": true, "required": true, "enum": true,
+	"format": true, "$ref": true, "additionalProperties": true, "maxItems": true, "minItems": true,
+	"maxLength": true, "minLength": true, "minimum": true, "maximum": true, "default": true, "example": true,
+	"examples": true, "oneOf": true, "anyOf": true, "allOf": true, "nullable": true, "pattern": true,
+	"maxProperties": true, "minProperties": true, "readOnly": true, "writeOnly": true, "deprecated": true,
+	"title": true, "const": true, "uniqueItems": true, "contentEncoding": true, "contentMediaType": true,
+}
+
+func TestOpenAPIBundleSchemasHaveNoStrayKeys(t *testing.T) {
+	var doc map[string]any
+	if err := yaml.Unmarshal(OpenAPI, &doc); err != nil {
+		t.Fatal(err)
+	}
+	schemas, _ := doc["components"].(map[string]any)["schemas"].(map[string]any)
+	var walk func(path string, node any)
+	walk = func(path string, node any) {
+		m, ok := node.(map[string]any)
+		if !ok {
+			return
+		}
+		for key, value := range m {
+			if !openAPISchemaKeywords[key] && !strings.HasPrefix(key, "x-") {
+				t.Errorf("%s: unexpected schema key %q", path, key)
+			}
+			switch key {
+			case "properties":
+				props, _ := value.(map[string]any)
+				for name, prop := range props {
+					walk(path+"."+name, prop)
+				}
+			case "items", "additionalProperties":
+				walk(path+"."+key, value)
+			case "oneOf", "anyOf", "allOf":
+				list, _ := value.([]any)
+				for _, item := range list {
+					walk(path+"."+key, item)
+				}
+			}
+		}
+	}
+	found := 0
+	for name, schema := range schemas {
+		if strings.HasPrefix(name, "Bundle") {
+			found++
+			walk(name, schema)
+		}
+	}
+	if found == 0 {
+		t.Fatal("no Bundle schemas")
+	}
+	shared := schemas["BundleImportRequest"].(map[string]any)["properties"].(map[string]any)["target"].(map[string]any)["properties"].(map[string]any)["shared"].(map[string]any)
+	if desc, _ := shared["description"].(string); !strings.Contains(desc, "role, rule, skill and LOOP") {
+		t.Fatalf("target.shared description = %q", desc)
+	}
+}

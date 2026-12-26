@@ -462,6 +462,13 @@ func (h *catalogHandlers) requireAgentWriter(c *gin.Context, agent domain.AgentD
 }
 
 func validateCatalogAgentExecutor(agent *domain.AgentDefinition) error {
+	return validateCatalogAgentExecutorIn(agent, locale.Chinese)
+}
+
+// validateCatalogAgentExecutorIn is validateCatalogAgentExecutor with the
+// unsupported-CLI and missing-model reasons in lang (an import preview
+// returns them as item reasons in the request language).
+func validateCatalogAgentExecutorIn(agent *domain.AgentDefinition, lang locale.Language) error {
 	agent.ExecutorID = strings.TrimSpace(agent.ExecutorID)
 	agent.Model = strings.TrimSpace(agent.Model)
 	agent.Effort = strings.TrimSpace(agent.Effort)
@@ -475,10 +482,10 @@ func validateCatalogAgentExecutor(agent *domain.AgentDefinition) error {
 	}
 	executor, ok := repo.BuiltInExecutor(agent.ExecutorID)
 	if !ok {
-		return fmt.Errorf("不支持的 CLI：%s", agent.ExecutorID)
+		return errors.New(lang.Text("不支持的 CLI："+agent.ExecutorID, "unsupported CLI: "+agent.ExecutorID))
 	}
 	if runtime.AgentCLIRequiresExplicitModel(executor.Kind) && (agent.Model == "" || agent.Model == "default") {
-		return fmt.Errorf("%s 需要指定模型", executor.Name)
+		return errors.New(lang.Text(executor.Name+" 需要指定模型", executor.Name+" requires a model"))
 	}
 	return domain.ValidateAgentEffort(agent.Effort, executor.Kind)
 }
@@ -1187,7 +1194,27 @@ func (h *catalogHandlers) workflowArchiveBlocker(id string, languages ...locale.
 	if len(languages) > 0 {
 		lang = languages[0]
 	}
-	for _, project := range h.repo.Projects() {
+	return h.loadWorkflowArchiveGuard(h.repo.Workflows()).blocker(h, id, lang)
+}
+
+// workflowArchiveGuard holds what the archive guard reads, loaded once so a
+// caller checking several LOOPs (a bundle import) does not reload it per LOOP.
+// workflows may hold planned writes overlaid on the stored LOOPs.
+type workflowArchiveGuard struct {
+	projects  []domain.Project
+	issues    []domain.Issue
+	workflows []domain.WorkflowDefinition
+	jobs      []domain.ScheduleJob
+}
+
+func (h *catalogHandlers) loadWorkflowArchiveGuard(workflows []domain.WorkflowDefinition) workflowArchiveGuard {
+	return workflowArchiveGuard{projects: h.repo.Projects(), issues: h.repo.Issues(), workflows: workflows, jobs: h.repo.ScheduleJobs()}
+}
+
+// blocker reports why the LOOP id cannot be archived, or "" when nothing
+// still uses it.
+func (g workflowArchiveGuard) blocker(h *catalogHandlers, id string, lang locale.Language) (string, error) {
+	for _, project := range g.projects {
 		if project.WorkflowID == id {
 			return lang.Text("该 LOOP 仍是项目默认流程，请先修改默认 LOOP", "This LOOP is still a project's default workflow. Change the default LOOP first."), nil
 		}
@@ -1199,7 +1226,7 @@ func (h *catalogHandlers) workflowArchiveBlocker(id string, languages ...locale.
 			}
 		}
 	}
-	for _, issue := range h.repo.Issues() {
+	for _, issue := range g.issues {
 		if issue.Status == "closed" {
 			continue
 		}
@@ -1212,17 +1239,10 @@ func (h *catalogHandlers) workflowArchiveBlocker(id string, languages ...locale.
 			}
 		}
 	}
-	for _, workflow := range h.repo.Workflows() {
-		if workflow.ID == id || workflow.Status == "archived" {
-			continue
-		}
-		for _, node := range workflow.Nodes {
-			if node.Type == "sop" && node.SOPWorkflowID == id {
-				return lang.Text("该 LOOP 仍被其他 LOOP 的节点引用，请先解除引用", "This LOOP is still referenced by a step in another LOOP. Remove that reference first."), nil
-			}
-		}
+	if reason := workflowNestedReferenceBlocker(g.workflows, id, lang); reason != "" {
+		return reason, nil
 	}
-	for _, job := range h.repo.ScheduleJobs() {
+	for _, job := range g.jobs {
 		if job.Enabled && job.WorkflowID == id {
 			return lang.Text("该 LOOP 仍有启用的自动派发，请先更新触发配置", "This LOOP still has an enabled automatic dispatch trigger. Update the trigger settings first."), nil
 		}
@@ -1235,6 +1255,22 @@ func (h *catalogHandlers) workflowArchiveBlocker(id string, languages ...locale.
 		return lang.Text("该 LOOP 仍被共享任务引用", "This LOOP is still referenced by a shared task."), nil
 	}
 	return "", nil
+}
+
+// workflowNestedReferenceBlocker reports an active LOOP among workflows with a
+// nested-LOOP step that runs id.
+func workflowNestedReferenceBlocker(workflows []domain.WorkflowDefinition, id string, lang locale.Language) string {
+	for _, workflow := range workflows {
+		if workflow.ID == id || workflow.Status == "archived" {
+			continue
+		}
+		for _, node := range workflow.Nodes {
+			if node.Type == "sop" && node.SOPWorkflowID == id {
+				return lang.Text("该 LOOP 仍被其他 LOOP 的节点引用，请先解除引用", "This LOOP is still referenced by a step in another LOOP. Remove that reference first.")
+			}
+		}
+	}
+	return ""
 }
 
 func (h *catalogHandlers) workflows(c *gin.Context) {
@@ -1433,6 +1469,24 @@ func (h *catalogHandlers) workflows(c *gin.Context) {
 	}
 }
 
+// selectWorkflowSandbox applies an explicit sandbox choice for a LOOP copied
+// into projectID (LOOP clone, bundle import): autoSelectSandbox wins, else the
+// profile must exist and be visible in projectID. chosen is false when the
+// caller chose neither; ok is false when the chosen profile is unusable.
+func selectWorkflowSandbox(st *repo.Store, projectID, profileID string, auto bool) (id string, autoSelect, chosen, ok bool) {
+	if auto {
+		return "", true, true, true
+	}
+	if profileID == "" {
+		return "", false, false, true
+	}
+	profile, found := st.Sandbox(profileID)
+	if !found || !domain.CatalogVisible(profile.ProjectID, profile.Shared, projectID) {
+		return "", false, true, false
+	}
+	return profile.ID, false, true, true
+}
+
 // requireWorkflowSandbox 校验固定沙箱：标识必填且档案必须存在。
 // 校验失败时已写好 400 响应，调用方直接返回即可。
 func (h *catalogHandlers) requireWorkflowSandbox(c *gin.Context, wf domain.WorkflowDefinition) (domain.SandboxProfile, bool) {
@@ -1522,14 +1576,14 @@ func (h *catalogHandlers) workflow(c *gin.Context) {
 		c.JSON(200, h.repo.Revisions("workflow", id))
 	case "/api/workflows/:id/revisions/:rev":
 		rev, ok := h.repo.Revision(c.Param("rev"))
-		if !ok || rev.EntityID != id {
+		if !ok || rev.Kind != "workflow" || rev.EntityID != id {
 			c.JSON(404, map[string]string{"error": "revision not found"})
 			return
 		}
 		c.JSON(200, rev)
 	case "/api/workflows/:id/revisions/:rev/restore":
 		revision, exists := h.repo.Revision(c.Param("rev"))
-		if !exists || revision.EntityID != id {
+		if !exists || revision.Kind != "workflow" || revision.EntityID != id {
 			c.JSON(404, gin.H{"error": "revision not found"})
 			return
 		}
@@ -1681,15 +1735,11 @@ func (h *catalogHandlers) workflow(c *gin.Context) {
 		if !h.requireProjectWriter(c, req.ProjectID, taken.ProjectID) {
 			return
 		}
-		if req.AutoSelectSandbox {
-			v.AutoSelectSandbox, v.SandboxProfileID = true, ""
-		} else if req.SandboxProfileID != "" {
-			profile, ok := h.repo.Sandbox(req.SandboxProfileID)
-			if !ok || !domain.CatalogVisible(profile.ProjectID, profile.Shared, req.ProjectID) {
-				c.JSON(http.StatusBadRequest, map[string]string{"error": lang.Text("所选运行沙箱已不可用，请刷新后重新选择。", "The selected sandbox is no longer available. Refresh and pick another one.")})
-				return
-			}
-			v.AutoSelectSandbox, v.SandboxProfileID = false, profile.ID
+		if profileID, auto, chosen, ok := selectWorkflowSandbox(h.repo, req.ProjectID, req.SandboxProfileID, req.AutoSelectSandbox); !ok {
+			c.JSON(http.StatusBadRequest, map[string]string{"error": lang.Text("所选运行沙箱已不可用，请刷新后重新选择。", "The selected sandbox is no longer available. Refresh and pick another one.")})
+			return
+		} else if chosen {
+			v.AutoSelectSandbox, v.SandboxProfileID = auto, profileID
 		} else if v.Generic && !v.AutoSelectSandbox {
 			v.SandboxProfileID = h.genericTemplateSandbox(v.SandboxProfileID, req.ProjectID)
 		}

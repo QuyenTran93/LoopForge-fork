@@ -1,8 +1,12 @@
 package domain
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"regexp"
 	"sort"
 	"strconv"
@@ -16,6 +20,42 @@ import (
 func BundleSecretPlaceholder(ref string) string { return "${bundle-secret:" + ref + "}" }
 
 var bundleSecretPlaceholder = regexp.MustCompile(`\$\{bundle-secret:[A-Za-z0-9_.\-]+\}`)
+
+// bundleSecretRefSafe matches a ref the placeholder pattern accepts.
+var bundleSecretRefSafe = regexp.MustCompile(`^[A-Za-z0-9_.\-]+$`)
+
+// bundleSecretRefMaxBytes keeps a generated ref well under the import's
+// BundleImportMaxIDBytes.
+const bundleSecretRefMaxBytes = 160
+
+// BundleSecretRefFor builds the ref of the secret that replaces the value of
+// an MCP header or environment entry: <bundle id>.<field>.<name>. When that
+// has a character the placeholder pattern does not accept (a non-ASCII MCP
+// ID, an environment name such as A+B) or is too long, each such character
+// becomes '-' and a hash of the full ref is appended, so the placeholder is
+// always resolvable on import and two entries never share a ref. The
+// manifest keeps the real asset ID, field and name.
+func BundleSecretRefFor(bundleID, field, name string) string {
+	raw := bundleID + "." + field + "." + name
+	if len(raw) <= bundleSecretRefMaxBytes && bundleSecretRefSafe.MatchString(raw) {
+		return raw
+	}
+	var b strings.Builder
+	for _, r := range raw {
+		switch {
+		case r < utf8.RuneSelf && bundleSecretRefSafe.MatchString(string(r)):
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	safe := b.String()
+	if len(safe) > bundleSecretRefMaxBytes-17 {
+		safe = safe[:bundleSecretRefMaxBytes-17]
+	}
+	sum := sha256.Sum256([]byte(raw))
+	return safe + "-" + hex.EncodeToString(sum[:8])
+}
 
 // SanitizeWorkflowForBundle returns a copy of a LOOP without project, owner,
 // sharing, runtime and per-instance fields, plus the requirements for the
@@ -136,7 +176,7 @@ func SanitizeSkillForBundle(v SkillDefinition) SkillDefinition {
 
 // SanitizeMCPForBundle returns a copy of an MCP server keyed by its bundle ID,
 // without project/owner/scope. Literal header and environment values become
-// ${bundle-secret:<key>.<field>.<NAME>} placeholders listed as secrets;
+// ${bundle-secret:<ref>} placeholders (BundleSecretRefFor) listed as secrets;
 // ${secret:NAME} platform references stay as they are.
 func SanitizeMCPForBundle(v MCPServerDefinition) (MCPServerDefinition, []BundleSecretRef, []BundleRequirement) {
 	server := cloneBundleValue(v)
@@ -160,7 +200,7 @@ func SanitizeMCPForBundle(v MCPServerDefinition) (MCPServerDefinition, []BundleS
 			if strings.TrimSpace(value) == "" || mcpSecretReference.MatchString(value) {
 				continue
 			}
-			ref := server.ID + "." + field + "." + name
+			ref := BundleSecretRefFor(server.ID, field, name)
 			hint := ""
 			if strings.HasPrefix(value, "Bearer ") {
 				hint = "Bearer token"
@@ -215,9 +255,24 @@ var bundleSecretPatterns = []bundleSecretPattern{
 // sanitized assets and in the text files. Generated ${bundle-secret:...}
 // placeholders are ignored. files are the raw file contents by asset.
 func ScanBundleSecrets(b Bundle, files map[BundleItemRef]map[string][]byte) []BundleSecretFinding {
+	out, _ := scanBundleSecrets(context.Background(), b, files, 0)
+	return out
+}
+
+// scanBundleSecrets is ScanBundleSecrets that stops once it has limit
+// findings (0: no limit) and returns ctx.Err() when ctx ends between assets
+// or files.
+func scanBundleSecrets(ctx context.Context, b Bundle, files map[BundleItemRef]map[string][]byte, limit int) ([]BundleSecretFinding, error) {
 	var out []BundleSecretFinding
+	full := func() bool { return limit > 0 && len(out) >= limit }
 	index := bundleAssetIndex(b.Assets)
 	for _, ref := range sortedBundleRefs(index) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if full() {
+			return out[:limit], nil
+		}
 		asset := index[ref]
 		raw, err := json.Marshal(asset)
 		if err != nil {
@@ -228,17 +283,31 @@ func ScanBundleSecrets(b Bundle, files map[BundleItemRef]map[string][]byte) []Bu
 			continue
 		}
 		walkBundleStrings(tree, "", func(field, value string) {
-			out = append(out, scanBundleText(ref, field, value)...)
+			if !full() && ctx.Err() == nil {
+				out = append(out, scanBundleTextLimit(ctx, ref, field, value, bundleScanRoom(limit, len(out)))...)
+			}
 		})
 	}
 	for _, f := range b.Manifest.Files {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if full() {
+			break
+		}
 		raw := files[BundleItemRef{f.AssetType, f.AssetID}][f.Path]
 		if !utf8.Valid(raw) {
 			continue
 		}
-		out = append(out, scanBundleText(BundleItemRef{f.AssetType, f.AssetID}, "files/"+f.Path, string(raw))...)
+		out = append(out, scanBundleTextLimit(ctx, BundleItemRef{f.AssetType, f.AssetID}, "files/"+f.Path, string(raw), bundleScanRoom(limit, len(out)))...)
 	}
-	return out
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if full() {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 func walkBundleStrings(node any, path string, visit func(field, value string)) {
@@ -265,28 +334,142 @@ func walkBundleStrings(node any, path string, visit func(field, value string)) {
 	}
 }
 
+// bundleScanRoom is how many more findings a scan with limit (0: none) and
+// found findings may add (0: no limit).
+func bundleScanRoom(limit, found int) int {
+	if limit <= 0 {
+		return 0
+	}
+	return max(limit-found, 1)
+}
+
+// bundleScanCheckBytes is how much text (bytes of lines scanned) the scan
+// reads between two checks of ctx, so the time between checks stays bounded
+// whatever the line lengths are.
+const bundleScanCheckBytes = 256 << 10
+
 func scanBundleText(ref BundleItemRef, field, text string) []BundleSecretFinding {
+	return scanBundleTextLimit(context.Background(), ref, field, text, 0)
+}
+
+// scanBundleTextLimit scans text line by line. It stops after limit findings
+// (0: no limit) or when ctx ends.
+func scanBundleTextLimit(ctx context.Context, ref BundleItemRef, field, text string, limit int) []BundleSecretFinding {
 	text = bundleSecretPlaceholder.ReplaceAllString(text, "")
+	multiline := strings.Contains(text, "\n")
 	var out []BundleSecretFinding
-	for i, line := range strings.Split(text, "\n") {
-		for _, p := range bundleSecretPatterns {
-			m := p.re.FindStringSubmatch(line)
-			if m == nil {
-				continue
-			}
-			if p.kind == "credential-assignment" && !strings.ContainsAny(m[1], "0123456789") {
-				continue // "token: required" style prose, not a literal value
-			}
-			if p.kind == "url-credentials" && strings.HasPrefix(m[1], "${") {
-				continue // ${secret:NAME} reference
-			}
-			finding := BundleSecretFinding{AssetType: ref.Type, AssetID: ref.ID, Field: field, Kind: p.kind}
-			if strings.Contains(text, "\n") {
-				finding.Line = i + 1
-			}
-			out = append(out, finding)
+	scanned := 0 // bytes scanned since the last ctx check
+	i := -1
+	for line := range strings.SplitSeq(text, "\n") {
+		i++
+		if limit > 0 && len(out) >= limit {
 			break
 		}
+		if scanned += (len(line) + 1) * len(bundleSecretPatterns); scanned >= bundleScanCheckBytes {
+			scanned = 0
+			if ctx.Err() != nil {
+				break
+			}
+		}
+		kind, cancelled := bundleScanLine(ctx, line)
+		if cancelled {
+			break
+		}
+		if kind == "" {
+			continue
+		}
+		finding := BundleSecretFinding{AssetType: ref.Type, AssetID: ref.ID, Field: field, Kind: kind}
+		if multiline {
+			finding.Line = i + 1
+		}
+		out = append(out, finding)
 	}
 	return out
+}
+
+// bundleScanLongLine is the line length above which a pattern reads the line
+// through bundleScanReader, which checks ctx as it goes: one regexp call on a
+// long line would otherwise run to its end after a cancel.
+const bundleScanLongLine = 1 << 20
+
+// bundleScanLine returns the kind of the first pattern matching line, or ""
+// when none does. A long line is matched through a reader that checks ctx
+// every bundleScanCheckBytes, with the same leftmost match as on the string,
+// so the result does not depend on the line length.
+func bundleScanLine(ctx context.Context, line string) (kind string, cancelled bool) {
+	long := len(line) > bundleScanLongLine
+	for _, p := range bundleSecretPatterns {
+		if !long {
+			if bundleScanMatch(p, p.re.FindStringSubmatch(line)) {
+				return p.kind, false
+			}
+			continue
+		}
+		if ctx.Err() != nil {
+			return "", true
+		}
+		r := &bundleScanReader{ctx: ctx, r: strings.NewReader(line)}
+		loc := p.re.FindReaderSubmatchIndex(r)
+		if r.cancelled {
+			return "", true
+		}
+		if bundleScanMatch(p, bundleScanSubmatches(line, loc)) {
+			return p.kind, false
+		}
+	}
+	return "", false
+}
+
+// bundleScanSubmatches turns the indexes of FindReaderSubmatchIndex into the
+// strings FindStringSubmatch returns.
+func bundleScanSubmatches(line string, loc []int) []string {
+	if loc == nil {
+		return nil
+	}
+	m := make([]string, len(loc)/2)
+	for i := range m {
+		if start, end := loc[2*i], loc[2*i+1]; start >= 0 {
+			m[i] = line[start:end]
+		}
+	}
+	return m
+}
+
+// bundleScanReader reads a line rune by rune for a regexp and ends the input
+// once ctx is done, checking it every bundleScanCheckBytes bytes read.
+type bundleScanReader struct {
+	ctx       context.Context
+	r         *strings.Reader
+	read      int
+	cancelled bool
+}
+
+func (r *bundleScanReader) ReadRune() (rune, int, error) {
+	if r.cancelled {
+		return 0, 0, io.EOF
+	}
+	if r.read >= bundleScanCheckBytes {
+		r.read = 0
+		if r.ctx.Err() != nil {
+			r.cancelled = true
+			return 0, 0, io.EOF
+		}
+	}
+	c, size, err := r.r.ReadRune()
+	r.read += size
+	return c, size, err
+}
+
+// bundleScanMatch reports whether the submatches m of pattern p (nil: no
+// match) are a literal credential.
+func bundleScanMatch(p bundleSecretPattern, m []string) bool {
+	switch {
+	case m == nil:
+		return false
+	case p.kind == "credential-assignment" && !strings.ContainsAny(m[1], "0123456789"):
+		return false // "token: required" style prose, not a literal value
+	case p.kind == "url-credentials" && strings.HasPrefix(m[1], "${"):
+		return false // ${secret:NAME} reference
+	}
+	return true
 }

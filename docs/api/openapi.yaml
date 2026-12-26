@@ -3362,14 +3362,43 @@ paths:
                 $ref: "#/components/schemas/BundleError"
         "413":
           description: >-
-            Bundle larger than 64 MiB (code bundle_too_large); checked from the
-            file manifest before file contents are read
+            Bundle larger than 64 MiB (code bundle_too_large; the size is
+            checked from the file manifest before file contents are read),
+            or over another bound an import enforces (code
+            bundle_limit_exceeded, the message names the bound): more than
+            1000 assets or 2000 files, more than 5000 referenced assets
+            (the bundle's assets plus the catalog assets they use outside
+            it), more than 20000 LOOP nodes and edges in total, more than
+            100000 list items and map entries at
+            any depth in total, more than 1000000 object keys at any depth
+            in total, more than 1000 secrets or requirements, an ID
+            (including a role, LOOP node or LOOP preview executor ID, a LOOP
+            node's role or LOOP ID as written, a LOOP edge ID, source or
+            target, and an MCP key) over 256 bytes, a role or LOOP node
+            artifact name or path over 1024 bytes or media type over 256
+            bytes, a
+            role model, effort or runner binding, a LOOP node runner
+            binding, a LOOP preview kind or model, or an edge when,
+            condition type or artifact over 256 bytes, an edge condition
+            value, pointer or equals over 4096 bytes, a LOOP preview path
+            over 1024 bytes, an asset name over 255
+            characters (or 1024 bytes), a LOOP node name over 1024 bytes, a
+            skill or MCP file path over 512 characters (or 1024 bytes), an
+            MCP authType or credentialKind over 128 bytes, an MCP URL over
+            8 KiB, an MCP command with arguments over 16 KiB, or MCP
+            header/environment entries over the import bounds (export fewer
+            items in several bundles, or shorten the value)
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/BundleError"
         "422":
-          description: Literal secret in free text (code bundle_secret_detected, findings lists the locations)
+          description: >-
+            Literal secret in free text (code bundle_secret_detected, findings
+            lists the locations), or the bundle fails another check an import
+            applies, e.g. an asset ID with surrounding spaces (code
+            bundle_not_importable); export runs every bundle check of an
+            import, so an exported bundle is always importable
           content:
             application/json:
               schema:
@@ -3380,6 +3409,271 @@ paths:
             failed (code bundle_export_failed); the export is aborted and no
             partial bundle is returned. The message is generic; the storage
             error is only logged on the server
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+  /api/bundles/import/preview:
+    post:
+      tags: [Assets]
+      operationId: previewBundleImport
+      summary: Preview importing a loopforge.bundle (dry-run)
+      description: >-
+        Writes nothing. Checks write access to target.projectId (403) and the
+        item limits on the raw bundle first, then verifies the bundle (format,
+        checksum, asset and file hashes; asset IDs must not start or end with
+        spaces) and classifies every asset: create (not in the target), conflict (the ID, or for MCP the
+        key in the target MCP scope, already exists and no decision was
+        given), overwrite / rename / skip (decided), reserved (a generic
+        template ID; only rename or skip), missing (a role, rule, skill, MCP
+        key, nested LOOP, executor or sandbox is neither in the bundle nor in
+        the target), forbidden (no write access to the asset to overwrite, or
+        it belongs to another project, or the MCP row ID is used by another
+        server), invalid (bad ID or newId (any ID a normal save accepts; MCP
+        keys must be lowercase normalized keys, matched case-insensitively
+        against the target), a bundle secret placeholder the manifest does
+        not declare for that MCP server, field and name, or a secret ref
+        declared twice, two assets with one target ID or
+        MCP row ID, nested LOOP cycle, a save check of the asset fails:
+        role definition, LOOP routing/sandbox/archive guard, rule LOOP
+        bindings, MCP definition, an MCP header/environment holding the
+        ****** mask, skill inline file paths, sizes and count, skip of a role
+        that exists only as a generic template while an imported LOOP uses
+        it, or more than 8 MiB of existing skill/MCP files to archive on
+        overwrite). Overwriting a skill installed from a market source, or a
+        market MCP install with a server that is not the same market item, is
+        forbidden (skip or rename); an overwrite by the same market item keeps
+        its marketId. A new or renamed rule or skill ID must not end in .md
+        (a role drops that suffix from its references). A skill's source is
+        never imported. LOOPs and roles are sanitized again like on
+        export (project credentials, approvers, notifications, runner
+        bindings are dropped and listed in requirements). A bundle has at
+        most 1000 assets and 2000 files (binary and skill inline files),
+        at most 5000 referenced assets (its assets, the catalog assets they
+        use outside it and the new IDs of rename decisions; export applies
+        the same bound without decisions, 400 bundle_invalid_request beyond
+        it on import), 20000 LOOP nodes and edges in total, at most 100000 list items and map entries at any depth in total,
+        at most 1000000 object keys at any depth in total (repeated and
+        unknown keys count too; the scan stops at the first bound passed),
+        and declares at most 1000 secrets and 1000 requirements; decisions and
+        secrets at most 1000 entries each. JSON is nested at most 10000
+        levels deep (400 bundle_invalid_request beyond that). A LOOP in the bundle must not
+        carry run-only fields (sopCheckpoint, sandboxSnapshot,
+        executorDefaults, routingRoleFingerprints, groupSopHandoff,
+        groupCompletion, groupMembers, groupHistory, groupPlan): each must
+        be absent or null, else the bundle is refused with 400 before it is
+        decoded (export never writes them). Field bounds: asset, reference,
+        LOOP node, role and LOOP node executor, LOOP preview executor, LOOP
+        node role and LOOP (as written, before trimming), LOOP
+        edge ID, source and target, MCP key and decision newId IDs, secret
+        refs and the type and ID fields of manifest assets, files, secrets
+        and requirements up to 256 bytes; a manifest secret's field and name
+        up to 256 bytes and its hint up to 1024 bytes; a role's model, effort and runner
+        binding, a LOOP node's runner binding, a LOOP preview's kind and
+        model, and an edge's when, condition type and condition artifact
+        up to 256 bytes; an edge condition value, pointer and equals up to
+        4096 bytes; a LOOP preview's source path and index file up to 1024
+        bytes; role and LOOP node artifact names and paths up to 1024
+        bytes and media types up to 256 bytes;
+        asset names up to 255 characters (and 1024 bytes); LOOP node names
+        up to 1024 bytes; file paths up to 512 characters (and 1024 bytes);
+        manifest requirement details up to 4096 bytes; an MCP authType and
+        credentialKind up to 128 bytes each; an MCP URL up to 8 KiB
+        and its command with arguments up to 16 KiB; an MCP header or
+        environment name up to 256 bytes and value up to 16 KiB (also after
+        the provided secrets are filled in, else the server is invalid), all
+        of them up to 64 KiB per server; a provided secret up to 16 KiB
+        (400 bundle_invalid_request, checked before the secret scan). Each
+        reason and requirement detail of the plan is cut at 2048 bytes, and
+        the reasons, requirements and warnings together at 1 MiB; the rest
+        is replaced by a line saying how many were left out. The MCP
+        credential requirements, which say where a saved credential or
+        secret is sent, come first and are never cut or left out by that
+        bound; over 1 MiB of them, each MCP server keeps its first line (with
+        the destination) and a count. A plan whose JSON would exceed 4 MiB is
+        refused with 413 bundle_limit_exceeded before anything is written. A
+        ${bundle-secret:...} placeholder whose ref has characters other than
+        letters, digits, '_', '.' and '-' cannot be resolved: its header or
+        environment entry is dropped and listed as a missing secret (export
+        builds refs that are always resolvable). At
+        most two imports are planned at once; further requests wait. An MCP marketId is kept
+        only when the market catalog has the item and the server's transport,
+        URL and auth match it; otherwise the server is imported as a custom
+        one. requirements list, per MCP server, the saved credentials it
+        receives (authType, ${secret:NAME}) and where they are sent: the URL
+        of an http server, the command and arguments of a stdio server (whose
+        URL is dropped). Over the MCP endpoint a
+        request is limited to 4 MiB; use this REST route for larger bundles.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BundleImportRequest"
+      responses:
+        "200":
+          description: The import plan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleImportPlan"
+        "400":
+          description: >-
+            Invalid request (bundle_invalid_request), unsupported format
+            (bundle_format_unsupported), bundle checksum mismatch
+            (bundle_checksum_mismatch) or an asset/file hash mismatch
+            (bundle_asset_checksum_mismatch, details names the asset or file)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Not a writer of target.projectId (bundle_forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "404":
+          description: target.projectId does not exist (bundle_item_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "413":
+          description: >-
+            Body or bundle larger than 64 MiB (bundle_too_large), an
+            import plan whose JSON would exceed 4 MiB, or LOOPs whose
+            machine-binding checks would visit more than 200000 steps in
+            total (bundle_limit_exceeded)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "500":
+          description: Storage failure while reading the target (bundle_import_failed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "503":
+          description: >-
+            The import is busy (bundle_import_busy); retry after the
+            Retry-After header. Each caller (signed-in user, or client
+            address without one) runs one import or preview at a time, from
+            reading its body until the import is planned or written, and a few
+            bodies are read at once in total (both checked before the body is
+            read); or every import slot stayed busy for the bounded wait
+            (checked after the body is read and access to the target is
+            checked).
+          headers:
+            Retry-After:
+              schema: {type: integer}
+              description: Seconds to wait before retrying
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+  /api/bundles/import:
+    post:
+      tags: [Assets]
+      operationId: importBundle
+      summary: Import a loopforge.bundle in one transaction
+      description: >-
+        Same body as the preview. The plan is recomputed on the server; when
+        it is not ok nothing is written and 409 bundle_import_blocked returns
+        the plan. Writes MCP servers, rules, skills (with files), roles and
+        LOOPs (nested before parents) in one transaction: any failure writes
+        nothing. Overwrites archive the previous content as a definition
+        revision (agent and workflow revisions as usual, kind rule, skill or
+        mcp for the others; skill and MCP revisions keep the replaced files
+        in archivedFiles[{path, mode, size, sha256, content (base64)}], MCP
+        header and environment values are masked; the newest 5 skill or MCP
+        revisions are kept, 20 for the other kinds; rule, skill and MCP
+        revisions have no restore route). Placeholders ${bundle-secret:<ref>}
+        are replaced by secrets[ref], only in the MCP server, field and name
+        the manifest declares the ref for; without a value the header/environment key is
+        dropped and listed in requirements (kind secret).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BundleImportRequest"
+      responses:
+        "200":
+          description: What was written
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleImportResult"
+        "400":
+          description: Invalid request or bundle (same codes and limits as the preview)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Not a writer of target.projectId (bundle_forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "404":
+          description: target.projectId does not exist (bundle_item_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "409":
+          description: >-
+            The plan is not ok (bundle_import_blocked; plan holds the preview),
+            or the target changed during the import (bundle_conflict)
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/BundleImportBlocked"
+                  - $ref: "#/components/schemas/BundleError"
+        "413":
+          description: >-
+            Body or bundle larger than 64 MiB (bundle_too_large), an
+            import plan whose JSON would exceed 4 MiB, or LOOPs whose
+            machine-binding checks would visit more than 200000 steps in
+            total (bundle_limit_exceeded)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "422":
+          description: An asset failed validation while writing (bundle_import_invalid, items names it); nothing was written
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "500":
+          description: Storage failure (bundle_import_failed); nothing was written
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BundleError"
+        "503":
+          description: >-
+            The import is busy (bundle_import_busy); retry after the
+            Retry-After header. Each caller (signed-in user, or client
+            address without one) runs one import or preview at a time, from
+            reading its body until the import is planned or written, and a few
+            bodies are read at once in total (both checked before the body is
+            read); or every import slot stayed busy for the bounded wait
+            (checked after the body is read and access to the target is
+            checked).
+          headers:
+            Retry-After:
+              schema: {type: integer}
+              description: Seconds to wait before retrying
           content:
             application/json:
               schema:
@@ -6071,11 +6365,104 @@ components:
           description: "<assetType>/<assetId>/<path> -> base64 (standard) content"
           additionalProperties: {type: string}
         checksum: {type: string, description: "sha256 of the canonical JSON of {formatVersion, kind, manifest, assets, files}"}
+    BundleImportRequest:
+      type: object
+      required: [bundle, target]
+      properties:
+        bundle: {$ref: "#/components/schemas/Bundle"}
+        target:
+          type: object
+          properties:
+            projectId: {type: string, description: Target project; required unless the bundle has only MCP servers imported with mcpScope personal}
+            shared: {type: boolean, description: "Share every imported role, rule, skill and LOOP (existing sharing rules apply)"}
+            mcpScope: {type: string, enum: [project, personal], default: project, description: personal applies to MCP servers only}
+            sandboxProfileId: {type: string, description: Sandbox profile visible in the target project for imported LOOPs}
+            autoSelectSandbox: {type: boolean, description: Imported LOOPs pick a sandbox per run}
+        decisions:
+          type: object
+          description: "Keyed by <type>/<bundle id> (MCP: <mcp>/<key>)"
+          additionalProperties:
+            type: object
+            required: [action]
+            properties:
+              action: {type: string, enum: [skip, rename, overwrite]}
+              newId: {type: string, description: "New ID for rename (MCP: the new key)"}
+        secrets:
+          type: object
+          description: manifest.secrets[].ref -> value
+          additionalProperties: {type: string}
+    BundleImportPlan:
+      type: object
+      required: [items, secrets, requirements, warnings, ok]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [type, id, targetId, status, reasons]
+            properties:
+              type: {type: string, enum: [agent, workflow, rule, skill, mcp]}
+              id: {type: string}
+              name: {type: string}
+              targetId: {type: string, description: "ID in the target (MCP: the key)"}
+              storedId: {type: string, description: MCP server row ID in the target}
+              status: {type: string, enum: [create, conflict, overwrite, rename, skip, reserved, missing, forbidden, invalid]}
+              reasons: {type: array, items: {type: string}}
+        secrets:
+          type: array
+          items:
+            type: object
+            required: [ref, assetType, assetId, field, name, provided]
+            properties:
+              ref: {type: string}
+              assetType: {type: string}
+              assetId: {type: string}
+              field: {type: string}
+              name: {type: string}
+              hint: {type: string}
+              provided: {type: boolean}
+        requirements:
+          type: array
+          items:
+            type: object
+            required: [kind, assetType, assetId]
+            properties:
+              kind: {type: string, enum: [sandbox, executor, projectCredential, credentialEnv, mcpCredential, approvers, knowledge, notifications, secret]}
+              assetType: {type: string}
+              assetId: {type: string}
+              detail: {type: string}
+        warnings: {type: array, maxItems: 101, items: {type: string}, description: "Possible literal secrets found in free text; at most 100, then one entry saying more were not listed"}
+        ok: {type: boolean, description: "No item is conflict, reserved, missing, forbidden or invalid"}
+    BundleImportResultItem:
+      type: object
+      required: [type, id, targetId]
+      properties:
+        type: {type: string}
+        id: {type: string}
+        targetId: {type: string}
+        storedId: {type: string}
+        revisionId: {type: string, description: Definition revision holding the overwritten content}
+    BundleImportResult:
+      type: object
+      required: [created, overwritten, skipped, requirements, warnings]
+      properties:
+        created: {type: array, items: {$ref: "#/components/schemas/BundleImportResultItem"}}
+        overwritten: {type: array, items: {$ref: "#/components/schemas/BundleImportResultItem"}}
+        skipped: {type: array, items: {$ref: "#/components/schemas/BundleImportResultItem"}}
+        requirements: {type: array, items: {$ref: "#/components/schemas/OpenObject"}}
+        warnings: {type: array, items: {type: string}}
+    BundleImportBlocked:
+      type: object
+      required: [code, error, plan]
+      properties:
+        code: {type: string, enum: [bundle_import_blocked]}
+        error: {type: string}
+        plan: {$ref: "#/components/schemas/BundleImportPlan"}
     BundleError:
       type: object
       required: [code, error]
       properties:
-        code: {type: string, enum: [bundle_invalid_request, bundle_item_not_found, bundle_forbidden, bundle_mcp_files_forbidden, bundle_secret_detected, bundle_too_large, bundle_conflict, bundle_format_unsupported, bundle_checksum_mismatch, bundle_asset_checksum_mismatch, bundle_export_failed]}
+        code: {type: string, enum: [bundle_invalid_request, bundle_item_not_found, bundle_forbidden, bundle_mcp_files_forbidden, bundle_secret_detected, bundle_too_large, bundle_conflict, bundle_format_unsupported, bundle_checksum_mismatch, bundle_asset_checksum_mismatch, bundle_export_failed, bundle_import_invalid, bundle_import_failed, bundle_import_busy, bundle_not_importable, bundle_limit_exceeded]}
         error: {type: string}
         items:
           type: array
@@ -6094,7 +6481,7 @@ components:
             properties:
               assetType: {type: string}
               assetId: {type: string}
-              field: {type: string, description: JSON path inside the asset, or files/<path>}
+              field: {type: string, description: "JSON path inside the asset, or files/<path>"}
               line: {type: integer}
               kind: {type: string}
         details:

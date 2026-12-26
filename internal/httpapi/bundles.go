@@ -19,8 +19,13 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// bundleHandlers owns catalog bundle export (and later import).
-type bundleHandlers struct{ *deps }
+// bundleHandlers owns catalog bundle export and import (bundles_import.go).
+// catalog is the catalog handler wired in server.go, whose save checks
+// (archive, unshare and reference guards) the import applies.
+type bundleHandlers struct {
+	*deps
+	catalog *catalogHandlers
+}
 
 // bundleExportMaxItems bounds one export request. Keep in sync with
 // BUNDLE_EXPORT_MAX_ITEMS in web/app/bundles.js and maxItems in openapi.yaml.
@@ -99,6 +104,20 @@ func (h *bundleHandlers) export(c *gin.Context) {
 		h.respondBundleError(c, err)
 		return
 	}
+	// Every bundle check of an import applies here too, so an export is
+	// always importable.
+	if msg, tooLarge := domain.BundleImportCheck(bundle); msg != "" {
+		if tooLarge {
+			// Not bundle_too_large: that code means the 64 MiB size, and
+			// this is a field or count bound the message names.
+			bundleError(c, http.StatusRequestEntityTooLarge, &domain.BundleError{Code: domain.BundleErrLimitExceeded,
+				Message: msg + "; an import does not accept this, so export the assets in several bundles or shorten the value it names"})
+		} else {
+			bundleError(c, http.StatusUnprocessableEntity, &domain.BundleError{Code: domain.BundleErrNotImportable,
+				Message: msg + "; an import would reject this bundle, so fix the asset first"})
+		}
+		return
+	}
 	raw, err := json.Marshal(bundle)
 	if err != nil {
 		h.respondBundleError(c, err)
@@ -106,6 +125,16 @@ func (h *bundleHandlers) export(c *gin.Context) {
 	}
 	if len(raw) > domain.BundleMaxBytes {
 		bundleError(c, http.StatusRequestEntityTooLarge, bundleTooLarge())
+		return
+	}
+	// An import scans the encoded bundle before decoding it (object keys,
+	// list items); the same scan of the export keeps it importable.
+	if shape, err := domain.ScanBundleShapeContext(c.Request.Context(), raw); err != nil {
+		h.respondBundleError(c, err)
+		return
+	} else if msg := shape.LimitError(); msg != "" {
+		bundleError(c, http.StatusRequestEntityTooLarge, &domain.BundleError{Code: domain.BundleErrLimitExceeded,
+			Message: msg + "; an import does not accept this, so export the assets in several bundles"})
 		return
 	}
 	if c.Query("download") == "1" {
@@ -260,9 +289,9 @@ func (h *bundleHandlers) respondBundleError(c *gin.Context, err error) {
 		status = http.StatusNotFound
 	case domain.BundleErrForbidden, domain.BundleErrMCPFilesForbidden:
 		status = http.StatusForbidden
-	case domain.BundleErrSecretDetected:
+	case domain.BundleErrSecretDetected, domain.BundleErrImportInvalid:
 		status = http.StatusUnprocessableEntity
-	case domain.BundleErrTooLarge:
+	case domain.BundleErrTooLarge, domain.BundleErrLimitExceeded:
 		status = http.StatusRequestEntityTooLarge
 	case domain.BundleErrConflict:
 		status = http.StatusConflict

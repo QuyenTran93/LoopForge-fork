@@ -63,6 +63,28 @@ func retryBotDeadlock(transaction func() error) error {
 	return RetryDeadlock(transaction)
 }
 
+// retryDeadlockOutsideTx is RetryDeadlock for a write that may run inside a
+// caller's transaction (a shared schedule publish shares LOOPs through
+// PutWorkflow, an import shares roles). A deadlock rolls back that whole outer
+// transaction, so rerunning only the inner part on the same connection would
+// write outside it; the error is returned once instead, and the outermost
+// retry reruns the whole transaction.
+func retryDeadlockOutsideTx(db *gorm.DB, transaction func() error) error {
+	if inTransaction(db) {
+		return transaction()
+	}
+	return RetryDeadlock(transaction)
+}
+
+// inTransaction reports whether db runs inside a transaction.
+func inTransaction(db *gorm.DB) bool {
+	if db == nil || db.Statement == nil {
+		return false
+	}
+	_, ok := db.Statement.ConnPool.(gorm.TxCommitter)
+	return ok
+}
+
 // RetryDeadlock reruns a write that MySQL rolled back as a deadlock victim
 // (error 1213), up to six attempts with 5–160ms backoff. Other errors return
 // immediately.

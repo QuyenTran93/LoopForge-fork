@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -64,18 +63,8 @@ func init() {
 	mcpMarketItems = mcpMarketCatalog.Items
 }
 
-var mcpInstallIDUnsafe = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
-
 func mcpInstallID(marketID, scope, owner string) string {
-	clean := func(v string) string { return strings.Trim(mcpInstallIDUnsafe.ReplaceAllString(v, "-"), "-") }
-	id := fmt.Sprintf("mcp-%s-%s-%s", clean(marketID), clean(scope), clean(owner))
-	if len(id) > 64 {
-		// Keep existing IDs stable while bounding compound project/custom IDs
-		// to the persisted key size. The digest includes the entire scope/owner.
-		sum := sha256.Sum256([]byte(id))
-		id = fmt.Sprintf("%.31s-%x", id, sum[:16])
-	}
-	return id
+	return domain.MCPInstallID(marketID, scope, owner)
 }
 
 // destinationMCPInstallID returns the install ID for a destination. Install

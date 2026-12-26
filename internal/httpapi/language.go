@@ -33,6 +33,10 @@ func requestLanguage() gin.HandlerFunc {
 // successful responses, streamed events, files, or proxy response bodies.
 type englishErrorWriter struct{ gin.ResponseWriter }
 
+// Unwrap lets http.ResponseController reach the connection (read and write
+// deadlines, flush) through the English error writer.
+func (w englishErrorWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (w englishErrorWriter) Write(p []byte) (int, error) {
 	status := w.Status()
 	if status < 400 || !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
@@ -41,6 +45,12 @@ func (w englishErrorWriter) Write(p []byte) (int, error) {
 	var body map[string]json.RawMessage
 	var message string
 	if json.Unmarshal(p, &body) != nil || json.Unmarshal(body["error"], &message) != nil || !locale.ContainsHan(message) {
+		return w.ResponseWriter.Write(p)
+	}
+	// Bundle errors are written in English and may quote asset IDs and
+	// names in any script; replacing them would drop which asset failed.
+	var code string
+	if json.Unmarshal(body["code"], &code) == nil && strings.HasPrefix(code, "bundle_") {
 		return w.ResponseWriter.Write(p)
 	}
 	body["error"], _ = json.Marshal(englishErrorMessage(message, status))

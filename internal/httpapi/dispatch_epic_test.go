@@ -419,13 +419,75 @@ func TestIssueEpicRole(t *testing.T) {
 		t.Fatalf("child role = %v, parent %q", role, got.ID)
 	}
 	env.child("grandchild", func(i *domain.Issue) { i.ParentID = child.ID })
-	if role, _ := issueEpicRole(env.d, child); role != epicRoleParent {
-		t.Fatalf("nested epic role = %v, want parent", role)
+	if role, got := issueEpicRole(env.d, child); role != epicRoleMiddle || got.ID != "epic" {
+		t.Fatalf("nested epic role = %v, parent %q; want middle under epic", role, got.ID)
 	}
 	sibling := env.child("child-sibling", nil)
-	if ids := epicChildIDs(env.d, []domain.Issue{parent, child, sibling}); len(ids) != 1 || !ids[sibling.ID] {
-		t.Fatalf("epicChildIDs = %v, want only %s", ids, sibling.ID)
+	if ids := epicChildIDs(env.d, []domain.Issue{parent, child, sibling}); len(ids) != 2 || !ids[sibling.ID] || !ids[child.ID] {
+		t.Fatalf("epicChildIDs = %v, want %s and the middle epic %s", ids, sibling.ID, child.ID)
 	}
+}
+
+// D3: a middle epic (a child with children) continues its own epic branch,
+// cut from the grandparent's epic branch, and targets the grandparent's epic
+// branch, manual and scheduled, never the default or integration branch.
+func TestEpicMiddleDispatchTargetsGrandparentEpic(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	middle := env.child("middle", func(i *domain.Issue) {
+		i.Number = 8
+		i.RepositoryBranches = map[string]string{epicTestRepo: "feature/epic-8"}
+	})
+	env.child("leaf", func(i *domain.Issue) { i.ParentID = middle.ID; i.Status = "done" })
+	middle, _ = env.st.Issue(middle.ID)
+	for _, scheduled := range []bool{false, true} {
+		req := dispatchRequest{}
+		if scheduled {
+			req.ScheduleJobID = "job-1"
+		}
+		plan, err := env.plan(middle, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rc := onlyRepository(t, plan)
+		if rc.WorkBranch != "feature/epic-8" || !rc.RequireExistingWorkBranch || rc.BaseBranch != epicTestBranch || rc.IntegrateBranch != "" {
+			t.Fatalf("scheduled=%v middle repository context = %+v", scheduled, rc)
+		}
+		if plan.epicParent == nil || plan.epicParent.ID != "epic" {
+			t.Fatalf("middle plan epic parent = %+v", plan.epicParent)
+		}
+	}
+	run := env.dispatch(dispatchRequest{IssueID: middle.ID})
+	for _, want := range []string{"existing work branch: feature/epic-8 (", "create or update its MR targeting feature/epic-7)", "part of epic #7; its MR targets the epic branch feature/epic-7, not main"} {
+		if !strings.Contains(run.Input, want) {
+			t.Fatalf("middle prompt misses %q:\n%s", want, run.Input)
+		}
+	}
+	// The leaf of the middle epic targets the middle epic's branch.
+	leaf, _ := env.st.Issue("leaf")
+	plan, err := env.plan(leaf, dispatchRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rc := onlyRepository(t, plan); rc.BaseBranch != "feature/epic-8" || plan.epicParent.ID != middle.ID {
+		t.Fatalf("leaf repository context = %+v", rc)
+	}
+}
+
+// D3: a middle epic whose grandparent has no epic branch, or whose own branch
+// is the grandparent's, is rejected instead of targeting the default branch.
+func TestEpicMiddleDispatchNeedsGrandparentEpicBranch(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	env.put(domain.Issue{ID: "epic", Number: 7, Title: "Epic", RepositoryIDs: []string{epicTestRepo}})
+	middle := env.child("middle", func(i *domain.Issue) {
+		i.RepositoryBranches = map[string]string{epicTestRepo: "feature/epic-8"}
+	})
+	env.child("leaf", func(i *domain.Issue) { i.ParentID = middle.ID; i.Status = "done" })
+	_, err := env.plan(middle, dispatchRequest{})
+	wantHTTPError(t, err, http.StatusConflict, "has no epic branch")
+
+	env.put(domain.Issue{ID: "epic", Number: 7, Title: "Epic", RepositoryIDs: []string{epicTestRepo}, RepositoryBranches: map[string]string{epicTestRepo: "feature/epic-8"}})
+	_, err = env.plan(middle, dispatchRequest{})
+	wantHTTPError(t, err, http.StatusBadRequest, "is the parent's epic branch")
 }
 
 // The scheduled baseline guard never aligns or blocks a repository for an epic

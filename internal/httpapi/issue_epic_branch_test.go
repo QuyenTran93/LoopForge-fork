@@ -845,3 +845,138 @@ func TestEpicBranchAttachingIssueRecordingBranchIsNotRivalOwner(t *testing.T) { 
 		t.Fatalf("parent epic branch must be recorded when its new child records the name: %+v calls=%+v", stored.RepositoryBranches, stub.calls)
 	}
 }
+
+// putNestedEpicFixture stores grandparent → middle → leaf directly, bypassing
+// the save hook. grandBranches are recorded on the grandparent; the middle is
+// bound to middleRepos with no branch.
+func putNestedEpicFixture(t *testing.T, st *repo.Store, grandRepos []string, grandBranches map[string]string, middleRepos []string) (grand, middle domain.Issue) {
+	t.Helper()
+	put := func(issue domain.Issue) domain.Issue {
+		issue.ProjectID, issue.Status, issue.Priority, issue.Kind, issue.Source = "platform", "backlog", "medium", "requirement", "local"
+		if err := st.PutIssue(issue); err != nil {
+			t.Fatal(err)
+		}
+		stored, _ := st.Issue(issue.ID)
+		if stored.Number <= 0 {
+			t.Fatalf("fixture %s has no number", issue.ID)
+		}
+		return stored
+	}
+	grand = put(domain.Issue{ID: "epic-grand", Title: "grand", RepositoryIDs: grandRepos, RepositoryID: grandRepos[0], RepositoryBranches: grandBranches})
+	middle = put(domain.Issue{ID: "epic-middle", Title: "middle", ParentID: grand.ID, RepositoryIDs: middleRepos, RepositoryID: middleRepos[0]})
+	put(domain.Issue{ID: "epic-leaf", Title: "leaf", ParentID: middle.ID})
+	return grand, middle
+}
+
+// D3: saving a middle epic cuts its epic branch from the grandparent's
+// recorded epic branch, not from the default branch.
+func TestEpicBranchMiddleCutFromGrandparentEpic(t *testing.T) {
+	st, h, stub := newEpicBranchTestHandler(t)
+	_, middle := putNestedEpicFixture(t, st, []string{"epic-web"}, map[string]string{"epic-web": "feature/epic-grand"}, []string{"epic-web"})
+	want := fmt.Sprintf("feature/epic-%d", middle.Number)
+	got := saveEpicIssue(t, h, map[string]any{"id": middle.ID, "title": "middle v2"}, http.StatusOK)
+	if len(stub.calls) != 1 || stub.calls[0] != (epicBranchCall{"epic-web", want, "feature/epic-grand"}) {
+		t.Fatalf("middle epic branch must be cut from the grandparent's: %+v", stub.calls)
+	}
+	if stored, _ := st.Issue(middle.ID); stored.RepositoryBranches["epic-web"] != want || len(got.Warnings) != 0 {
+		t.Fatalf("middle epic branch not recorded: %+v warnings=%v", stored, got.Warnings)
+	}
+}
+
+// D3: when the same save creates the grandparent's epic branch, the middle
+// epic branch is cut from it only after it exists.
+func TestEpicBranchMiddleWaitsForGrandparentCreatedBySameSave(t *testing.T) {
+	st, h, stub := newEpicBranchTestHandler(t)
+	grand, middle := putNestedEpicFixture(t, st, []string{"epic-api"}, nil, []string{"epic-api"})
+	grandBranch, want := fmt.Sprintf("feature/epic-%d", grand.Number), fmt.Sprintf("feature/epic-%d", middle.Number)
+	saveEpicIssue(t, h, map[string]any{"id": middle.ID, "title": "middle v2"}, http.StatusOK)
+	wantCalls := []epicBranchCall{{"epic-api", grandBranch, "main"}, {"epic-api", want, grandBranch}}
+	if fmt.Sprint(stub.calls) != fmt.Sprint(wantCalls) {
+		t.Fatalf("git calls = %+v, want %+v in order", stub.calls, wantCalls)
+	}
+	storedGrand, _ := st.Issue(grand.ID)
+	storedMiddle, _ := st.Issue(middle.ID)
+	if storedGrand.RepositoryBranches["epic-api"] != grandBranch || storedMiddle.RepositoryBranches["epic-api"] != want {
+		t.Fatalf("branches not recorded: grand=%+v middle=%+v", storedGrand.RepositoryBranches, storedMiddle.RepositoryBranches)
+	}
+
+	// The grandparent branch fails: the middle branch is skipped, not cut
+	// from main.
+	st2, h2, stub2 := newEpicBranchTestHandler(t)
+	_, middle2 := putNestedEpicFixture(t, st2, []string{"epic-api"}, nil, []string{"epic-api"})
+	stub2.fail = map[string]error{"epic-api": errors.New("unreachable")}
+	got := saveEpicIssue(t, h2, map[string]any{"id": middle2.ID, "title": "middle v2"}, http.StatusOK)
+	if len(stub2.calls) != 1 || !strings.Contains(strings.Join(got.Warnings, "\n"), "parent epic branch") {
+		t.Fatalf("dependent middle branch must be skipped: calls=%+v warnings=%v", stub2.calls, got.Warnings)
+	}
+	if stored, _ := st2.Issue(middle2.ID); len(stored.RepositoryBranches) != 0 {
+		t.Fatalf("skipped middle branch was recorded: %+v", stored.RepositoryBranches)
+	}
+}
+
+// D3: a middle epic whose grandparent has no epic branch for its repository,
+// is finished, or uses a shared branch fails with 409 before any git call.
+func TestEpicBranchMiddleWithoutGrandparentEpicConflicts(t *testing.T) {
+	cases := map[string]struct {
+		grandRepos    []string
+		grandBranches map[string]string
+		grandStatus   string
+		message       string
+	}{
+		"missing":  {grandRepos: []string{"epic-api"}, grandBranches: map[string]string{"epic-api": "feature/epic-grand"}, message: "has no epic branch for repository web"},
+		"finished": {grandRepos: []string{"epic-web"}, grandBranches: map[string]string{"epic-web": "feature/epic-grand"}, grandStatus: "done", message: "done"},
+		"shared":   {grandRepos: []string{"epic-web"}, grandBranches: map[string]string{"epic-web": "release"}, message: "shared branch"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			st, h, stub := newEpicBranchTestHandler(t)
+			grand, middle := putNestedEpicFixture(t, st, tc.grandRepos, tc.grandBranches, []string{"epic-web"})
+			if tc.grandStatus != "" {
+				grand.Status = tc.grandStatus
+				if err := st.PutIssue(grand); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if name == "shared" {
+				repository, _ := st.Repository("epic-web")
+				repository.IntegrateBranch = "release"
+				if err := st.PutRepository(repository); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out := requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", map[string]any{"id": middle.ID, "title": "renamed"}, http.StatusConflict)
+			if !strings.Contains(out["error"], tc.message) || len(stub.calls) != 0 {
+				t.Fatalf("middle save = %v calls=%+v; want 409 containing %q", out, stub.calls, tc.message)
+			}
+			if stored, _ := st.Issue(middle.ID); stored.Title != "middle" || len(stored.RepositoryBranches) != 0 {
+				t.Fatalf("rejected save must not persist: %+v", stored)
+			}
+		})
+	}
+}
+
+// D3: saving a leaf of a middle epic creates the middle epic branch from the
+// grandparent's; without a grandparent branch the leaf still saves, and the
+// middle epic branch is skipped with a warning instead of cut from main.
+func TestEpicBranchLeafSaveCutsMiddleFromGrandparent(t *testing.T) {
+	st, h, stub := newEpicBranchTestHandler(t)
+	_, middle := putNestedEpicFixture(t, st, []string{"epic-web"}, map[string]string{"epic-web": "feature/epic-grand"}, []string{"epic-web"})
+	want := fmt.Sprintf("feature/epic-%d", middle.Number)
+	saveEpicIssue(t, h, map[string]any{"id": "epic-leaf", "title": "leaf v2"}, http.StatusOK)
+	if len(stub.calls) != 1 || stub.calls[0] != (epicBranchCall{"epic-web", want, "feature/epic-grand"}) {
+		t.Fatalf("middle branch from a leaf save: %+v", stub.calls)
+	}
+
+	st2, h2, stub2 := newEpicBranchTestHandler(t)
+	_, middle2 := putNestedEpicFixture(t, st2, []string{"epic-api"}, nil, []string{"epic-web"})
+	got := saveEpicIssue(t, h2, map[string]any{"id": "epic-leaf", "title": "leaf v2"}, http.StatusOK)
+	if len(stub2.calls) != 0 || !strings.Contains(strings.Join(got.Warnings, "\n"), "has no epic branch") {
+		t.Fatalf("leaf save without grandparent branch: calls=%+v warnings=%v", stub2.calls, got.Warnings)
+	}
+	if stored, _ := st2.Issue(middle2.ID); len(stored.RepositoryBranches) != 0 {
+		t.Fatalf("middle branch recorded without a grandparent branch: %+v", stored.RepositoryBranches)
+	}
+	if leaf, _ := st2.Issue("epic-leaf"); leaf.Title != "leaf v2" {
+		t.Fatalf("leaf save was not stored: %+v", leaf)
+	}
+}

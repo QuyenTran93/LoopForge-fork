@@ -49,6 +49,21 @@ type ensureRemoteBranchFunc func(ctx context.Context, userID int64, repository d
 type epicBranchTarget struct {
 	repository domain.Repository
 	branch     string
+	// from is the branch the epic branch is cut from: the epic's parent's
+	// epic branch for a middle epic, or "" for the repository's default
+	// branch.
+	from string
+	// fromPlanned marks a from branch that is the parent's epic branch
+	// created by the same save; it is only used once that branch exists.
+	fromPlanned bool
+}
+
+// source is the branch the target's epic branch is created from.
+func (t epicBranchTarget) source() string {
+	if from := strings.TrimSpace(t.from); from != "" {
+		return from
+	}
+	return strings.TrimSpace(t.repository.DefaultBranch)
 }
 
 // epicBranchPlan lists the epic branches a save still has to create and
@@ -109,6 +124,12 @@ func (p epicBranchPlan) empty() bool { return len(p.own) == 0 && len(p.parent) =
 // Repositories that already have a recorded branch are skipped, so a deleted
 // epic branch is never recreated by a save.
 // Finished or cancelled epics get no new branch.
+//
+// A middle epic (an epic that is itself a child) cuts its epic branch from
+// its parent's epic branch instead of the default branch. Saving a middle epic
+// fails with 409 when that parent epic branch is missing (and not created by
+// this save), the parent is finished, or its branch is shared: falling back to
+// the default branch would merge the middle epic past its parent.
 func (h issuesHandlers) planEpicBranches(v domain.Issue) (epicBranchPlan, error) {
 	var plan epicBranchPlan
 	if !h.epicBranchesEnabled {
@@ -124,27 +145,92 @@ func (h issuesHandlers) planEpicBranches(v domain.Issue) (epicBranchPlan, error)
 		}
 		return scope
 	}
+	// The parent is planned first: a middle epic saved here may cut its own
+	// epic branch from the parent's epic branch this save creates.
+	parent, hasParent := h.epicParentOf(v)
+	if hasParent && !epicIssueFinished(parent) {
+		targets, warnings, err := h.epicBranchTargets(loadScope, parent.Number, parent)
+		if err != nil {
+			return epicBranchPlan{}, err
+		}
+		// The parent is a middle epic when it has a parent of its own: cut
+		// its branch from that one. This save is for another issue, so a
+		// missing source only skips the parent's branch with a warning.
+		if grandparent, ok := h.epicParentOf(parent); ok && len(targets) > 0 {
+			if err := h.setEpicBranchSources(targets, grandparent, nil); err != nil {
+				plan.warnings = append(plan.warnings, fmt.Sprintf("The parent epic branch was not created: %s", httpErrorMessage(err)))
+				targets = nil
+			}
+		}
+		plan.parentID, plan.parent = parent.ID, targets
+		plan.warnings = append(plan.warnings, warnings...)
+	}
 	if strings.TrimSpace(v.ID) != "" && !epicIssueFinished(v) && h.issueHasChildren(v) {
 		if stored, ok := h.repo.Issue(v.ID); ok && stored.Number > 0 {
 			targets, warnings, err := h.epicBranchTargets(loadScope, stored.Number, v)
 			if err != nil {
 				return epicBranchPlan{}, err
 			}
+			if hasParent && len(targets) > 0 {
+				planned := make(map[string]string, len(plan.parent))
+				for _, target := range plan.parent {
+					planned[target.repository.ID] = target.branch
+				}
+				if err := h.setEpicBranchSources(targets, parent, planned); err != nil {
+					return epicBranchPlan{}, err
+				}
+			}
 			plan.own = targets
 			plan.warnings = append(plan.warnings, warnings...)
 		}
 	}
-	if parentID := strings.TrimSpace(v.ParentID); parentID != "" && parentID != v.ID {
-		if stored, ok := h.repo.Issue(parentID); ok && stored.Number > 0 && stored.ProjectID == v.ProjectID && !epicIssueFinished(stored) {
-			targets, warnings, err := h.epicBranchTargets(loadScope, stored.Number, stored)
-			if err != nil {
-				return epicBranchPlan{}, err
-			}
-			plan.parentID, plan.parent = stored.ID, targets
-			plan.warnings = append(plan.warnings, warnings...)
-		}
-	}
 	return plan, nil
+}
+
+// epicParentOf returns the stored parent of issue when it is in the same
+// project and numbered, the parent whose epic branch issue builds on.
+func (h issuesHandlers) epicParentOf(issue domain.Issue) (domain.Issue, bool) {
+	parentID := strings.TrimSpace(issue.ParentID)
+	if parentID == "" || parentID == issue.ID {
+		return domain.Issue{}, false
+	}
+	parent, ok := h.repo.Issue(parentID)
+	if !ok || parent.Number <= 0 || parent.ProjectID != issue.ProjectID {
+		return domain.Issue{}, false
+	}
+	return parent, true
+}
+
+// setEpicBranchSources cuts every target (the epic branches of a middle epic)
+// from parent's epic branch for the same repository. planned holds the epic
+// branches of parent this save creates; a target using one is marked so it is
+// only created once that branch exists. It fails with 409 when parent is
+// finished, or has no usable epic branch for a target's repository.
+func (h issuesHandlers) setEpicBranchSources(targets []epicBranchTarget, parent domain.Issue, planned map[string]string) error {
+	h.normalizeLegacyIssueBaseBranch(&parent)
+	repositories := make([]domain.Repository, len(targets))
+	for i, target := range targets {
+		repositories[i] = target.repository
+	}
+	sources, err := parentEpicBranchesWith(parent, repositories, planned)
+	if err != nil {
+		return err
+	}
+	for i := range targets {
+		id := targets[i].repository.ID
+		targets[i].from = sources[id]
+		targets[i].fromPlanned = parent.WorkBranchForRepository(id) == "" && planned[id] != ""
+	}
+	return nil
+}
+
+// httpErrorMessage returns the client message of an HTTPError, or err's text.
+func httpErrorMessage(err error) string {
+	var he HTTPError
+	if errors.As(err, &he) {
+		return he.Message
+	}
+	return err.Error()
 }
 
 // applyEpicBranches runs after the issue is stored: it makes sure each planned
@@ -166,13 +252,38 @@ func (h issuesHandlers) applyEpicBranches(c *gin.Context, plan epicBranchPlan, i
 	defer cancel()
 	// Repositories are handled concurrently, each bounded by the engine's
 	// per-repository timeout, so hanging remotes cannot use up the budget of
-	// healthy ones.
-	targets := append(slices.Clone(plan.own), plan.parent...)
-	results := h.ensureEpicBranchTargets(ctx, userID, targets)
-	ensure := func(offset int, targets []epicBranchTarget) map[string]string {
+	// healthy ones. A middle epic branch cut from a parent epic branch this
+	// save creates waits for that branch: the parent targets run first and a
+	// failed one skips the dependent target.
+	dependent := slices.ContainsFunc(plan.own, func(t epicBranchTarget) bool { return t.fromPlanned })
+	var ownResults, parentResults []epicBranchResult
+	if !dependent {
+		results := h.ensureEpicBranchTargets(ctx, userID, append(slices.Clone(plan.own), plan.parent...))
+		ownResults, parentResults = results[:len(plan.own)], results[len(plan.own):]
+	} else {
+		parentResults = h.ensureEpicBranchTargets(ctx, userID, plan.parent)
+		ready := map[string]bool{}
+		for i, target := range plan.parent {
+			ready[target.repository.ID] = parentResults[i].ok
+		}
+		var runnable []epicBranchTarget
+		var runnableIdx []int
+		ownResults = make([]epicBranchResult, len(plan.own))
+		for i, target := range plan.own {
+			if target.fromPlanned && !ready[target.repository.ID] {
+				ownResults[i] = epicBranchResult{warnings: []string{fmt.Sprintf("Repository %s: epic branch %s was skipped because the parent epic branch %s it is cut from could not be created; it was not recorded", target.repository.Name, target.branch, target.from)}}
+				continue
+			}
+			runnable, runnableIdx = append(runnable, target), append(runnableIdx, i)
+		}
+		for j, result := range h.ensureEpicBranchTargets(ctx, userID, runnable) {
+			ownResults[runnableIdx[j]] = result
+		}
+	}
+	ensure := func(results []epicBranchResult, targets []epicBranchTarget) map[string]string {
 		added := map[string]string{}
 		for i, target := range targets {
-			result := results[offset+i]
+			result := results[i]
 			warnings = append(warnings, result.warnings...)
 			if result.ok {
 				added[target.repository.ID] = target.branch
@@ -180,7 +291,12 @@ func (h issuesHandlers) applyEpicBranches(c *gin.Context, plan epicBranchPlan, i
 		}
 		return added
 	}
-	if added := ensure(0, plan.own); len(added) > 0 {
+	// Parent warnings come first when the parent ran first.
+	var parentAdded map[string]string
+	if dependent {
+		parentAdded = ensure(parentResults, plan.parent)
+	}
+	if added := ensure(ownResults, plan.own); len(added) > 0 {
 		skipped, err := h.storeEpicBranches(c, issueID, added)
 		warnings = append(warnings, skipped...)
 		if err != nil {
@@ -188,7 +304,10 @@ func (h issuesHandlers) applyEpicBranches(c *gin.Context, plan epicBranchPlan, i
 			warnings = append(warnings, fmt.Sprintf("Epic branches were created but could not be recorded on this issue: %s", epicBranchList(added)))
 		}
 	}
-	if added := ensure(len(plan.own), plan.parent); len(added) > 0 {
+	if !dependent {
+		parentAdded = ensure(parentResults, plan.parent)
+	}
+	if added := parentAdded; len(added) > 0 {
 		skipped, err := h.storeEpicBranches(c, plan.parentID, added)
 		warnings = append(warnings, skipped...)
 		if err != nil {
@@ -235,7 +354,7 @@ func (h issuesHandlers) ensureEpicBranchTargets(ctx context.Context, userID int6
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			created, err := h.ensureRemoteBranch(ctx, userID, repository, target.branch, strings.TrimSpace(repository.DefaultBranch))
+			created, err := h.ensureRemoteBranch(ctx, userID, repository, target.branch, target.source())
 			if err != nil {
 				log.Printf("ensure epic branch %s on repository %s: %v", target.branch, repository.ID, err)
 				reason := "remote unreachable or credentials missing"

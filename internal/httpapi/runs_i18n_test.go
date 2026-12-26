@@ -938,7 +938,7 @@ func TestScriptCompletionStatusFollowsDisplayLanguage(t *testing.T) {
 func TestNodeEventsKeepNodeNamesIntact(t *testing.T) {
 	now := time.Now().UTC()
 	cases := []struct {
-		lang                locale.Language
+		lang               locale.Language
 		typ, message, want string
 	}{
 		{locale.English, "node.started", "流水线已取消 开始执行", "流水线已取消 started"},

@@ -855,3 +855,105 @@ func TestAssistantTurnAfterMessagesQuotingReasoningNote(t *testing.T) {
 		})
 	}
 }
+
+// Gate and confirmation messages carry a gate name, a decision or an
+// agent's detail after their label: the label is translated and the name
+// kept as written, whether the run stored Chinese or English copy.
+func TestGateMessagesWithNameOrDetailFollowDisplayLanguage(t *testing.T) {
+	now := time.Now().UTC()
+	want := map[locale.Language][]string{
+		locale.English: {
+			"Awaiting human verification: 登录 Gate 已完成",
+			"The agent requested human confirmation: 请确认 deploy",
+			"Awaiting human verification: Smoke",
+		},
+		locale.Vietnamese: {
+			"Đang chờ con người xác minh: 登录 Gate 已完成",
+			"Agent yêu cầu con người xác nhận: 请确认 deploy",
+			"Đang chờ con người xác minh: Smoke",
+		},
+	}
+	for lang, expected := range want {
+		events := localizeRunEvents([]domain.RunEvent{
+			{ID: "a", Type: "gate.waiting", Message: "等待人工验证：登录 Gate 已完成", Timestamp: now},
+			{ID: "b", Type: "gate.waiting", Message: "Agent 请求人工确认：请确认 deploy", Timestamp: now},
+			{ID: "c", Type: "gate.waiting", Message: "Waiting for manual verification: Smoke", Timestamp: now},
+		}, lang)
+		for i, event := range events {
+			if event.Message != expected[i] {
+				t.Errorf("%s event %d = %q, want %q", lang, i, event.Message, expected[i])
+			}
+		}
+		if got := localizeRunEvent(domain.RunEvent{Type: "gate.waiting", Message: "The agent requested human confirmation.：Check it"}, lang).Message; !strings.HasSuffix(got, ": Check it") || strings.Contains(got, "：") {
+			t.Errorf("%s en-run confirmation = %q", lang, got)
+		}
+	}
+	tel := map[locale.Language]map[string]string{
+		locale.English:    {"门禁开始：lint 已完成": "Gate started: lint 已完成", "门禁通过：lint": "Gate passed: lint", "Gate failed: lint": "Gate failed: lint", "收到 Agent 节点终态：pass": "Agent node result received: pass"},
+		locale.Vietnamese: {"门禁开始：lint 已完成": "Bắt đầu cổng duyệt: lint 已完成", "门禁通过：lint": "Cổng duyệt đã đạt: lint", "Gate failed: lint": "Cổng duyệt không đạt: lint", "收到 Agent 节点终态：pass": "Đã nhận kết quả nút agent: pass"},
+	}
+	names := map[string]string{"门禁开始：lint 已完成": "process.started", "门禁通过：lint": "gate.mr.passed", "Gate failed: lint": "process.finished", "收到 Agent 节点终态：pass": "gate.submit.received"}
+	for lang, cases := range tel {
+		for message, expected := range cases {
+			got := localizeTelemetryEvent(domain.TelemetryEvent{Category: "process", Name: names[message], Message: message}, lang).Message
+			if got != expected {
+				t.Errorf("%s telemetry %q = %q, want %q", lang, message, got, expected)
+			}
+		}
+	}
+	// Chinese readers keep the stored copy.
+	if got := localizeRunEvents([]domain.RunEvent{{Type: "gate.waiting", Message: "等待人工验证：登录"}}, locale.Chinese)[0].Message; got != "等待人工验证：登录" {
+		t.Errorf("zh event = %q", got)
+	}
+}
+
+// The status word of a script completion message is catalog copy as well.
+func TestScriptCompletionStatusFollowsDisplayLanguage(t *testing.T) {
+	cases := []struct {
+		lang          locale.Language
+		message, want string
+	}{
+		{locale.English, "Shell 脚本执行成功 · 12 ms · 输出 3 bytes", "Shell script: Succeeded · 12 ms · 3 output bytes"},
+		{locale.English, "Python 脚本执行失败 · 5 ms · 输出 0 bytes", "Python script: Failed · 5 ms · 0 output bytes"},
+		{locale.Vietnamese, "Shell 脚本执行成功 · 12 ms · 输出 3 bytes", "Tập lệnh Shell: Thành công · 12 ms · 3 B đầu ra"},
+		{locale.Vietnamese, "Shell script: Failed · 12 ms · 3 output bytes", "Tập lệnh Shell: Thất bại · 12 ms · 3 B đầu ra"},
+		{locale.Chinese, "Shell 脚本执行成功 · 12 ms · 输出 3 bytes", "Shell 脚本执行成功 · 12 ms · 输出 3 bytes"},
+	}
+	for _, tc := range cases {
+		got := localizeTelemetryEvent(domain.TelemetryEvent{Category: "script", Name: "script.completed", Message: tc.message}, tc.lang).Message
+		if got != tc.want {
+			t.Errorf("%s %q = %q, want %q", tc.lang, tc.message, got, tc.want)
+		}
+	}
+	run := i18nRunFixture(time.Now().UTC())
+	run.Nodes["build"].Output = "# 脚本执行结果\n\n- 语言：Shell\n- 状态：成功\n- 耗时：7 ms\n- 标准输出：无\n"
+	got := localizeRunNodes(run, locale.English).Nodes["build"].Output
+	if want := "# Script result\n\n- Language: Shell\n- Status: Succeeded\n- Duration: 7 ms\n- Standard output: None\n"; got != want {
+		t.Errorf("script result output = %q, want %q", got, want)
+	}
+}
+
+// Node started and completed events keep the node name as written, even
+// when the name contains catalog copy or the event's own suffix.
+func TestNodeEventsKeepNodeNamesIntact(t *testing.T) {
+	now := time.Now().UTC()
+	cases := []struct {
+		lang                locale.Language
+		typ, message, want string
+	}{
+		{locale.English, "node.started", "流水线已取消 开始执行", "流水线已取消 started"},
+		{locale.English, "node.succeeded", "运行 构建 已完成", "运行 构建 completed"},
+		{locale.English, "node.succeeded", "A 已完成 B 已完成", "A 已完成 B completed"},
+		{locale.English, "node.succeeded", "Web 已跳过（非前端仓库）", "Web skipped (no frontend project)"},
+		{locale.English, "sop.started", "拆分 启动子流程 子 启动子流程 run-42", "拆分 启动子流程 子 started child LOOP run-42"},
+		{locale.Vietnamese, "node.started", "Build: deploy started", "Build: deploy bắt đầu chạy"},
+		{locale.Vietnamese, "node.succeeded", "运行 构建 已完成", "运行 构建 đã hoàn tất"},
+		{locale.Vietnamese, "sop.started", "Split started child LOOP run-42", "Split khởi chạy LOOP con run-42"},
+	}
+	for _, tc := range cases {
+		got := localizeRunEvent(domain.RunEvent{Type: tc.typ, Message: tc.message, Timestamp: now}, tc.lang).Message
+		if got != tc.want {
+			t.Errorf("%s %s %q = %q, want %q", tc.lang, tc.typ, tc.message, got, tc.want)
+		}
+	}
+}

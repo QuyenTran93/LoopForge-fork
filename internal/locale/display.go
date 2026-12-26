@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 // Platform copy stored with a run (events, node errors, activity) is written
@@ -294,4 +295,145 @@ func NormalizeTranscriptNotes(text string) string {
 		}
 	}
 	return text
+}
+
+var (
+	storedEnglishOnce sync.Once
+	storedEnglishMap  map[string][]string
+	greedyPatterns    sync.Map // source pattern -> catalogPattern (or nil)
+)
+
+// storedCopies lists the ways a run may have stored the copy of key: the
+// Chinese key itself, the English catalog value and the inline English the
+// engine writes for en runs (stored_english.json), without duplicates.
+func storedCopies(key string) []string {
+	storedEnglishOnce.Do(func() { storedEnglishMap = storedEnglish() })
+	copies := []string{key}
+	seen := map[string]bool{key: true}
+	add := func(s string) {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			copies = append(copies, s)
+		}
+	}
+	if en := catalogs[English]; en != nil {
+		add(en.exact[key])
+	}
+	for _, s := range storedEnglishMap[key] {
+		add(s)
+	}
+	return copies
+}
+
+// translationOf returns the catalog translation of key for l, Vietnamese
+// falling back to English.
+func translationOf(l Language, key string) string {
+	if c := catalogs[l]; c != nil && c.exact[key] != "" {
+		return c.exact[key]
+	}
+	if l == Vietnamese {
+		if c := catalogs[English]; c != nil {
+			return c.exact[key]
+		}
+	}
+	return ""
+}
+
+// DisplayLabeled translates text that the engine wrote as the catalog label
+// key, then sep, then a value of its own (a gate or node name, a decision, an
+// agent's detail), such as "等待人工验证：" + name or "Agent 请求人工确认" +
+// "：" + detail. The label may be stored in Chinese or in the English an en
+// run writes. Only the label is taken from the catalog; value turns the rest
+// of text into display text (nil keeps it as written). ok is false when text
+// does not start with the label or has nothing after it; Chinese readers get
+// text unchanged.
+func (l Language) DisplayLabeled(text, key, sep string, value func(string) string) (string, bool) {
+	if !l.IsEnglish() {
+		return text, true
+	}
+	translated := translationOf(l, key)
+	if translated == "" {
+		return text, false
+	}
+	copies := storedCopies(key)
+	sort.SliceStable(copies, func(i, j int) bool { return len(copies[i]) > len(copies[j]) })
+	for _, label := range copies {
+		label = strings.TrimRightFunc(label, unicode.IsSpace)
+		prefix := label + sep
+		if sep == "" && label == "" {
+			continue
+		}
+		if !strings.HasPrefix(text, prefix) {
+			continue
+		}
+		rest := strings.TrimLeftFunc(text[len(prefix):], unicode.IsSpace)
+		if rest == "" {
+			return text, false
+		}
+		if value != nil {
+			rest = value(rest)
+		}
+		out := strings.TrimRightFunc(translated, unicode.IsSpace)
+		if sep != "" {
+			// The label is a sentence of its own ("… confirmation."); the
+			// separator introduces the value.
+			out = strings.TrimRight(out, ".。:：") + ":"
+		}
+		return out + " " + rest, true
+	}
+	return text, false
+}
+
+// DisplayPattern translates text written from the fmt catalog key key, in
+// Chinese or in the English an en run stores, and nothing else: no other
+// catalog pattern can capture part of a value. Values match as much text as
+// they can, so a leading node name keeps any copy it contains. value turns
+// each captured value (by position in key) into display text; nil keeps the
+// values as written. ok is false when text does not match key; Chinese
+// readers get text unchanged.
+func (l Language) DisplayPattern(text, key string, value func(i int, v string) string) (string, bool) {
+	if !l.IsEnglish() {
+		return text, true
+	}
+	translated := translationOf(l, key)
+	if translated == "" || text == "" || len(text) > maxPatternInput {
+		return text, false
+	}
+	for _, source := range storedCopies(key) {
+		if source != key && strings.Contains(source, "%[") {
+			// Explicit indexes in the English copy capture values in an
+			// order the translation does not expect.
+			continue
+		}
+		p, ok := greedyPattern(source)
+		if !ok || !strings.HasPrefix(text, p.prefix) || !strings.HasSuffix(text, p.suffix) {
+			continue
+		}
+		m := p.re.FindStringSubmatch(text)
+		if m == nil {
+			continue
+		}
+		values := append([]string(nil), m[1:]...)
+		if value != nil {
+			for i, v := range values {
+				values[i] = value(i, v)
+			}
+		}
+		return catalogPattern{translation: translated}.fill(values), true
+	}
+	return text, false
+}
+
+func greedyPattern(source string) (catalogPattern, bool) {
+	if cached, ok := greedyPatterns.Load(source); ok {
+		p, ok := cached.(catalogPattern)
+		return p, ok
+	}
+	p, ok := compilePatternWith(source, "", true)
+	if ok {
+		greedyPatterns.Store(source, p)
+	} else {
+		greedyPatterns.Store(source, nil)
+	}
+	return p, ok
 }

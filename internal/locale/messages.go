@@ -147,6 +147,13 @@ func PlaceholderSignature(text string) []string {
 }
 
 func compilePattern(key, translation string) (catalogPattern, bool) {
+	return compilePatternWith(key, translation, false)
+}
+
+// compilePatternWith is compilePattern; with greedy, %s and %v values match
+// as much text as they can, so a leading name keeps copy it happens to
+// contain instead of splitting at its first occurrence.
+func compilePatternWith(key, translation string, greedy bool) (catalogPattern, bool) {
 	matches := verbPattern.FindAllStringSubmatchIndex(key, -1)
 	var expr strings.Builder
 	var literals []string
@@ -173,7 +180,11 @@ func compilePattern(key, translation string) (catalogPattern, bool) {
 		case "q":
 			expr.WriteString(`("(?:[^"\\]|\\.)*"|` + "`[^`]*`" + `)`)
 		default:
-			expr.WriteString(`(.+?)`)
+			if greedy {
+				expr.WriteString(`(.+)`)
+			} else {
+				expr.WriteString(`(.+?)`)
+			}
 		}
 	}
 	if verbs == 0 {

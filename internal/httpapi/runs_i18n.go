@@ -46,8 +46,8 @@ func localizeRunNodes(run domain.Run, lang locale.Language) domain.Run {
 			cp.Activity = lang.DisplayFreeText(cp.Activity)
 			cp.SkipReason = lang.DisplayFreeText(cp.SkipReason)
 			cp.Feedback = lang.Transcript(cp.Feedback)
-			cp.Output = lang.Transcript(cp.Output)
-			cp.OutputTail = lang.Transcript(cp.OutputTail)
+			cp.Output = localizeNodeOutput(cp.Output, lang)
+			cp.OutputTail = localizeNodeOutput(cp.OutputTail, lang)
 			nodes[k] = &cp
 		}
 		run.Nodes = nodes
@@ -60,25 +60,109 @@ func localizeRunNodes(run domain.Run, lang locale.Language) domain.Run {
 	return run
 }
 
-// nodeNameEventTypes are run events whose whole message is a node name
-// followed by short engine copy ("%s 开始执行", "%s 已完成",
-// "%s 启动子流程 %s"). Only these go through such short suffix or infix
-// catalog patterns; any other event message may carry a reviewer's note, a
-// tool's error or an agent's words, so it only gets exact or anchored
-// catalog copy (locale.DisplayFreeText).
-var nodeNameEventTypes = map[string]bool{
-	"node.started":   true,
-	"node.succeeded": true,
-	"sop.started":    true,
+// localizeNodeOutput replaces transcript notes in a node's output. The
+// summary the engine stores for a script that printed nothing is platform
+// copy as a whole and is translated with its status.
+func localizeNodeOutput(output string, lang locale.Language) string {
+	if translated, ok := displayScriptStatus(output, scriptResultKey, 1, lang); ok {
+		return translated
+	}
+	return lang.Transcript(output)
 }
 
-// localizeRunEvent translates one run event message for lang.
-func localizeRunEvent(event domain.RunEvent, lang locale.Language) domain.RunEvent {
-	if nodeNameEventTypes[event.Type] {
-		event.Message = lang.Display(event.Message)
-	} else {
-		event.Message = lang.DisplayFreeText(event.Message)
+// nodeNameEvents are run events whose whole message is a node name followed
+// by short engine copy (node.Name + " 开始执行", " 已完成",
+// " 启动子流程 " + child run id). Their message is translated only through
+// the catalog keys the engine writes for that event, with the node name kept
+// as written: broader catalog patterns would capture part of a name.
+var nodeNameEvents = map[string][]string{
+	"node.started":   {"%s 开始执行"},
+	"node.succeeded": {"%s 已完成", "%s 已跳过（非前端仓库）"},
+	"sop.started":    {"%s 启动子流程 %s"},
+}
+
+// labeledCopy is engine copy written as a catalog label followed by a value
+// of its own: a gate or node name, a decision or an agent's detail.
+type labeledCopy struct {
+	key, sep string
+	// freeText marks a value that may be someone's own words (an agent's
+	// request, a tool error): it only gets exact or anchored catalog copy.
+	// Other values (names, decisions) are kept as written.
+	freeText bool
+}
+
+// gateEventLabels are the labeled messages of gate and confirmation run
+// events ("等待人工验证：" + gate name, "Agent 请求人工确认：" + detail).
+var gateEventLabels = map[string][]labeledCopy{
+	"gate.waiting": {
+		{key: "等待人工验证："},
+		{key: "Agent 请求人工确认", sep: "：", freeText: true},
+	},
+}
+
+// gateTelemetryLabels are the labeled messages of gate telemetry, by event
+// name ("门禁开始：" + gate name, "收到 Agent 节点终态：" + decision).
+var gateTelemetryLabels = map[string][]labeledCopy{
+	"process.started":      {{key: "门禁开始："}},
+	"process.finished":     {{key: "门禁未通过："}, {key: "门禁通过："}},
+	"gate.mr.passed":       {{key: "门禁通过："}},
+	"gate.mr.failed":       {{key: "门禁未通过："}},
+	"gate.submit.received": {{key: "收到 Agent 节点终态："}},
+}
+
+// displayLabeled translates message through the first matching label.
+func displayLabeled(message string, labels []labeledCopy, lang locale.Language) (string, bool) {
+	for _, label := range labels {
+		var value func(string) string
+		if label.freeText {
+			value = lang.DisplayFreeText
+		}
+		if translated, ok := lang.DisplayLabeled(message, label.key, label.sep, value); ok {
+			return translated, true
+		}
 	}
+	return message, false
+}
+
+// scriptCompletedKey is the engine's script completion message; its status
+// value is catalog copy too ("成功" or "失败").
+const scriptCompletedKey = "%s 脚本执行%s · %d ms · 输出 %d bytes"
+
+// scriptResultKey is the summary the engine stores as a script's output when
+// the script printed nothing; its status value is catalog copy too.
+const scriptResultKey = "# 脚本执行结果\n\n- 语言：%s\n- 状态：%s\n- 耗时：%d ms\n- 标准输出：无\n"
+
+// displayScriptStatus translates a script message written from key, with its
+// status (the value at statusIndex) translated as well.
+func displayScriptStatus(text, key string, statusIndex int, lang locale.Language) (string, bool) {
+	return lang.DisplayPattern(text, key, func(i int, v string) string {
+		if i == statusIndex {
+			return lang.DisplayFreeText(v)
+		}
+		return v
+	})
+}
+
+// localizeRunEvent translates one run event message for lang. Any message
+// other than the node name and labeled gate copy above may carry a
+// reviewer's note, a tool's error or an agent's words, so it only gets exact
+// or anchored catalog copy (locale.DisplayFreeText).
+func localizeRunEvent(event domain.RunEvent, lang locale.Language) domain.RunEvent {
+	if keys, ok := nodeNameEvents[event.Type]; ok {
+		for _, key := range keys {
+			if translated, ok := lang.DisplayPattern(event.Message, key, nil); ok {
+				event.Message = translated
+				return event
+			}
+		}
+		event.Message = lang.ExactMessage(event.Message)
+		return event
+	}
+	if translated, ok := displayLabeled(event.Message, gateEventLabels[event.Type], lang); ok {
+		event.Message = translated
+		return event
+	}
+	event.Message = lang.DisplayFreeText(event.Message)
 	return event
 }
 
@@ -110,6 +194,16 @@ var agentTelemetryCategories = map[string]bool{
 func localizeTelemetryEvent(event domain.TelemetryEvent, lang locale.Language) domain.TelemetryEvent {
 	if !lang.IsEnglish() {
 		return event
+	}
+	if translated, ok := displayLabeled(event.Message, gateTelemetryLabels[event.Name], lang); ok {
+		event.Message = translated
+		return event
+	}
+	if event.Name == "script.completed" {
+		if translated, ok := displayScriptStatus(event.Message, scriptCompletedKey, 1, lang); ok {
+			event.Message = translated
+			return event
+		}
 	}
 	if !agentTelemetryCategories[event.Category] {
 		event.Message = lang.DisplayFreeText(event.Message)

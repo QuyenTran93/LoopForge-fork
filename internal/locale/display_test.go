@@ -155,3 +155,33 @@ func TestNormalizeTranscriptNotes(t *testing.T) {
 		t.Fatalf("plain = %q", got)
 	}
 }
+
+func TestDisplayLabeledTranslatesOnlyTheLabel(t *testing.T) {
+	if got, ok := English.DisplayLabeled("门禁通过：流水线已取消", "门禁通过：", "", nil); !ok || got != "Gate passed: 流水线已取消" {
+		t.Fatalf("DisplayLabeled = %q, %v", got, ok)
+	}
+	if got, ok := Vietnamese.DisplayLabeled("Gate passed: lint", "门禁通过：", "", nil); !ok || got != "Cổng duyệt đã đạt: lint" {
+		t.Fatalf("vi DisplayLabeled = %q, %v", got, ok)
+	}
+	if _, ok := English.DisplayLabeled("门禁通过：", "门禁通过：", "", nil); ok {
+		t.Fatal("label without a value should not match")
+	}
+	if _, ok := English.DisplayLabeled("lint 门禁通过：x", "门禁通过：", "", nil); ok {
+		t.Fatal("label must start the text")
+	}
+}
+
+func TestDisplayPatternKeepsValuesWhole(t *testing.T) {
+	if got, ok := English.DisplayPattern("A 已完成 B 已完成", "%s 已完成", nil); !ok || got != "A 已完成 B completed" {
+		t.Fatalf("DisplayPattern = %q, %v", got, ok)
+	}
+	if got, ok := Vietnamese.DisplayPattern("Build completed", "%s 已完成", nil); !ok || got != "Build đã hoàn tất" {
+		t.Fatalf("vi DisplayPattern = %q, %v", got, ok)
+	}
+	if _, ok := English.DisplayPattern("构建 开始执行", "%s 已完成", nil); ok {
+		t.Fatal("text from another key should not match")
+	}
+	if got, _ := Chinese.DisplayPattern("构建 已完成", "%s 已完成", nil); got != "构建 已完成" {
+		t.Fatalf("zh DisplayPattern = %q", got)
+	}
+}

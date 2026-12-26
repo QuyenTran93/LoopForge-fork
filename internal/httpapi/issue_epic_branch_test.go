@@ -1848,3 +1848,49 @@ func TestEpicBranchMoveDropsNestedEpicSources(t *testing.T) {
 		t.Fatalf("warnings = %v", got.Warnings)
 	}
 }
+
+// Review F28: an epic leaving a parent whose work reached the default branch
+// on only some repositories resets its branch sources on those repositories
+// only. Here the middle epic moves to the top epic, which holds its parent's
+// work on both repositories but delivered it to the default branch only on
+// web: web's source is reset, api's is kept, so detaching it is still refused.
+func TestEpicBranchLeaveDeliveredParentResetsPerRepository(t *testing.T) {
+	st, h, _ := newEpicBranchTestHandler(t)
+	repos := []string{"epic-web", "epic-api"}
+	grand, middle := putNestedEpicFixture(t, st, repos, map[string]string{"epic-web": "feature/epic-grand", "epic-api": "feature/epic-grand"}, repos)
+	middleBranch := fmt.Sprintf("feature/epic-%d", middle.Number)
+	middle.RepositoryBranches = map[string]string{"epic-web": middleBranch, "epic-api": middleBranch}
+	middle.EpicBranchSources = map[string]domain.EpicBranchSource{
+		"epic-web": {Branch: middleBranch, From: "feature/epic-grand"},
+		"epic-api": {Branch: middleBranch, From: "feature/epic-grand"},
+	}
+	if err := st.PutIssue(middle); err != nil {
+		t.Fatal(err)
+	}
+	top := domain.Issue{ID: "epic-top", Title: "top", ProjectID: "platform", Status: "done", Priority: "medium", Kind: "requirement", Source: "local", RepositoryIDs: repos, RepositoryID: "epic-web", RepositoryBranches: map[string]string{"epic-web": "feature/epic-top", "epic-api": "feature/epic-top"}, DeliveryState: "merged"}
+	top.SetDeliveryMRs([]domain.DeliveryMR{{RepositoryID: "epic-web", URL: "https://github.com/acme/web/pull/9", State: "merged"}})
+	if err := st.PutIssue(top); err != nil {
+		t.Fatal(err)
+	}
+	grand.ParentID = top.ID
+	grand.Status, grand.DeliveryState = "done", "merged"
+	grand.SetDeliveryMRs([]domain.DeliveryMR{
+		{RepositoryID: "epic-web", URL: "https://github.com/acme/web/pull/7", State: "integrated", TargetBranch: "feature/epic-top"},
+		{RepositoryID: "epic-api", URL: "https://github.com/acme/api/pull/8", State: "integrated", TargetBranch: "feature/epic-top"},
+	})
+	if err := st.PutIssue(grand); err != nil {
+		t.Fatal(err)
+	}
+	saveEpicIssue(t, h, map[string]any{"id": middle.ID, "title": "moved", "parentId": top.ID}, http.StatusOK)
+	stored, _ := st.Issue(middle.ID)
+	if from, known := stored.EpicBranchSourceFor("epic-web", middleBranch); !known || from != "" {
+		t.Fatalf("delivered repository must reset its source: %+v", stored.EpicBranchSources)
+	}
+	if from, known := stored.EpicBranchSourceFor("epic-api", middleBranch); !known || from != "feature/epic-grand" {
+		t.Fatalf("undelivered repository must keep its source: %+v", stored.EpicBranchSources)
+	}
+	out := requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", map[string]any{"id": middle.ID, "title": "detached", "parentId": ""}, http.StatusConflict)
+	if !strings.Contains(out["error"], "repository api") || strings.Contains(out["error"], "repository web") {
+		t.Fatalf("detach must stay guarded on api only: %q", out["error"])
+	}
+}

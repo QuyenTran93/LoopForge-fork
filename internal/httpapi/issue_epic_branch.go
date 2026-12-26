@@ -732,9 +732,11 @@ func (h issuesHandlers) guardTopLevelEpicMove(v, existing domain.Issue, kept map
 //     while the epic was top-level, so moving it back stays allowed;
 //   - an epic moved away from a parent whose work reached the default branch
 //     (see epicDeliveredToDefault), detached or moved straight under another
-//     epic, records the default branch as the source of each kept branch: its
-//     old parent's work is delivered, so a later move must not be refused for
-//     it. A move to an ancestor that only holds the old parent's work (see
+//     epic, records the default branch as the source of each kept branch on
+//     a repository where that work is delivered: its old parent's work there
+//     is on the default branch, so a later move must not be refused for it.
+//     Delivery is checked per repository, so repositories still waiting for
+//     the old parent's work keep their source and stay guarded. A move to an ancestor that only holds the old parent's work (see
 //     epicWorkReaches) keeps the source, so it stays guarded;
 //   - an epic detached from a deleted parent keeps a known source, so it
 //     stays guarded (see guardTopLevelEpicMove); a kept branch without a known
@@ -774,14 +776,10 @@ func (h issuesHandlers) reparentEpicBranchSources(v *domain.Issue, existing doma
 		if !ok {
 			return
 		}
-		ids := make([]string, 0, len(kept))
-		for id := range kept {
-			ids = append(ids, id)
-		}
-		if !epicDeliveredToDefault(h.repo.Issue, old, ids) {
-			return
-		}
 		for id, branch := range kept {
+			if !epicDeliveredToDefault(h.repo.Issue, old, []string{id}) {
+				continue
+			}
 			if source, known := existing.EpicBranchSourceFor(id, branch); !known || source != "" {
 				reset[id] = branch
 			}

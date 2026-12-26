@@ -6765,12 +6765,12 @@ components:
         epicBranchSources:
           type: object
           readOnly: true
-          description: Server-managed (ignored on writes). Keyed by repository ID, the epic branch the platform created for this issue (branch) and the branch it was cut from (from; empty for the repository's main branch). An entry applies only while repositoryBranches still records that branch. It lets a kept branch cut from the main branch move freely and decides whether an existing remote middle epic branch may be recorded.
+          description: Server-managed (ignored on writes). Keyed by repository ID, the epic branch the platform created for this issue (branch) and the branch it was cut from (from; the parent's epic branch name, empty for the repository's main branch, or the fixed marker "a deleted former parent's epic branch" when an epic whose kept branch had no recorded source was detached from a deleted parent; that marker is not a branch name and keeps the branch guarded like one cut from another epic's branch). Sources are reset to the main branch per repository; leaving a parent whose work reached the main branch only on some repositories resets only those repositories' entries. An entry applies only while repositoryBranches still records that branch. It lets a kept branch cut from the main branch move freely and decides whether an existing remote middle epic branch may be recorded.
           additionalProperties:
             type: object
             properties:
               branch: {type: string}
-              from: {type: string}
+              from: {type: string, description: "Branch the epic branch was cut from: the parent's epic branch, empty for the repository's main branch, or the marker \"a deleted former parent's epic branch\" (not a branch name) when that source is a deleted former parent's epic branch and is unknown."}
               pending: {type: boolean, description: 'Stored before the platform pushes the branch (it did not exist yet); it lets a concurrent save or a retry after a failed record recognise the branch, and becomes final once the branch is recorded. A pending entry does not relax the reparent guard.'}
         latestTaskId:
           type: string

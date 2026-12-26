@@ -267,3 +267,31 @@ func TestSharedCodeBuddyKeyRejectionEnglishWording(t *testing.T) {
 		}
 	}
 }
+
+// F6: the probe returns assistantCLIMissingError.Error() (Chinese) when the
+// server lacks the CLI; en must match the English copy and vi must not show
+// Chinese, while zh stays verbatim.
+func TestMissingCLIProbeErrorTranslates(t *testing.T) {
+	for _, missing := range []assistantCLIMissingError{
+		{engine: assistantEngineCodeBuddy, binary: "codebuddy"},
+		{engine: runtime.AgentCLIZCode, binary: "zcode"},
+		{engine: "example-cli", binary: "example"},
+	} {
+		zh := missing.Error()
+		for _, tt := range []struct {
+			language string
+			check    func(string) bool
+		}{
+			{"zh", func(got string) bool { return got == zh }},
+			{"en", func(got string) bool { return got == missing.english() }},
+			{"vi", func(got string) bool { return got != missing.english() && !locale.ContainsHan(got) }},
+		} {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set("X-LoopForge-Language", tt.language)
+			c, _ := newI18nTestContext(req)
+			if got := localizedProbeResult(c, cliModelProbeResult{Error: zh}).Error; !tt.check(got) {
+				t.Errorf("%s %s: got %q (zh %q)", missing.engine, tt.language, got, zh)
+			}
+		}
+	}
+}

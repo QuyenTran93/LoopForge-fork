@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 )
 
 // CodeBuddyCredentialRejectionMessage identifies the attempted issuing site
@@ -42,7 +43,9 @@ var codeBuddyCredentialStatus = regexp.MustCompile(`(?i)\b(?:HTTP(?:/[0-9.]+)?\s
 // ExplainCodeBuddyCredentialRejection normalizes a terminal authentication
 // error from a node's CLI. A successful report may cite an HTTP error as
 // evidence, so only a bare rejection frame is recognized outside an error.
-func ExplainCodeBuddyCredentialRejection(credential CodeBuddyCredential, output string, err error) error {
+// The message leaves the server as a run/node error, so it is translated into
+// lang here (an unset lang follows the deployment default).
+func ExplainCodeBuddyCredentialRejection(lang locale.Language, credential CodeBuddyCredential, output string, err error) error {
 	status := ""
 	if err != nil {
 		text := strings.ToLower(err.Error())
@@ -63,5 +66,8 @@ func ExplainCodeBuddyCredentialRejection(credential CodeBuddyCredential, output 
 		return err
 	}
 	code, _ := strconv.Atoi(status)
-	return errors.New(CodeBuddyCredentialRejectionMessage(credential, code))
+	if lang == "" {
+		lang = locale.Default()
+	}
+	return errors.New(lang.Message(CodeBuddyCredentialRejectionMessage(credential, code)))
 }

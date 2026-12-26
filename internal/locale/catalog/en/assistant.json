@@ -5,6 +5,7 @@
   "%s 在第 %d 页拒绝了 API Key（HTTP %d）": "%s rejected the API key on page %d (HTTP %d).",
   "%s 声明还有更多模型但未返回分页游标": "%s reported more models but returned no pagination cursor.",
   "%s 已不是该项目的可写成员，请编辑并保存一次任务，以你的凭据执行": "%s is no longer a writable member of this project. Edit and save the task once so it runs with your credentials.",
+  "%s 已安装，请重新发送。": "%s is installed. Send your message again.",
   "%s 是 %s MCP，助手只代调当前项目的 HTTP MCP（如项目安装的 GitHub HTTP MCP），不能启动 stdio 命令": "%s is a %s MCP. The assistant can only call HTTP MCP servers of the current project (such as an installed GitHub HTTP MCP) and cannot start stdio commands.",
   "%s 是写入工具，请放入 drafts 供用户确认后再执行": "%s is a write tool. Put it in drafts for the user to confirm before it runs.",
   "%s 是危险写入工具（删除/发布/派发/启动类），当前审批模式下需要用户确认：请把它连同完整参数放入 drafts 供用户确认后执行": "%s is a dangerous write tool (delete, publish, dispatch, or start) that needs user confirmation in the current approval mode. Put it and its complete arguments in drafts for the user to confirm.",

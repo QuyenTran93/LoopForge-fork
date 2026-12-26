@@ -110,6 +110,26 @@ func TestLocalizeAssistantUnfinished(t *testing.T) {
 	}
 }
 
+// The notice saved when a missing CLI gets installed is built at runtime;
+// it reaches en|vi readers translated, for every engine, and stays readable
+// by the chat client (isCLIInstallNotice in chatbot/src/cli-install.jsx).
+func TestLocalizeAssistantCLIInstalledNotice(t *testing.T) {
+	engines := append([]string{assistantEngineCodeBuddy, assistantEngineCodex, assistantEngineClaude}, domain.AgentCLIExecutorKinds...)
+	for _, engine := range engines {
+		notice := assistantCLIInstalledNotice(engine)
+		label := assistantEngineLabel(engine)
+		if got := localizeAssistantUnfinished(locale.Chinese, notice); got != notice {
+			t.Fatalf("zh %s: %q", engine, got)
+		}
+		if got, want := localizeAssistantUnfinished(locale.English, notice), label+" is installed. Send your message again."; got != want {
+			t.Fatalf("en %s: %q, want %q", engine, got, want)
+		}
+		if got, want := localizeAssistantUnfinished(locale.Vietnamese, notice), label+" đã được cài đặt. Hãy gửi lại tin nhắn."; got != want {
+			t.Fatalf("vi %s: %q, want %q", engine, got, want)
+		}
+	}
+}
+
 // Server-interrupted generations reach Vietnamese readers in Vietnamese.
 func TestAssistantInterruptedFailureReachesVietnamese(t *testing.T) {
 	failure := domain.AssistantFailure{Code: "EXECUTION_INTERRUPTED", Phase: "server", Message: "Server-side generation was interrupted; review what already ran, then retry", Suggestion: "Review what already ran, then retry; you can download diagnostics for an admin."}

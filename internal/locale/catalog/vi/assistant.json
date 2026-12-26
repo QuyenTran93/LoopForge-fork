@@ -5,6 +5,7 @@
   "%s 在第 %d 页拒绝了 API Key（HTTP %d）": "%s đã từ chối API Key ở trang %d (HTTP %d).",
   "%s 声明还有更多模型但未返回分页游标": "%s báo còn mô hình nhưng không trả về con trỏ phân trang.",
   "%s 已不是该项目的可写成员，请编辑并保存一次任务，以你的凭据执行": "%s không còn là thành viên có quyền ghi của dự án này. Hãy sửa và lưu tác vụ một lần để tác vụ chạy bằng chính thông tin xác thực của mình.",
+  "%s 已安装，请重新发送。": "%s đã được cài đặt. Hãy gửi lại tin nhắn.",
   "%s 是 %s MCP，助手只代调当前项目的 HTTP MCP（如项目安装的 GitHub HTTP MCP），不能启动 stdio 命令": "%s là MCP %s. Trợ lý chỉ gọi được HTTP MCP của dự án hiện tại (ví dụ GitHub HTTP MCP đã cài cho dự án) và không thể chạy lệnh stdio.",
   "%s 是写入工具，请放入 drafts 供用户确认后再执行": "%s là công cụ ghi. Hãy đưa nó vào drafts để người dùng xác nhận trước khi thực hiện.",
   "%s 是危险写入工具（删除/发布/派发/启动类），当前审批模式下需要用户确认：请把它连同完整参数放入 drafts 供用户确认后执行": "%s là công cụ ghi nguy hiểm (xoá, phát hành, điều phối hoặc khởi chạy) cần người dùng xác nhận trong chế độ phê duyệt hiện tại. Hãy đưa nó cùng đầy đủ tham số vào drafts để người dùng xác nhận.",

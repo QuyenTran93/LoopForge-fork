@@ -83,6 +83,12 @@ func TestBotNodeAnswerTextsInEachLanguage(t *testing.T) {
 	if got := locale.Vietnamese.Text("回答人：Alice。", " Answered by Alice."); got != " Người trả lời: Alice." {
 		t.Errorf("vi answered by: %q", got)
 	}
+	if got := locale.Vietnamese.Text("「Review」在等待人工确认，没有需要回答的问题。请用卡片按钮或到平台处理。", "Review is waiting for approval. Use the approval card or open the run in LoopForge."); got != "Review đang chờ phê duyệt. Hãy dùng thẻ phê duyệt hoặc mở lần chạy trong LoopForge." {
+		t.Errorf("vi waiting for approval: %q", got)
+	}
+	if got := h.botNodeQuestionList(open, locale.Vietnamese); !strings.Contains(got, "\n1. Review: Ship it?") {
+		t.Errorf("vi question item: %q", got)
+	}
 	for _, lang := range []locale.Language{locale.Chinese, locale.English, locale.Vietnamese} {
 		got := botNodeQuestionStale(domain.Run{Status: "cancelled"}, domain.NotificationDelivery{}, lang)
 		want := map[locale.Language]string{locale.Chinese: "运行已取消，答案未提交。", locale.English: "The run was cancelled.", locale.Vietnamese: "Lần chạy đã bị hủy."}[lang]

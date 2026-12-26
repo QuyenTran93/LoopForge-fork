@@ -118,6 +118,43 @@ func botClarifyStart(text string) (string, bool) {
 	return strings.TrimSpace(m[1]), true
 }
 
+// botClarifyNeutralStart reports a bare start command ("/clarify",
+// "/clarify LOOP-7", "clarify #12") whose words say nothing about the
+// language of the chat.
+func botClarifyNeutralStart(text string) bool {
+	m := botClarifyEnglishStart.FindStringSubmatch(strings.TrimSpace(text))
+	if m == nil {
+		return false
+	}
+	ref := botClarifyCleanRef(m[1])
+	return ref == "" || botIssueKeyPattern.MatchString(ref) || botIssueNumPattern.MatchString(ref)
+}
+
+// botClarifyChatHistory is how many earlier messages of the chat are read
+// to tell its language when a command carries none.
+const botClarifyChatHistory = 10
+
+// botConversationVietnamese reports whether the latest earlier message of the
+// chat that shows a language (Chinese or Vietnamese letters) is Vietnamese.
+func (h *assistantHandlers) botConversationVietnamese(conversationID, currentID string) bool {
+	if conversationID == "" {
+		return false
+	}
+	recent, err := h.repo.RecentBotConversationMessages(conversationID, currentID, botClarifyChatHistory)
+	if err != nil {
+		return false
+	}
+	for _, msg := range recent {
+		switch locale.ForMessage(botClarifyText(msg.Content)) {
+		case locale.Vietnamese:
+			return true
+		case locale.Chinese:
+			return false
+		}
+	}
+	return false
+}
+
 // botClarifyText is the message without leading @mentions.
 func botClarifyText(content string) string {
 	text := strings.TrimSpace(content)
@@ -136,8 +173,13 @@ func botClarifyText(content string) string {
 func (h *assistantHandlers) botClarifyMessage(ctx context.Context, bot domain.NotificationBot, conv domain.BotConversation, item domain.BotInteraction, user domain.User) (string, bool) {
 	text := botClarifyText(item.Content)
 	lang := locale.ForMessage(text)
-	if botClarifyEnglishStart.MatchString(text) || botClarifyEnglishPhrase.MatchString(text) {
+	if lang != locale.Vietnamese && (botClarifyEnglishStart.MatchString(text) || botClarifyEnglishPhrase.MatchString(text)) {
 		lang = locale.English
+	}
+	if lang == locale.English && botClarifyNeutralStart(text) && h.botConversationVietnamese(conv.ID, item.ID) {
+		// "/clarify LOOP-7" carries no language of its own: a chat that
+		// writes Vietnamese keeps Vietnamese replies.
+		lang = locale.Vietnamese
 	}
 	control := botClarifyControl(text)
 	ref, start := botClarifyStart(text)
@@ -272,8 +314,10 @@ func (h *assistantHandlers) openBotClarify(lang locale.Language, bot domain.Noti
 	if h.clarify != nil && h.clarify.jobRunning(issue.ID) {
 		return lang.Text("需求 ", "Work item ") + h.botIssueTitle(lang, issue) + lang.Text(" 正在平台上澄清，请等这一轮结束后再试。", " is being clarified on the platform. Try again after this round.")
 	}
-	kickoff := clarifyMessageText(lang, domain.ClarificationKickoff)
-	sess, err := h.repo.CreateBotClarifySession(domain.BotClarifySession{ConfigID: bot.ID, ProjectID: bot.ProjectID, ConversationID: conv.ID, ChatType: conv.ChatType, ChatID: conv.ChatID, IssueID: issue.ID, StarterSender: item.SenderID, StarterUserID: user.ID, Status: domain.BotClarifyAnalyzing, RoundMessage: kickoff, Language: string(lang.Content())})
+	// The session keeps the display language of the chat (Vietnamese
+	// included) for the replies; what reaches the agent uses Content().
+	kickoff := clarifyMessageText(lang.Content(), domain.ClarificationKickoff)
+	sess, err := h.repo.CreateBotClarifySession(domain.BotClarifySession{ConfigID: bot.ID, ProjectID: bot.ProjectID, ConversationID: conv.ID, ChatType: conv.ChatType, ChatID: conv.ChatID, IssueID: issue.ID, StarterSender: item.SenderID, StarterUserID: user.ID, Status: domain.BotClarifyAnalyzing, RoundMessage: kickoff, Language: string(botClarifySessionLanguage(lang))})
 	if errors.Is(err, repo.ErrBotClarifyActive) {
 		if sess.ConversationID == conv.ID {
 			if sess.IssueID == issue.ID {
@@ -295,6 +339,16 @@ func (h *assistantHandlers) openBotClarify(lang locale.Language, bot domain.Noti
 		who = lang.Text("群里绑定了平台账号的项目成员都可以 @我 回答", "Project members with a linked account can mention me with their answers.")
 	}
 	return lang.Text("已开始澄清 ", "Clarification started for ") + h.botIssueTitle(lang, issue) + lang.Text("。AI 正在阅读需求和代码，通常需要几分钟，问题出来后会发在这里，", ". The AI is reviewing the work item and any available code. Questions will appear here in a few minutes. ") + who + lang.Text("。", "")
+}
+
+// botClarifySessionLanguage is the language a clarification session keeps:
+// the display language of the chat, so Vietnamese chats get Vietnamese
+// replies; an unset language follows the deployment default.
+func botClarifySessionLanguage(lang locale.Language) locale.Language {
+	if !lang.Supported() {
+		return lang.Content()
+	}
+	return lang
 }
 
 func botClarifyError(lang locale.Language, err error) string {
@@ -557,10 +611,43 @@ func botClarifyCards(bot domain.NotificationBot) bool {
 func (h *assistantHandlers) botClarifyQuoted(bot domain.NotificationBot, sess domain.BotClarifySession, item domain.BotInteraction) bool {
 	if item.ReplyTo == "" {
 		quote := strings.TrimSpace(item.Quote)
-		return quote != "" && strings.Contains(quote, h.botClarifyIssueTitle(sess)) && (strings.Contains(quote, "轮澄清") || strings.Contains(quote, "澄清结论") || strings.Contains(quote, "Clarification round") || strings.Contains(quote, "Clarification conclusion"))
+		return quote != "" && strings.Contains(quote, h.botClarifyIssueTitle(sess)) && botClarifyQuoteHasTitle(quote)
 	}
 	post, ok := h.repo.BotInteractionByPlatformMessage(bot.ID, item.ReplyTo)
 	return ok && post.Action == botinteraction.ActionClarifyPost && post.DeliveryID == sess.ID
+}
+
+// botClarifyQuoteHasTitle reports whether quoted text carries the title of a
+// clarification round or conclusion in any display language (the session
+// may have posted Chinese, English or Vietnamese cards).
+func botClarifyQuoteHasTitle(quote string) bool {
+	for _, lang := range []locale.Language{locale.Chinese, locale.English, locale.Vietnamese} {
+		for _, marker := range botClarifyTitleMarkers(lang) {
+			if strings.Contains(quote, marker) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// botClarifyTitleMarkers are the fixed words of the round and conclusion
+// titles (botClarifyQuestionsText / botClarifyConclusionText) in lang: the
+// round title without its issue and round number, and the conclusion title.
+func botClarifyTitleMarkers(lang locale.Language) []string {
+	round := lang.Text("%s · 第 %d 轮澄清\n", "%s · Clarification round %d\n")
+	round = strings.TrimPrefix(strings.TrimSpace(round), "%s")
+	round = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(round), "·"))
+	var markers []string
+	for _, part := range strings.Split(round, "%d") {
+		if part = strings.TrimSpace(part); len([]rune(part)) > 1 {
+			markers = append(markers, part)
+		}
+	}
+	if conclusion := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lang.Text(" · 澄清结论\n", " · Clarification conclusion\n")), "·")); conclusion != "" {
+		markers = append(markers, conclusion)
+	}
+	return markers
 }
 
 type botClarifyAnswer struct {
@@ -728,7 +815,7 @@ func (h *assistantHandlers) botClarifyConfirm(bot domain.NotificationBot, sess d
 // botClarifyAnswersMessage turns the collected answers into the user turn
 // of the next round, naming who answered what.
 func botClarifyAnswersMessage(s domain.BotClarifySession) string {
-	lang := locale.Language(s.Language)
+	lang := locale.Language(s.Language).Content()
 	var b strings.Builder
 	b.WriteString(lang.Text("以下是聊天里对上一轮问题的回答，标注了回答人：\n", "The answers to the previous questions are below, with the name of each respondent:\n"))
 	for _, q := range s.Questions {

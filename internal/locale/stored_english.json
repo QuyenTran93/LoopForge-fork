@@ -23,6 +23,12 @@
   "LOOP「%s」近 %d 次运行统计：平均 Token %d、平均工具调用 %.1f 次、平均耗时 %.1fs、一次成功率 %.0f%%。%s": [
     "LOOP %q, last %d runs: average tokens %d, tool calls %.1f, duration %.1fs, first-pass success %.0f%%. %s"
   ],
+  "。请在平台查看详情。": [
+    ". View the execution in LoopForge."
+  ],
+  "「%s」对应多个需求，请用需求编号，例如：澄清 LOOP-7。": [
+    "%q matches several work items. Use a work item key such as /clarify LOOP-7."
+  ],
   "「%s」执行 %d 次，返工 %d 次": [
     "%q executed %d times, including %d reworks"
   ],
@@ -34,6 +40,9 @@
   ],
   "只有平台管理员可以编辑通用模板角色": [
     "Only platform administrators can edit built-in template roles."
+  ],
+  "在当前项目里没有找到需求「%s」。请用需求编号，例如：澄清 LOOP-7。": [
+    "No work item in this project matches %q. Use a work item key such as /clarify LOOP-7."
   ],
   "失败": [
     " failed"

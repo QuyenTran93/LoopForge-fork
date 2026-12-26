@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"agentflow/internal/locale"
 	"golang.org/x/text/language"
 )
 
@@ -137,8 +138,10 @@ func injectBuildCommit(html string) string {
 
 // mcpSetupLanguage picks the MCP setup guide for a request: the explicit
 // X-LoopForge-Language header, then the page language cookie, then
-// Accept-Language. It returns "vi", "en" or "zh"; Chinese is the source text
-// and the fallback (agents that curl the guide send no language at all).
+// Accept-Language. It returns "vi", "en" or "zh". A request that names no
+// supported language (agents that curl the guide send none) gets the
+// deployment default (LOOPFORGE_DEFAULT_LANGUAGE): Chinese upstream, English
+// where the deployment chose it.
 // locale.Request only knows zh/en, so the Vietnamese choice lives here until
 // the backend learns vi.
 func mcpSetupLanguage(r *http.Request) string {
@@ -171,23 +174,28 @@ func mcpSetupLanguage(r *http.Request) string {
 			switch base.String() {
 			case "mul", "und":
 				continue
-			case "vi", "en":
+			case "vi", "en", "zh":
 				return base.String()
 			default:
-				return "zh"
+				return string(locale.Default())
 			}
 		}
 	}
-	return "zh"
+	return string(locale.Default())
 }
 
 // serveMCPSetup answers /mcp-setup.txt in the request language. mcp-setup.txt
-// stays the Chinese original; mcp-setup.<lang>.txt are its translations.
+// stays the Chinese original; mcp-setup.<lang>.txt are its translations. A
+// missing translation falls back to the deployment default, then Chinese.
 func serveMCPSetup(static fs.FS, w http.ResponseWriter, r *http.Request) bool {
 	name := "mcp-setup.txt"
-	if lang := mcpSetupLanguage(r); lang != "zh" {
+	for _, lang := range []string{mcpSetupLanguage(r), string(locale.Default())} {
+		if lang == "zh" {
+			break
+		}
 		if _, err := fs.Stat(static, "mcp-setup."+lang+".txt"); err == nil {
 			name = "mcp-setup." + lang + ".txt"
+			break
 		}
 	}
 	raw, err := fs.ReadFile(static, name)
@@ -201,6 +209,31 @@ func serveMCPSetup(static fs.FS, w http.ResponseWriter, r *http.Request) bool {
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(raw)
 	}
+	return true
+}
+
+// extensionNLSLanguages are the package.nls.<lang>.json bundles the workspace
+// extension ships besides the English package.nls.json.
+var extensionNLSLanguages = map[string]bool{"vi": true, "zh-cn": true}
+
+// serveExtensionNLS answers package.nls.json?nls=<lang> with that language's
+// bundle. VS Code for the Web only reads package.nls.json for extensions given
+// by location (additionalBuiltinExtensions) and never the
+// package.nls.<lang>.json files, so web/vscode.js names the language in the
+// extension URL and the server picks the bundle. Without a known language the
+// English package.nls.json is served as usual.
+func serveExtensionNLS(static fs.FS, w http.ResponseWriter, r *http.Request) bool {
+	lang := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("nls")))
+	if !extensionNLSLanguages[lang] {
+		return false
+	}
+	raw, err := fs.ReadFile(static, "extensions/agentflow-workspace/package.nls."+lang+".json")
+	if err != nil {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
 	return true
 }
 
@@ -263,6 +296,9 @@ func studioFileServer(static fs.FS) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/extensions/agentflow-workspace/") ||
 			r.URL.Path == "/vscode.js" || r.URL.Path == "/vscode.css" {
 			w.Header().Set("Cache-Control", "no-store")
+		}
+		if r.URL.Path == "/extensions/agentflow-workspace/package.nls.json" && serveExtensionNLS(static, w, r) {
+			return
 		}
 		files.ServeHTTP(w, r)
 	})

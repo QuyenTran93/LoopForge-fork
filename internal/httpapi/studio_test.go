@@ -14,6 +14,7 @@ import (
 	"testing/fstest"
 
 	"agentflow/internal/engine"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"agentflow/internal/tracker"
@@ -470,5 +471,72 @@ func TestStudioServesMCPSetupInRequestLanguage(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if !strings.Contains(rec.Body.String(), "安装") {
 		t.Fatalf("missing translation must fall back to Chinese: %q", rec.Body.String())
+	}
+}
+
+func TestStudioMCPSetupHonorsDefaultLanguage(t *testing.T) {
+	previous := locale.Default()
+	locale.SetDefault(locale.English)
+	t.Cleanup(func() { locale.SetDefault(previous) })
+	static := fstest.MapFS{
+		"mcp-setup.txt":    {Data: []byte("# LoopForge MCP — 安装")},
+		"mcp-setup.en.txt": {Data: []byte("# LoopForge MCP — Install")},
+		"mcp-setup.vi.txt": {Data: []byte("# LoopForge MCP — Cài đặt")},
+	}
+	h := studioFileServer(static)
+	get := func(prepare func(*http.Request)) string {
+		req := httptest.NewRequest(http.MethodGet, "/mcp-setup.txt", nil)
+		prepare(req)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Body.String()
+	}
+	if body := get(func(*http.Request) {}); !strings.Contains(body, "Install") {
+		t.Fatalf("no language must follow the English default: %q", body)
+	}
+	if body := get(func(r *http.Request) { r.Header.Set("Accept-Language", "fr-FR") }); !strings.Contains(body, "Install") {
+		t.Fatalf("unsupported language must follow the English default: %q", body)
+	}
+	if body := get(func(r *http.Request) { r.Header.Set("Accept-Language", "zh-CN") }); !strings.Contains(body, "安装") {
+		t.Fatalf("explicit Chinese must still win: %q", body)
+	}
+	if body := get(func(r *http.Request) { r.Header.Set("X-LoopForge-Language", "vi") }); !strings.Contains(body, "Cài đặt") {
+		t.Fatalf("explicit Vietnamese must still win: %q", body)
+	}
+	delete(static, "mcp-setup.vi.txt")
+	if body := get(func(r *http.Request) { r.Header.Set("X-LoopForge-Language", "vi") }); !strings.Contains(body, "Install") {
+		t.Fatalf("missing translation must fall back to the English default: %q", body)
+	}
+}
+
+func TestStudioServesWorkspaceExtensionNLSInRequestedLanguage(t *testing.T) {
+	static := fstest.MapFS{
+		"extensions/agentflow-workspace/package.nls.json":       {Data: []byte(`{"agentflow.refresh.title":"Refresh"}`)},
+		"extensions/agentflow-workspace/package.nls.vi.json":    {Data: []byte(`{"agentflow.refresh.title":"Làm mới"}`)},
+		"extensions/agentflow-workspace/package.nls.zh-cn.json": {Data: []byte(`{"agentflow.refresh.title":"刷新"}`)},
+	}
+	h := studioFileServer(static)
+	for query, want := range map[string]string{
+		"":            "Refresh",
+		"?nls=vi":     "Làm mới",
+		"?nls=zh-cn":  "刷新",
+		"?nls=fr":     "Refresh",
+		"?nls=../x":   "Refresh",
+		"?nls=VI&x=1": "Làm mới",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/extensions/agentflow-workspace/package.nls.json"+query, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("%q: status=%d body=%q, want %q", query, rec.Code, rec.Body.String(), want)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("%q: cache control %q", query, cc)
+		}
+	}
+	// The real bundle ships the Vietnamese titles the web workbench asks for.
+	vi, err := os.ReadFile(filepath.Join("..", "..", "web", "extensions", "agentflow-workspace", "package.nls.vi.json"))
+	if err != nil || !strings.Contains(string(vi), "agentflow.refresh.title") {
+		t.Fatalf("package.nls.vi.json: %v %q", err, vi)
 	}
 }

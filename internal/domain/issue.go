@@ -103,6 +103,13 @@ type EpicBranchSource struct {
 	Pending bool   `json:"pending,omitempty"`
 }
 
+// EpicBranchFromFormerParent is the EpicBranchSource.From recorded for an
+// epic branch of unknown source kept by an epic detached from a parent that
+// no longer exists: it may have been cut from that parent's epic branch, which
+// is gone, so it counts as cut from another epic's branch (it is not a valid
+// branch name, so it never matches a real source).
+const EpicBranchFromFormerParent = "a deleted former parent's epic branch"
+
 // EpicBranchSourceFor returns the branch the epic branch named branch was cut
 // from on repositoryID ("" for the default branch), and whether that source is
 // known: it is only known when the platform created that same branch for this

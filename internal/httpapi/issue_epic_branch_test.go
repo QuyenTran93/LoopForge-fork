@@ -1696,6 +1696,95 @@ func TestEpicBranchTopLevelMoveChecksRecordedSource(t *testing.T) {
 	})
 }
 
+// Review F26: an epic moved straight from a parent whose work reached the
+// default branch to another epic resets its branch source, so the move can be
+// corrected later (detached) like a detach followed by a move. A move to an
+// ancestor that only holds the parent's work keeps the source.
+func TestEpicBranchMoveFromDeliveredParentResetsSource(t *testing.T) {
+	t.Run("delivered parent, moved, then detached", func(t *testing.T) {
+		st, h, _ := newEpicBranchTestHandler(t)
+		grand, middle, middleBranch := putMovableMiddleEpic(t, st)
+		middle.EpicBranchSources = map[string]domain.EpicBranchSource{"epic-web": {Branch: middleBranch, From: "feature/epic-grand"}}
+		if err := st.PutIssue(middle); err != nil {
+			t.Fatal(err)
+		}
+		markEpicDelivered(&grand, "done")
+		if err := st.PutIssue(grand); err != nil {
+			t.Fatal(err)
+		}
+		saveEpicIssue(t, h, map[string]any{"id": middle.ID, "title": "moved", "parentId": "epic-other"}, http.StatusOK)
+		stored, _ := st.Issue(middle.ID)
+		if from, known := stored.EpicBranchSourceFor("epic-web", middleBranch); !known || from != "" {
+			t.Fatalf("move from a delivered parent must reset the source: %+v", stored.EpicBranchSources)
+		}
+		saveEpicIssue(t, h, map[string]any{"id": middle.ID, "title": "detached", "parentId": ""}, http.StatusOK)
+		if stored, _ := st.Issue(middle.ID); stored.ParentID != "" || stored.RepositoryBranches["epic-web"] != middleBranch {
+			t.Fatalf("detach after the move not stored: %+v", stored)
+		}
+	})
+	t.Run("work only reached the ancestor", func(t *testing.T) {
+		st, h, _ := newEpicBranchTestHandler(t)
+		grand, middle, middleBranch := putMovableMiddleEpic(t, st)
+		middle.EpicBranchSources = map[string]domain.EpicBranchSource{"epic-web": {Branch: middleBranch, From: "feature/epic-grand"}}
+		if err := st.PutIssue(middle); err != nil {
+			t.Fatal(err)
+		}
+		top := domain.Issue{ID: "epic-top", Title: "top", ProjectID: "platform", Status: "in_progress", Priority: "medium", Kind: "requirement", Source: "local", RepositoryIDs: []string{"epic-web"}, RepositoryID: "epic-web", RepositoryBranches: map[string]string{"epic-web": "feature/epic-top"}}
+		if err := st.PutIssue(top); err != nil {
+			t.Fatal(err)
+		}
+		grand.ParentID = top.ID
+		grand.Status, grand.DeliveryState = "done", "merged"
+		grand.SetDeliveryMRs([]domain.DeliveryMR{{RepositoryID: "epic-web", URL: "https://github.com/acme/web/pull/7", State: "integrated", TargetBranch: "feature/epic-top"}})
+		if err := st.PutIssue(grand); err != nil {
+			t.Fatal(err)
+		}
+		saveEpicIssue(t, h, map[string]any{"id": middle.ID, "title": "moved", "parentId": top.ID}, http.StatusOK)
+		stored, _ := st.Issue(middle.ID)
+		if from, known := stored.EpicBranchSourceFor("epic-web", middleBranch); !known || from != "feature/epic-grand" {
+			t.Fatalf("move to an ancestor must keep the source: %+v", stored.EpicBranchSources)
+		}
+		requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", map[string]any{"id": middle.ID, "title": "detached", "parentId": ""}, http.StatusConflict)
+	})
+}
+
+// Review F27: an epic whose branch has no recorded source, detached from a
+// deleted parent, records that its source is a former parent's epic branch:
+// moving it under another epic afterwards is still refused, and its source is
+// never recorded as the default branch.
+func TestEpicBranchOrphanWithoutSourceKeepsGuard(t *testing.T) {
+	st, h, _ := newEpicBranchTestHandler(t)
+	grand, middle, middleBranch := putMovableMiddleEpic(t, st)
+	if len(middle.EpicBranchSources) != 0 {
+		t.Fatalf("fixture has a source: %+v", middle.EpicBranchSources)
+	}
+	if err := st.DeleteIssue(grand.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := saveEpicIssue(t, h, map[string]any{"id": middle.ID, "title": "detached", "parentId": ""}, http.StatusOK)
+	if !strings.Contains(strings.Join(got.Warnings, "\n"), "no longer exists") {
+		t.Fatalf("detach from a deleted parent must warn: %v", got.Warnings)
+	}
+	stored, _ := st.Issue(middle.ID)
+	if from, known := stored.EpicBranchSourceFor("epic-web", middleBranch); !known || from != domain.EpicBranchFromFormerParent {
+		t.Fatalf("former parent source not recorded: %+v", stored.EpicBranchSources)
+	}
+	out := requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", map[string]any{"id": middle.ID, "title": "moved", "parentId": "epic-other"}, http.StatusConflict)
+	if !strings.Contains(out["error"], middleBranch) || !strings.Contains(out["error"], domain.EpicBranchFromFormerParent) {
+		t.Fatalf("two-step move = %q", out["error"])
+	}
+	stored, _ = st.Issue(middle.ID)
+	if stored.ParentID != "" {
+		t.Fatalf("refused move was stored: %+v", stored)
+	}
+	if from, _ := stored.EpicBranchSourceFor("epic-web", middleBranch); from == "" {
+		t.Fatalf("source recorded as the default branch: %+v", stored.EpicBranchSources)
+	}
+	// Saving it again without a parent keeps it top-level and guarded.
+	saveEpicIssue(t, h, map[string]any{"id": middle.ID, "title": "detached again", "parentId": ""}, http.StatusOK)
+	requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", map[string]any{"id": middle.ID, "title": "moved", "parentId": "epic-other"}, http.StatusConflict)
+}
+
 // Review F24: a top-level epic whose branch has no recorded source (older,
 // manual or existing branch) can be moved under an epic and back.
 func TestEpicBranchTopLevelMoveWithoutSourceCanBeUndone(t *testing.T) {

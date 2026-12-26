@@ -697,9 +697,10 @@ func (h issuesHandlers) guardEpicReparent(v, existing domain.Issue) ([]string, e
 // guardTopLevelEpicMove refuses with 409 moving the top-level epic existing
 // under a parent while it keeps an epic branch (kept) whose recorded source is
 // another epic's branch: it was cut from a former parent (e.g. one deleted
-// since, see guardEpicReparent) and may still hold that parent's work. Kept
-// branches without a recorded source were cut from the default branch while
-// the epic was top-level (see reparentEpicBranchSources) and move freely.
+// since, see guardEpicReparent; domain.EpicBranchFromFormerParent when that
+// source was unknown) and may still hold that parent's work. Kept branches
+// without a recorded source were cut from the default branch while the epic
+// was top-level (see reparentEpicBranchSources) and move freely.
 func (h issuesHandlers) guardTopLevelEpicMove(v, existing domain.Issue, kept map[string]string) error {
 	if strings.TrimSpace(v.ParentID) == "" {
 		return nil
@@ -729,11 +730,17 @@ func (h issuesHandlers) guardTopLevelEpicMove(v, existing domain.Issue, kept map
 //   - a top-level epic moved under a parent records the default branch ("")
 //     as the source of each kept branch without a known source: it was cut
 //     while the epic was top-level, so moving it back stays allowed;
-//   - an epic detached because its parent's work reached the default branch
-//     (see epicDeliveredToDefault) records the default branch as the source
-//     of each kept branch: its old parent's work is delivered, so a later move
-//     must not be refused for it. An epic detached from a deleted parent keeps
-//     its source, so it stays guarded (see guardTopLevelEpicMove).
+//   - an epic moved away from a parent whose work reached the default branch
+//     (see epicDeliveredToDefault), detached or moved straight under another
+//     epic, records the default branch as the source of each kept branch: its
+//     old parent's work is delivered, so a later move must not be refused for
+//     it. A move to an ancestor that only holds the old parent's work (see
+//     epicWorkReaches) keeps the source, so it stays guarded;
+//   - an epic detached from a deleted parent keeps a known source, so it
+//     stays guarded (see guardTopLevelEpicMove); a kept branch without a known
+//     source records domain.EpicBranchFromFormerParent, so a later move under
+//     another epic is still refused and never treated as cut from the default
+//     branch.
 func (h issuesHandlers) reparentEpicBranchSources(v *domain.Issue, existing domain.Issue) {
 	if !h.epicReparented(*v, existing) {
 		return
@@ -745,14 +752,24 @@ func (h issuesHandlers) reparentEpicBranchSources(v *domain.Issue, existing doma
 	oldID := strings.TrimSpace(existing.ParentID)
 	topLevel := oldID == "" || oldID == existing.ID
 	reset := map[string]string{}
-	switch {
-	case topLevel:
+	from := ""
+	if topLevel {
 		for id, branch := range kept {
 			if _, known := existing.EpicBranchSourceFor(id, branch); !known {
 				reset[id] = branch
 			}
 		}
-	case strings.TrimSpace(v.ParentID) == "":
+	} else if _, exists := h.repo.Issue(oldID); !exists {
+		if strings.TrimSpace(v.ParentID) != "" {
+			return
+		}
+		for id, branch := range kept {
+			if _, known := existing.EpicBranchSourceFor(id, branch); !known {
+				reset[id] = branch
+			}
+		}
+		from = domain.EpicBranchFromFormerParent
+	} else {
 		old, ok := h.epicParentOf(existing)
 		if !ok {
 			return
@@ -764,7 +781,11 @@ func (h issuesHandlers) reparentEpicBranchSources(v *domain.Issue, existing doma
 		if !epicDeliveredToDefault(h.repo.Issue, old, ids) {
 			return
 		}
-		reset = kept
+		for id, branch := range kept {
+			if source, known := existing.EpicBranchSourceFor(id, branch); !known || source != "" {
+				reset[id] = branch
+			}
+		}
 	}
 	if len(reset) == 0 {
 		return
@@ -774,7 +795,7 @@ func (h issuesHandlers) reparentEpicBranchSources(v *domain.Issue, existing doma
 		sources[key] = value
 	}
 	for id, branch := range reset {
-		sources[id] = domain.EpicBranchSource{Branch: branch}
+		sources[id] = domain.EpicBranchSource{Branch: branch, From: from}
 	}
 	v.EpicBranchSources = sources
 }

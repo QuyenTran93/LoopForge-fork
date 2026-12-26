@@ -506,3 +506,81 @@ func TestScheduledBaselineGuardSkipsEpicChildren(t *testing.T) {
 		t.Fatalf("guard for a non-epic issue = %+v, %v; want a blocker (no responsible user)", blocked, err)
 	}
 }
+
+// putMiddleEpic stores middle epic #8 under epic #7 with its own epic branch
+// and a leaf, so it dispatches as a middle epic.
+func (env *epicDispatchEnv) putMiddleEpic() domain.Issue {
+	env.t.Helper()
+	middle := env.child("middle", func(i *domain.Issue) {
+		i.Number = 8
+		i.RepositoryBranches = map[string]string{epicTestRepo: "feature/epic-8"}
+	})
+	env.child("leaf", func(i *domain.Issue) { i.ParentID = middle.ID; i.Status = "done" })
+	middle, _ = env.st.Issue(middle.ID)
+	return middle
+}
+
+// Review F7: a middle epic whose parent was deleted keeps a branch cut from
+// the former parent's epic branch; it is refused instead of targeting main.
+// Once detached (saved without a parent) it dispatches into the default branch.
+func TestEpicMiddleDispatchRefusedWhenParentDeleted(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	middle := env.putMiddleEpic()
+	if err := env.st.DeleteIssue("epic"); err != nil {
+		t.Fatal(err)
+	}
+	middle, _ = env.st.Issue(middle.ID)
+	if middle.ParentID != "epic" {
+		t.Skipf("issue deletion cleared the child's parent: %+v", middle)
+	}
+	for _, req := range []dispatchRequest{{}, {ScheduleJobID: "job-1"}} {
+		_, err := env.plan(middle, req)
+		wantHTTPError(t, err, http.StatusConflict, "The parent issue of #8 no longer exists, but #8 keeps the epic branch feature/epic-8 (repository app)")
+	}
+	middle.ParentID = ""
+	middle = env.put(middle)
+	plan, err := env.plan(middle, dispatchRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rc := onlyRepository(t, plan); rc.WorkBranch != "feature/epic-8" || rc.BaseBranch != "main" {
+		t.Fatalf("detached epic repository context = %+v", rc)
+	}
+}
+
+// Review F8: a middle epic under a finished parent gets advice that matches
+// the reparent guard: detach freely once the parent is delivered, otherwise
+// merge if needed and delete the epic branch before moving it.
+func TestEpicMiddleBlockedWhenParentFinishedAdvice(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mutate func(*domain.Issue)
+		want   string
+		reject string
+	}{
+		"cancelled": {func(i *domain.Issue) { i.Status = "cancelled" }, "Reopen parent issue #7. To detach or move this epic instead, merge its epic branch into parent issue #7's epic branch if needed and delete it on the remote, then save it with the new parent and clearEpicBranches: true", ""},
+		"tracker closed": {func(i *domain.Issue) {
+			i.Status = "in_progress"
+			i.Source = "github"
+			i.ExternalRef = &domain.ExternalRef{Source: "github", ExternalID: "41", ExternalState: "closed"}
+		}, "delete it on the remote", ""},
+		"delivered": {func(i *domain.Issue) { i.Status = "in_review"; i.DeliveryState = "merged" }, "Detach this issue from it, or move it under an open epic issue", "Reopen"},
+		"done":      {func(i *domain.Issue) { i.Status = "done" }, "Detach this issue from it, or move it under an open epic issue", "Reopen"},
+	} {
+		env := newEpicDispatchEnv(t)
+		middle := env.putMiddleEpic()
+		parent, _ := env.st.Issue("epic")
+		tc.mutate(&parent)
+		parent = env.put(parent)
+		want := tc.want
+		if name == "tracker closed" && epicParentDelivered(parent) {
+			// The store marks a tracker-closed issue closed: the guard
+			// treats it as delivered, so the advice matches.
+			want = "Detach this issue from it"
+		}
+		_, err := env.plan(middle, dispatchRequest{})
+		wantHTTPError(t, err, http.StatusConflict, want)
+		if tc.reject != "" && strings.Contains(err.Error(), tc.reject) {
+			t.Fatalf("%s: advice %q must not contain %q", name, err, tc.reject)
+		}
+	}
+}

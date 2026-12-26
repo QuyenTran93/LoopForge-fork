@@ -344,8 +344,10 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			return
 		}
 		var restoredEpicBranches []string
+		var clearedEpicBranches map[string]string
 		if found {
 			restoredEpicBranches = h.keepRecordedEpicBranches(&v, existing, req.ClearEpicBranches, epicBranchClearHintSave)
+			clearedEpicBranches = h.clearReparentedEpicBranches(&v, existing, req.ClearEpicBranches)
 		}
 		if !h.bindIssueRunner(c, &v, req.ExecutionRunnerID, existing, found) {
 			return
@@ -353,11 +355,14 @@ func (h issuesHandlers) issues(c *gin.Context) {
 		if found {
 			h.invalidateIssueClarifySessionOnRepositoryChange(&v, existing)
 		}
+		var reparentWarnings []string
 		if found {
-			if err := h.guardEpicReparent(v, existing); err != nil {
+			warnings, err := h.guardEpicReparent(v, existing)
+			if err != nil {
 				respond(c, err)
 				return
 			}
+			reparentWarnings = warnings
 		}
 		// Epic branch names are validated here, before any other write; the
 		// branches are only pushed and recorded once the issue is stored.
@@ -366,7 +371,8 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			respond(c, err)
 			return
 		}
-		epicPlan.warnings = append(restoredEpicBranches, epicPlan.warnings...)
+		markFreshEpicBranches(&epicPlan, clearedEpicBranches)
+		epicPlan.warnings = append(append(restoredEpicBranches, reparentWarnings...), epicPlan.warnings...)
 		if strings.EqualFold(req.SyncTarget, "tapd") && v.Kind == "" {
 			v.Kind = "requirement"
 		}

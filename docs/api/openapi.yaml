@@ -2455,6 +2455,7 @@ paths:
     post:
       tags: [Issues]
       operationId: createIssue
+      description: Saves like PUT /api/issues (an existing id updates the issue). With AGENTFLOW_EPIC_BRANCHES enabled, a middle epic (an issue with children that is itself a child) cuts its epic branch from its parent's epic branch, never from the main branch; when the parent has no usable epic branch for a repository (missing, shared, or the parent is finished) that branch is skipped and reported in warnings while the rest of the save is stored.
       requestBody:
         $ref: "#/components/requestBodies/Issue"
       responses:
@@ -2464,6 +2465,12 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: "AGENTFLOW_EPIC_BRANCHES enabled: the save changes the parent of an issue with children (or detaches it) while it keeps an epic branch it already records, cut from the epic branch of a parent that still exists and has not delivered its work (`Issue #N already records the epic branch … cut from the epic branch of parent issue #M; changing its parent would …`). Merge that branch into the parent's epic branch if needed and delete it on the remote, then save with clearEpicBranches: true (branch fields may be omitted; a new epic branch is cut from the new base) or record a different branch. Finished epics, top-level epics and epics whose parent is delivered (merged or done) move without a 409; clearing a parent that no longer exists is stored with a warning."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     put:
       tags: [Issues]
       operationId: upsertIssue
@@ -2478,7 +2485,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "409":
-          description: "AGENTFLOW_EPIC_BRANCHES enabled: the save changes the parent of an issue with children (or detaches it) while it keeps an epic branch it already records, which was cut from the old parent's epic branch or the main branch (`Issue #N already records the epic branch … cut from …; changing its parent would …`). Merge or delete that branch, then save with clearEpicBranches: true or a different branch."
+          description: "AGENTFLOW_EPIC_BRANCHES enabled: the save changes the parent of an issue with children (or detaches it) while it keeps an epic branch it already records, cut from the epic branch of a parent that still exists and has not delivered its work (`Issue #N already records the epic branch … cut from the epic branch of parent issue #M; changing its parent would …`). Merge that branch into the parent's epic branch if needed and delete it on the remote, then save with clearEpicBranches: true (branch fields may be omitted; a new epic branch is cut from the new base) or record a different branch. Finished epics, top-level epics and epics whose parent is delivered (merged or done) move without a 409; clearing a parent that no longer exists is stored with a warning."
           content:
             application/json:
               schema:
@@ -2749,6 +2756,7 @@ paths:
     post:
       tags: [Issues, Tasks]
       operationId: dispatchIssue
+      description: "With AGENTFLOW_EPIC_BRANCHES enabled, a child (or middle epic) is refused with 409 when its parent has no usable epic branch or is finished; a middle epic under a finished parent is told to detach it once the parent is delivered (merged or done), otherwise to merge its epic branch if needed and delete it before moving it. An epic with children whose parent was deleted while it keeps its recorded epic branch is refused with 409 (`The parent issue of #N no longer exists, but #N keeps the epic branch …`) until it is saved without a parent."
       requestBody:
         content:
           application/json:

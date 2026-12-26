@@ -148,6 +148,53 @@ func epicParentFinishedState(parent domain.Issue) (state, advice string) {
 	return "", ""
 }
 
+// middleEpicParentFinished refuses with 409 the dispatch of a middle epic
+// whose parent is finished, with advice that matches guardEpicReparent: once
+// the parent is delivered (merged or done) its work is in the default branch,
+// so the epic may be detached or moved as is; otherwise (closed on its tracker
+// or cancelled) its recorded epic branch still holds the parent's work and has
+// to be merged if needed and deleted before the move.
+func middleEpicParentFinished(parent domain.Issue) error {
+	state, _ := epicParentFinishedState(parent)
+	if state == "" {
+		return nil
+	}
+	advice := "Detach this issue from it, or move it under an open epic issue; its epic branch only adds work already delivered by the parent"
+	if !epicParentDelivered(parent) {
+		advice = fmt.Sprintf("Reopen parent issue #%d. To detach or move this epic instead, merge its epic branch into parent issue #%d's epic branch if needed and delete it on the remote, then save it with the new parent and clearEpicBranches: true to cut a new one from the new base", parent.Number, parent.Number)
+	}
+	return HTTPError{http.StatusConflict, fmt.Sprintf("Parent issue #%d is %s; its epic branch no longer receives merge requests from this nested epic. %s", parent.Number, state, advice)}
+}
+
+// orphanedMiddleEpic refuses with 409 the dispatch of an epic (an issue with
+// children) whose parent was deleted while it keeps a recorded epic branch:
+// that branch was cut from the deleted parent's epic branch, so a run would
+// silently target the default branch with the former parent's work. Saving
+// the issue without the parent (the save warns about the kept branch), or
+// after deleting the branch with clearEpicBranches: true, lets it dispatch.
+func orphanedMiddleEpic(d *deps, issue domain.Issue, repositories []domain.Repository) error {
+	parentID := strings.TrimSpace(issue.ParentID)
+	if !d.epicBranchesEnabled || parentID == "" || parentID == issue.ID {
+		return nil
+	}
+	if _, ok := d.repo.Issue(parentID); ok {
+		return nil
+	}
+	if !projectParentIDs(d.repo.ProjectIssues(issue.ProjectID))[issue.ID] {
+		return nil
+	}
+	var kept []string
+	for _, repository := range repositories {
+		if branch := issue.WorkBranchForRepository(repository.ID); recordedEpicBranchName(issue.Number, branch) {
+			kept = append(kept, fmt.Sprintf("%s (repository %s)", branch, epicRepositoryName(repository)))
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return HTTPError{http.StatusConflict, fmt.Sprintf("The parent issue of #%d no longer exists, but #%d keeps the epic branch %s, cut from the former parent's epic branch; a run would target the default branch with the former parent's work. Save the issue without a parent to keep that branch, or merge it if needed, delete it on the remote and save without a parent and with clearEpicBranches: true to cut a new one from the default branch", issue.Number, issue.Number, strings.Join(kept, ", "))}
+}
+
 // childWorkBranchOnEpic rejects a child work branch (manual or from a deferred
 // run) equal to its parent's epic branch: the epic branch is shared by every
 // child and only receives their merge requests.

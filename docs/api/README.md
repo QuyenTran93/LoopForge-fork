@@ -105,7 +105,8 @@ curl -H "Authorization: Bearer $AGENTFLOW_TOKEN" "$AGENTFLOW_URL/api/health"
   - 子需求自身的工作分支（手动或延期重跑）等于 epic 分支时返回 `400`。
 - **父需求派发**：所有子需求完成（`done`/`closed`）后，父需求在已有 epic 分支上继续，MR 目标为仓库默认分支；由父需求自己的 LOOP 合并 epic → 默认分支，平台不会自动合并。
 - **嵌套 epic（中间 epic）**：既是子需求又有子需求的需求，其 epic 分支从父需求的 epic 分支（而非默认分支）创建，派发时在自己的 epic 分支上继续，base branch 与 MR 目标均为父需求的 epic 分支。父需求缺少该仓库的 epic 分支、已完成或使用共享分支时，保存仍返回 `200`，该仓库的中间 epic 分支被跳过并在 `warnings` 中说明原因，绝不从默认分支创建；来源分支在远端不存在时 `warnings` 会明确指出。
-  - 修改有子需求且已记录 epic 分支的需求的父需求（或将其脱离父需求）时，`PUT /api/issues` 返回 `409`：`Issue #N already records the epic branch … cut from …`。请先合并或删除该分支，再以 `clearEpicBranches: true` 或指定其他分支保存。
+  - 修改有子需求且已记录 epic 分支的需求的父需求（或将其脱离父需求），且该分支切自一个仍存在、尚未交付（未合并、未完成）的父需求的 epic 分支时，`PUT`/`POST /api/issues` 返回 `409`：`Issue #N already records the epic branch … cut from the epic branch of parent issue #M …`。请按需把该分支合并到父需求的 epic 分支，并在远端删除它，再以 `clearEpicBranches: true`（可省略分支字段，平台会从新的基准重新创建 epic 分支；旧分支仍在远端时不会被重新记录，并在 `warnings` 中说明）或指定其他分支保存。已完成的 epic、顶层 epic、父需求已交付的 epic 可直接移动；父需求已被删除时清空父需求会成功保存并给出警告。
+  - 父需求已被删除、但仍保留已记录 epic 分支的有子需求的需求，派发时返回 `409`：`The parent issue of #N no longer exists …`，需先将其保存为无父需求。父需求已结束的中间 epic 派发返回 `409`，建议与上述规则一致：父需求已交付时可直接脱离或移动，否则先按需合并并删除其 epic 分支。
 - **epic 分支被删除时必须手动恢复**：平台不会从默认分支重新创建它；子需求运行在检出时直接失败（平台与远程执行机均如此，不会交给 Agent 兜底处理），错误包含 `base branch feature/epic-N does not exist on origin; it is not recreated automatically`。
 
 ### 能力注册表

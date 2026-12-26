@@ -196,7 +196,18 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 	// branch, recorded as its work branch.
 	var epicParent *domain.Issue
 	var epicBranches map[string]string
-	if role, parent := issueEpicRole(d, issue); role.onParentEpic() {
+	role, parent := issueEpicRole(d, issue)
+	if role == epicRoleNone {
+		if err := orphanedMiddleEpic(d, branchSelection, boundRepositories); err != nil {
+			return issueDispatchPlan{}, err
+		}
+	}
+	if role == epicRoleMiddle {
+		if err := middleEpicParentFinished(parent); err != nil {
+			return issueDispatchPlan{}, err
+		}
+	}
+	if role.onParentEpic() {
 		branches, err := parentEpicBranches(parent, boundRepositories)
 		if err != nil {
 			return issueDispatchPlan{}, err

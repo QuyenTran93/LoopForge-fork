@@ -150,6 +150,28 @@ func h() {
     }
   });
 
+  it("keeps the stored English list in sync with inline Text arguments", () => {
+    const files = base();
+    files["internal/engine/cancel.go"] = `package engine\nfunc c() { _ = lang.Text("流水线已取消", "Pipeline cancelled"); _ = lang.Text("节点「%s」已取消", "Node %q cancelled") }`;
+    files["internal/locale/catalog/en/engine.json"] = { "流水线已取消": "LOOP canceled.", "节点「%s」已取消": "Node \"%s\" canceled." };
+    files["internal/locale/catalog/vi/engine.json"] = { "流水线已取消": "LOOP đã bị huỷ.", "节点「%s」已取消": "Nút \"%s\" đã bị huỷ." };
+    const root = fixture(files);
+    try {
+      run(["--write", "--write-baseline"], root);
+      assert.deepEqual(JSON.parse(read(root, "internal/locale/stored_english.json")), {
+        "流水线已取消": ["Pipeline cancelled"],
+        "节点「%s」已取消": ["Node %q cancelled"],
+      });
+      assert.equal(run(["--check"], root).status, 0);
+      writeFileSync(join(root, "internal/locale/stored_english.json"), "{}\n");
+      const check = run(["--check"], root);
+      assert.equal(check.status, 1);
+      assert.match(check.output, /stored_english\.json is out of date/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("fails --check for a new key outside the baseline and the allowlist", () => {
     const root = fixture(base());
     try {

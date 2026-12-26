@@ -607,11 +607,14 @@ func publicRun(run domain.Run, summary bool, languages ...locale.Language) domai
 	if len(languages) > 0 {
 		lang = languages[0]
 	}
-	run = publicRunView(run, summary, lang)
-	if len(languages) > 0 {
-		// Platform copy follows the reader's display language, not the run's.
-		run = localizeRunCopy(run, languages[0])
+	if len(languages) == 0 {
+		return publicRunView(run, summary, lang)
 	}
+	// Platform copy follows the reader's display language, not the run's.
+	// Node text is translated before the view clips it; events after the
+	// view caps them.
+	run = publicRunView(localizeRunNodes(run, languages[0]), summary, lang)
+	run.Events = localizeRunEvents(run.Events, languages[0])
 	return run
 }
 
@@ -697,6 +700,10 @@ func publicRunView(run domain.Run, summary bool, lang locale.Language) domain.Ru
 // publicLiveRun keeps finished-node output, artifact metadata and admission
 // decisions in SSE. Logs and telemetry arrive as deltas.
 func publicLiveRun(run domain.Run, languages ...locale.Language) domain.Run {
+	if len(languages) > 0 {
+		// Translate node text before the view clips it.
+		run = localizeRunNodes(run, languages[0])
+	}
 	// A published snapshot can include the full event history. Read admission
 	// events from it before the detail view's history cap is applied.
 	events := run.Events
@@ -720,7 +727,7 @@ func publicLiveRun(run domain.Run, languages ...locale.Language) domain.Run {
 	}
 	run.Input = clipRunText(run.Input, 500)
 	if len(languages) > 0 {
-		run = localizeRunCopy(run, languages[0])
+		run.Events = localizeRunEvents(run.Events, languages[0])
 	}
 	return run
 }

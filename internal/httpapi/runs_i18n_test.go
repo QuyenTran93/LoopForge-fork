@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,8 @@ import (
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"agentflow/internal/tracker"
+
+	"github.com/gin-gonic/gin"
 )
 
 const reasoningNote = "[此尝试未完成，以上思考未用于最终回复。]"
@@ -203,5 +206,153 @@ func TestScheduleBlockerReasonFollowsDisplayLanguage(t *testing.T) {
 	}
 	if stored[0].Reason != "前置需求未完成：#2 登录（进行中）" {
 		t.Fatalf("stored blocker changed: %q", stored[0].Reason)
+	}
+}
+
+// Node feedback is the reviewer's or agent's own words: it is never rewritten
+// as platform copy, even when it reads like a catalog message. Only the
+// platform's transcript notes in it follow the reader's language.
+func TestRunViewKeepsNodeFeedbackAsWritten(t *testing.T) {
+	run := i18nRunFixture(time.Now().UTC())
+	run.Nodes["build"].Feedback = "流水线已取消\n" + reasoningNote
+	for lang, note := range reasoningNoteTranslations {
+		view := publicRun(run, false, locale.Language(lang))
+		if want := "流水线已取消\n" + note; view.Nodes["build"].Feedback != want {
+			t.Fatalf("%s feedback = %q, want %q", lang, view.Nodes["build"].Feedback, want)
+		}
+	}
+}
+
+// The run list clips node errors; the copy is translated before clipping so
+// a long message whose literal tail is clipped away is still recognized.
+func TestRunSummaryTranslatesErrorBeforeClipping(t *testing.T) {
+	run := i18nRunFixture(time.Now().UTC())
+	executor := strings.Repeat("x", 200)
+	run.Nodes["build"].Error = "执行器「" + executor + "」在当前环境不可用。运行到对应步骤时会失败，可配置后重试。"
+	want := map[locale.Language]string{
+		locale.English:    `Executor "` + executor[:150],
+		locale.Vietnamese: "",
+	}
+	for lang, prefix := range want {
+		got := publicRun(run, true, lang).Nodes["build"].Error
+		if prefix != "" && !strings.HasPrefix(got, prefix) {
+			t.Fatalf("%s summary error = %q", lang, got)
+		}
+		if locale.ContainsHan(got) {
+			t.Fatalf("%s summary error kept Chinese copy: %q", lang, got)
+		}
+	}
+	if run.Nodes["build"].Error[:len("执行器「")] != "执行器「" {
+		t.Fatal("the stored run was modified")
+	}
+}
+
+// Stuck prerequisites carry the reason they cannot be promoted, stored in the
+// job's content language; readers get it in their display language.
+func TestScheduleBlockerStuckReasonsFollowDisplayLanguage(t *testing.T) {
+	stored := []domain.ScheduleJobBlocker{{
+		Kind: domain.ScheduleBlockerDependency, IssueID: "orders",
+		Stuck: []domain.ScheduleBlockerStuck{{IssueID: "login", IssueNumber: 2, Reason: "流水线已取消"}},
+	}}
+	want := map[locale.Language]string{locale.Chinese: "流水线已取消", locale.English: "LOOP canceled.", locale.Vietnamese: "LOOP đã bị huỷ."}
+	for lang, reason := range want {
+		got := localizeScheduleBlockers(stored, lang)
+		if len(got[0].Stuck) != 1 || got[0].Stuck[0].Reason != reason {
+			t.Errorf("%s stuck = %+v, want %q", lang, got[0].Stuck, reason)
+		}
+	}
+	if stored[0].Stuck[0].Reason != "流水线已取消" {
+		t.Fatalf("stored stuck reason changed: %q", stored[0].Stuck[0].Reason)
+	}
+}
+
+// Toggling a job returns it with its blockers in the reader's language, like
+// the job list does.
+func TestScheduleToggleResponseLocalizesBlockers(t *testing.T) {
+	st, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.PutWorkflow(domain.WorkflowDefinition{ID: "scheduled-wf", Name: "Scheduled", SandboxProfileID: "test-native"}); err != nil {
+		t.Fatal(err)
+	}
+	h := New(st, engine.New(st, runtime.NewManager(t.TempDir())), tracker.NewService(), "", "")
+	created := requestJSON[domain.ScheduleJob](t, h, http.MethodPost, "/api/schedule-jobs", map[string]any{
+		"projectId": "platform", "workflowId": "scheduled-wf", "intervalSec": 3600, "enabled": true,
+	}, http.StatusOK)
+	job, _ := st.ScheduleJob(created.ID)
+	job.Blockers = []domain.ScheduleJobBlocker{{
+		Kind: domain.ScheduleBlockerBaseline, RepositoryID: "repo", Reason: "流水线已取消",
+		Stuck: []domain.ScheduleBlockerStuck{{IssueID: "login", Reason: "流水线已取消"}},
+	}}
+	if err := st.PutScheduleJob(job); err != nil {
+		t.Fatal(err)
+	}
+	for lang, want := range map[string]string{"zh": "流水线已取消", "en": "LOOP canceled.", "vi": "LOOP đã bị huỷ."} {
+		req := httptest.NewRequest(http.MethodPost, "/api/schedule-jobs/"+created.ID+"/enabled", strings.NewReader(`{"enabled":true}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-LoopForge-Language", lang)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s toggle: status %d, body %s", lang, rec.Code, rec.Body.String())
+		}
+		var got domain.ScheduleJob
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Blockers) != 1 || got.Blockers[0].Reason != want || got.Blockers[0].Stuck[0].Reason != want {
+			t.Fatalf("%s toggle blockers = %+v, want %q", lang, got.Blockers, want)
+		}
+	}
+	if stored, _ := st.ScheduleJob(created.ID); stored.Blockers[0].Reason != "流水线已取消" {
+		t.Fatalf("stored blocker changed: %+v", stored.Blockers)
+	}
+}
+
+// Saving a transcript read in English or Vietnamese keeps the Chinese
+// reasoning note in storage.
+func TestRestoreTranscriptNotesBeforeSaving(t *testing.T) {
+	for lang, note := range reasoningNoteTranslations {
+		messages := []domain.AssistantMessage{{Role: "assistant", Content: "答复", Activity: []domain.AssistantActivityEvent{{Kind: "thinking", Text: "想法" + note}}}}
+		got := restoreTranscriptNotes(messages)
+		if got[0].Activity[0].Text != "想法"+reasoningNote || got[0].Content != "答复" {
+			t.Fatalf("%s restored = %+v", lang, got[0])
+		}
+	}
+}
+
+// A saved assistant session returns the reasoning note in the reader's
+// language; the stored transcript keeps the Chinese note.
+func TestSavedAssistantSessionTranslatesReasoningNote(t *testing.T) {
+	h, owner := workbenchFixture(t)
+	id := "reasoning-note-chat"
+	session := domain.AssistantSession{ID: id, Messages: []domain.AssistantMessage{
+		{Role: "user", Content: "hi", CreatedAt: time.Now().UTC()},
+		{Role: "assistant", Content: "答复", Activity: []domain.AssistantActivityEvent{{Kind: "thinking", Text: "想法\n\n" + reasoningNote}}, CreatedAt: time.Now().UTC()},
+	}}
+	if err := h.repo.PutAssistantSession(owner.ID, session); err != nil {
+		t.Fatal(err)
+	}
+	for lang, note := range reasoningNoteTranslations {
+		c, rec := workbenchContext(owner, "GET", "/api/assistant/sessions/"+id, bytes.NewBuffer(nil))
+		c.Request.Header.Set("X-LoopForge-Language", lang)
+		c.Params = gin.Params{{Key: "id", Value: id}}
+		h.session(c)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status %d, body %s", lang, rec.Code, rec.Body.String())
+		}
+		var opened domain.AssistantSession
+		if err := json.Unmarshal(rec.Body.Bytes(), &opened); err != nil {
+			t.Fatal(err)
+		}
+		if len(opened.Messages) != 2 || len(opened.Messages[1].Activity) == 0 || opened.Messages[1].Activity[0].Text != "想法\n\n"+note {
+			t.Fatalf("%s: messages = %+v", lang, opened.Messages)
+		}
+	}
+	stored, _ := h.repo.AssistantSession(owner.ID, id)
+	if !strings.Contains(stored.Messages[1].Activity[0].Text, reasoningNote) {
+		t.Fatalf("stored transcript changed: %+v", stored.Messages[1].Activity)
 	}
 }

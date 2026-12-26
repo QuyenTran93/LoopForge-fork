@@ -94,3 +94,33 @@ func TestTranscriptReplacesReasoningNote(t *testing.T) {
 		}
 	}
 }
+
+// Runs of en content store the inline English of Text(zh, en), which can
+// differ from the English catalog entry; Vietnamese readers still get the
+// Vietnamese entry, %q values unquoted into the translation's own quotes.
+func TestDisplayMatchesInlineEnglishTheEngineStores(t *testing.T) {
+	tests := map[string]string{
+		"Pipeline cancelled": "LOOP đã bị huỷ.",
+		`Node "build" was canceled. Retry from that node to continue.`: `Nút "build" đã bị huỷ. Hãy chạy lại từ nút đó để tiếp tục.`,
+	}
+	for text, want := range tests {
+		if got := Vietnamese.Display(text); got != want {
+			t.Errorf("Vietnamese.Display(%q) = %q, want %q", text, got, want)
+		}
+		if got := English.Display(text); got != text {
+			t.Errorf("English.Display(%q) = %q, want it unchanged", text, got)
+		}
+	}
+	if len(storedEnglish()) == 0 {
+		t.Fatal("stored_english.json is empty or invalid")
+	}
+}
+
+func TestRestoreTranscriptNotes(t *testing.T) {
+	note := "[此尝试未完成，以上思考未用于最终回复。]"
+	for _, lang := range []Language{Chinese, English, Vietnamese} {
+		if got := RestoreTranscriptNotes("想法" + lang.Transcript(note)); got != "想法"+note {
+			t.Errorf("%s: restored = %q", lang, got)
+		}
+	}
+}

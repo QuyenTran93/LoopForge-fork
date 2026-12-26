@@ -14,31 +14,33 @@ import (
 // output. These helpers translate the platform copy for the display language
 // of the request reading the run; stored runs stay unchanged.
 
-// localizeRunCopy translates the platform copy of a public run view for lang.
-// Node output is agent transcript: only the platform's transcript notes are
-// replaced there.
-func localizeRunCopy(run domain.Run, lang locale.Language) domain.Run {
+// localizeRunNodes translates the platform copy of a run's nodes for lang.
+// It runs before the public view clips long text, so a clipped message is
+// still matched whole. Node output is agent transcript and node feedback is
+// the reviewer's or agent's own words: only the platform's transcript notes
+// are replaced there. Nodes are copied; the stored run is not modified.
+// Events are translated by localizeRunEvents once the view has capped them.
+func localizeRunNodes(run domain.Run, lang locale.Language) domain.Run {
 	if !lang.IsEnglish() {
 		return run
 	}
-	if len(run.Events) > 0 {
-		events := make([]domain.RunEvent, len(run.Events))
-		for i, event := range run.Events {
-			event.Message = lang.Display(event.Message)
-			events[i] = event
+	if run.Nodes != nil {
+		nodes := make(map[string]*domain.NodeRun, len(run.Nodes))
+		for k, n := range run.Nodes {
+			if n == nil {
+				nodes[k] = nil
+				continue
+			}
+			cp := *n
+			cp.Error = lang.Display(cp.Error)
+			cp.Activity = lang.Display(cp.Activity)
+			cp.SkipReason = lang.Display(cp.SkipReason)
+			cp.Feedback = lang.Transcript(cp.Feedback)
+			cp.Output = lang.Transcript(cp.Output)
+			cp.OutputTail = lang.Transcript(cp.OutputTail)
+			nodes[k] = &cp
 		}
-		run.Events = events
-	}
-	for _, n := range run.Nodes {
-		if n == nil {
-			continue
-		}
-		n.Error = lang.Display(n.Error)
-		n.Activity = lang.Display(n.Activity)
-		n.SkipReason = lang.Display(n.SkipReason)
-		n.Feedback = lang.Display(n.Feedback)
-		n.Output = lang.Transcript(n.Output)
-		n.OutputTail = lang.Transcript(n.OutputTail)
+		run.Nodes = nodes
 	}
 	if run.Deferral != nil {
 		deferral := *run.Deferral
@@ -46,6 +48,19 @@ func localizeRunCopy(run domain.Run, lang locale.Language) domain.Run {
 		run.Deferral = &deferral
 	}
 	return run
+}
+
+// localizeRunEvents returns a translated copy of run events for lang.
+func localizeRunEvents(events []domain.RunEvent, lang locale.Language) []domain.RunEvent {
+	if !lang.IsEnglish() || len(events) == 0 {
+		return events
+	}
+	out := make([]domain.RunEvent, len(events))
+	for i, event := range events {
+		event.Message = lang.Display(event.Message)
+		out[i] = event
+	}
+	return out
 }
 
 // agentTelemetryCategories carry the agent's own words (tool calls, model
@@ -99,8 +114,9 @@ func writeTranscriptJSON(c *gin.Context, status int, payload any) {
 
 // localizeScheduleBlockers returns blockers with their reasons in the
 // display language. A dependency blocker's reason is rebuilt from its stored
-// prerequisites; other reasons were stored in the job's content language and
-// are translated through the catalog. The stored blockers are not modified.
+// prerequisites; other reasons, including why a prerequisite is stuck, were
+// stored in the job's content language and are translated through the
+// catalog. The stored blockers are not modified.
 func localizeScheduleBlockers(blockers []domain.ScheduleJobBlocker, lang locale.Language) []domain.ScheduleJobBlocker {
 	if !lang.IsEnglish() || len(blockers) == 0 {
 		return blockers
@@ -112,7 +128,37 @@ func localizeScheduleBlockers(blockers []domain.ScheduleJobBlocker, lang locale.
 		} else {
 			blocker.Reason = lang.Display(blocker.Reason)
 		}
+		if len(blocker.Stuck) > 0 {
+			stuck := make([]domain.ScheduleBlockerStuck, len(blocker.Stuck))
+			for j, st := range blocker.Stuck {
+				st.Reason = lang.Display(st.Reason)
+				stuck[j] = st
+			}
+			blocker.Stuck = stuck
+		}
 		out[i] = blocker
+	}
+	return out
+}
+
+// restoreTranscriptNotes returns messages with the platform's transcript
+// notes back in their Chinese source, so a client saving a transcript it read
+// in English or Vietnamese does not store the translation.
+func restoreTranscriptNotes(messages []domain.AssistantMessage) []domain.AssistantMessage {
+	if len(messages) == 0 {
+		return messages
+	}
+	raw, err := json.Marshal(messages)
+	if err != nil {
+		return messages
+	}
+	restored := locale.RestoreTranscriptNotes(string(raw))
+	if restored == string(raw) {
+		return messages
+	}
+	var out []domain.AssistantMessage
+	if err := json.Unmarshal([]byte(restored), &out); err != nil {
+		return messages
 	}
 	return out
 }

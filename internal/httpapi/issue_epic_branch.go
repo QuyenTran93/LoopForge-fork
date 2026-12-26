@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/gitwork"
 )
 
 // epicBranchSaveBudget caps the total git time one issue save spends on epic
@@ -126,10 +127,12 @@ func (p epicBranchPlan) empty() bool { return len(p.own) == 0 && len(p.parent) =
 // Finished or cancelled epics get no new branch.
 //
 // A middle epic (an epic that is itself a child) cuts its epic branch from
-// its parent's epic branch instead of the default branch. Saving a middle epic
-// fails with 409 when that parent epic branch is missing (and not created by
-// this save), the parent is finished, or its branch is shared: falling back to
-// the default branch would merge the middle epic past its parent.
+// its parent's epic branch instead of the default branch. When that parent
+// epic branch is missing (and not created by this save), the parent is
+// finished, or its branch is shared, the middle epic branch of that repository
+// is skipped with a warning naming the cause, never cut from the default
+// branch (that would merge the middle epic past its parent); the rest of the
+// save goes through.
 func (h issuesHandlers) planEpicBranches(v domain.Issue) (epicBranchPlan, error) {
 	var plan epicBranchPlan
 	if !h.epicBranchesEnabled {
@@ -157,10 +160,9 @@ func (h issuesHandlers) planEpicBranches(v domain.Issue) (epicBranchPlan, error)
 		// its branch from that one. This save is for another issue, so a
 		// missing source only skips the parent's branch with a warning.
 		if grandparent, ok := h.epicParentOf(parent); ok && len(targets) > 0 {
-			if err := h.setEpicBranchSources(targets, grandparent, nil); err != nil {
-				plan.warnings = append(plan.warnings, fmt.Sprintf("The parent epic branch was not created: %s", httpErrorMessage(err)))
-				targets = nil
-			}
+			var skipped []string
+			targets, skipped = h.setEpicBranchSources(targets, parent.Number, grandparent, nil)
+			warnings = append(warnings, skipped...)
 		}
 		plan.parentID, plan.parent = parent.ID, targets
 		plan.warnings = append(plan.warnings, warnings...)
@@ -176,9 +178,9 @@ func (h issuesHandlers) planEpicBranches(v domain.Issue) (epicBranchPlan, error)
 				for _, target := range plan.parent {
 					planned[target.repository.ID] = target.branch
 				}
-				if err := h.setEpicBranchSources(targets, parent, planned); err != nil {
-					return epicBranchPlan{}, err
-				}
+				var skipped []string
+				targets, skipped = h.setEpicBranchSources(targets, stored.Number, parent, planned)
+				warnings = append(warnings, skipped...)
 			}
 			plan.own = targets
 			plan.warnings = append(plan.warnings, warnings...)
@@ -201,27 +203,65 @@ func (h issuesHandlers) epicParentOf(issue domain.Issue) (domain.Issue, bool) {
 	return parent, true
 }
 
-// setEpicBranchSources cuts every target (the epic branches of a middle epic)
-// from parent's epic branch for the same repository. planned holds the epic
-// branches of parent this save creates; a target using one is marked so it is
-// only created once that branch exists. It fails with 409 when parent is
-// finished, or has no usable epic branch for a target's repository.
-func (h issuesHandlers) setEpicBranchSources(targets []epicBranchTarget, parent domain.Issue, planned map[string]string) error {
+// setEpicBranchSources cuts every target (the epic branches of the middle
+// epic numbered number) from parent's epic branch for the same repository.
+// planned holds the epic branches of parent this save creates; a target using
+// one is marked so it is only created once that branch exists. A target whose
+// repository has no usable parent epic branch (parent finished, branch missing
+// or shared) is dropped with a warning naming the cause, so it is never cut
+// from the default branch and the save itself still goes through.
+func (h issuesHandlers) setEpicBranchSources(targets []epicBranchTarget, number int, parent domain.Issue, planned map[string]string) ([]epicBranchTarget, []string) {
 	h.normalizeLegacyIssueBaseBranch(&parent)
-	repositories := make([]domain.Repository, len(targets))
-	for i, target := range targets {
-		repositories[i] = target.repository
+	kept := make([]epicBranchTarget, 0, len(targets))
+	var warnings []string
+	for _, target := range targets {
+		id := target.repository.ID
+		sources, err := parentEpicBranchesWith(parent, []domain.Repository{target.repository}, planned)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("Repository %s: epic branch %s of issue #%d was not created because it is cut from its parent's epic branch: %s", epicRepositoryName(target.repository), target.branch, number, httpErrorMessage(err)))
+			continue
+		}
+		target.from = sources[id]
+		target.fromPlanned = parent.WorkBranchForRepository(id) == "" && planned[id] != ""
+		kept = append(kept, target)
 	}
-	sources, err := parentEpicBranchesWith(parent, repositories, planned)
-	if err != nil {
-		return err
+	return kept, warnings
+}
+
+// guardEpicReparent refuses with 409 a save that moves an epic (an issue with
+// children) to a different parent, or detaches it, while it keeps an epic
+// branch it already recorded. That branch was cut from the old parent's epic
+// branch (or the default branch), so a run would merge the old base's work
+// into the new parent's epic branch (or the default branch). Replacing the
+// branch, or clearing it with clearEpicBranches, lets the move through.
+func (h issuesHandlers) guardEpicReparent(v, existing domain.Issue) error {
+	if !h.epicBranchesEnabled || existing.Number <= 0 || strings.TrimSpace(v.ParentID) == strings.TrimSpace(existing.ParentID) || !h.issueHasChildren(v) {
+		return nil
 	}
-	for i := range targets {
-		id := targets[i].repository.ID
-		targets[i].from = sources[id]
-		targets[i].fromPlanned = parent.WorkBranchForRepository(id) == "" && planned[id] != ""
+	h.normalizeLegacyIssueBaseBranch(&existing)
+	current := v
+	h.normalizeLegacyIssueBaseBranch(&current)
+	var kept []string
+	for _, id := range h.issueBoundRepositoryIDs(current) {
+		branch := current.WorkBranchForRepository(id)
+		if branch == "" || existing.WorkBranchForRepository(id) != branch {
+			continue
+		}
+		name := id
+		if repository, ok := h.repo.Repository(id); ok {
+			name = epicRepositoryName(repository)
+		}
+		kept = append(kept, fmt.Sprintf("%s (repository %s)", branch, name))
 	}
-	return nil
+	if len(kept) == 0 {
+		return nil
+	}
+	slices.Sort(kept)
+	from := "the default branch"
+	if old, ok := h.epicParentOf(existing); ok {
+		from = fmt.Sprintf("the epic branch of parent issue #%d", old.Number)
+	}
+	return HTTPError{http.StatusConflict, fmt.Sprintf("Issue #%d already records the epic branch %s, cut from %s; changing its parent would merge that base's work into the new target. Merge or delete the epic branch, then save with clearEpicBranches: true (or pick a different branch) to change the parent", existing.Number, strings.Join(kept, ", "), from)}
 }
 
 // httpErrorMessage returns the client message of an HTTPError, or err's text.
@@ -358,8 +398,11 @@ func (h issuesHandlers) ensureEpicBranchTargets(ctx context.Context, userID int6
 			if err != nil {
 				log.Printf("ensure epic branch %s on repository %s: %v", target.branch, repository.ID, err)
 				reason := "remote unreachable or credentials missing"
-				if errors.Is(err, context.DeadlineExceeded) {
+				switch {
+				case errors.Is(err, context.DeadlineExceeded):
 					reason = "git operations timed out"
+				case errors.Is(err, gitwork.ErrSourceBranchMissing):
+					reason = fmt.Sprintf("the branch %s it is cut from does not exist on the remote", target.source())
 				}
 				results[i] = epicBranchResult{warnings: []string{fmt.Sprintf("Repository %s: epic branch %s could not be created or verified on the remote (%s); it was not recorded", repository.Name, target.branch, reason)}}
 				return

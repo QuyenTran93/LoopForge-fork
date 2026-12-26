@@ -353,6 +353,12 @@ func (h issuesHandlers) issues(c *gin.Context) {
 		if found {
 			h.invalidateIssueClarifySessionOnRepositoryChange(&v, existing)
 		}
+		if found {
+			if err := h.guardEpicReparent(v, existing); err != nil {
+				respond(c, err)
+				return
+			}
+		}
 		// Epic branch names are validated here, before any other write; the
 		// branches are only pushed and recorded once the issue is stored.
 		epicPlan, err := h.planEpicBranches(v)

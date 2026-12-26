@@ -17,6 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/gitwork"
 	"agentflow/internal/repo"
 )
 
@@ -915,8 +916,10 @@ func TestEpicBranchMiddleWaitsForGrandparentCreatedBySameSave(t *testing.T) {
 }
 
 // D3: a middle epic whose grandparent has no epic branch for its repository,
-// is finished, or uses a shared branch fails with 409 before any git call.
-func TestEpicBranchMiddleWithoutGrandparentEpicConflicts(t *testing.T) {
+// is finished, or uses a shared branch still saves (an unrelated edit is never
+// blocked), but its epic branch is skipped with a warning naming the cause and
+// is never cut from the default branch.
+func TestEpicBranchMiddleWithoutGrandparentEpicWarns(t *testing.T) {
 	cases := map[string]struct {
 		grandRepos    []string
 		grandBranches map[string]string
@@ -944,12 +947,14 @@ func TestEpicBranchMiddleWithoutGrandparentEpicConflicts(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			out := requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", map[string]any{"id": middle.ID, "title": "renamed"}, http.StatusConflict)
-			if !strings.Contains(out["error"], tc.message) || len(stub.calls) != 0 {
-				t.Fatalf("middle save = %v calls=%+v; want 409 containing %q", out, stub.calls, tc.message)
+			got := saveEpicIssue(t, h, map[string]any{"id": middle.ID, "title": "renamed"}, http.StatusOK)
+			warnings := strings.Join(got.Warnings, "\n")
+			wantCause := fmt.Sprintf("epic branch feature/epic-%d of issue #%d was not created because it is cut from its parent's epic branch", middle.Number, middle.Number)
+			if !strings.Contains(warnings, wantCause) || !strings.Contains(warnings, tc.message) || len(stub.calls) != 0 {
+				t.Fatalf("middle save warnings=%v calls=%+v; want a warning containing %q and %q", got.Warnings, stub.calls, wantCause, tc.message)
 			}
-			if stored, _ := st.Issue(middle.ID); stored.Title != "middle" || len(stored.RepositoryBranches) != 0 {
-				t.Fatalf("rejected save must not persist: %+v", stored)
+			if stored, _ := st.Issue(middle.ID); stored.Title != "renamed" || len(stored.RepositoryBranches) != 0 {
+				t.Fatalf("middle save must persist the edit without an epic branch: %+v", stored)
 			}
 		})
 	}
@@ -978,5 +983,54 @@ func TestEpicBranchLeafSaveCutsMiddleFromGrandparent(t *testing.T) {
 	}
 	if leaf, _ := st2.Issue("epic-leaf"); leaf.Title != "leaf v2" {
 		t.Fatalf("leaf save was not stored: %+v", leaf)
+	}
+}
+
+// Review F1: an epic that already records its epic branch cannot move to a
+// different parent (or be detached) while it keeps that branch: the branch was
+// cut from the old base. Replacing or clearing the branch lets the move through.
+func TestEpicBranchReparentMiddleWithRecordedBranchConflicts(t *testing.T) {
+	st, h, stub := newEpicBranchTestHandler(t)
+	grand, middle := putNestedEpicFixture(t, st, []string{"epic-web"}, map[string]string{"epic-web": "feature/epic-grand"}, []string{"epic-web"})
+	middleBranch := fmt.Sprintf("feature/epic-%d", middle.Number)
+	middle.RepositoryBranches = map[string]string{"epic-web": middleBranch}
+	if err := st.PutIssue(middle); err != nil {
+		t.Fatal(err)
+	}
+	other := domain.Issue{ID: "epic-other", Title: "other", ProjectID: "platform", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local", RepositoryIDs: []string{"epic-web"}, RepositoryID: "epic-web", RepositoryBranches: map[string]string{"epic-web": "feature/epic-other"}}
+	if err := st.PutIssue(other); err != nil {
+		t.Fatal(err)
+	}
+	for name, parentID := range map[string]string{"reparent": other.ID, "detach": ""} {
+		out := requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", map[string]any{"id": middle.ID, "title": "moved", "parentId": parentID}, http.StatusConflict)
+		want := fmt.Sprintf("Issue #%d already records the epic branch %s (repository web), cut from the epic branch of parent issue #%d", middle.Number, middleBranch, grand.Number)
+		if !strings.Contains(out["error"], want) || len(stub.calls) != 0 {
+			t.Fatalf("%s: save = %v calls=%+v; want 409 containing %q", name, out, stub.calls, want)
+		}
+		if stored, _ := st.Issue(middle.ID); stored.ParentID != grand.ID || stored.Title != "middle" {
+			t.Fatalf("%s: rejected move must not persist: %+v", name, stored)
+		}
+	}
+
+	// An unchanged parent saves as before.
+	saveEpicIssue(t, h, map[string]any{"id": middle.ID, "title": "middle v2"}, http.StatusOK)
+
+	// Replacing the recorded branch lets the move through.
+	saveEpicIssue(t, h, map[string]any{"id": middle.ID, "title": "moved", "parentId": other.ID, "repositoryBranches": map[string]string{"epic-web": "feature/middle-under-other"}}, http.StatusOK)
+	if stored, _ := st.Issue(middle.ID); stored.ParentID != other.ID {
+		t.Fatalf("move with a replaced branch was not stored: %+v", stored)
+	}
+}
+
+// Review F3: a middle epic branch whose source epic branch is missing on the
+// remote says so instead of blaming the remote or credentials.
+func TestEpicBranchMissingSourceBranchWarning(t *testing.T) {
+	st, h, stub := newEpicBranchTestHandler(t)
+	_, middle := putNestedEpicFixture(t, st, []string{"epic-web"}, map[string]string{"epic-web": "feature/epic-grand"}, []string{"epic-web"})
+	stub.fail = map[string]error{"epic-web": fmt.Errorf("fetch feature/epic-grand: %w: exit 128", gitwork.ErrSourceBranchMissing)}
+	got := saveEpicIssue(t, h, map[string]any{"id": middle.ID, "title": "middle v2"}, http.StatusOK)
+	warnings := strings.Join(got.Warnings, "\n")
+	if !strings.Contains(warnings, "the branch feature/epic-grand it is cut from does not exist on the remote") || strings.Contains(warnings, "credentials") {
+		t.Fatalf("missing source warning = %v", got.Warnings)
 	}
 }

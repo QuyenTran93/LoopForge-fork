@@ -499,6 +499,9 @@ func EnsureRemoteBranch(ctx context.Context, remote, branch, from string) (bool,
 	// every file: --filter=blob:none skips the blobs. A server without filter
 	// support ignores the filter and sends the full tip instead.
 	if _, err := Watch(ctx, workspace, procwatch.Options{Label: "获取默认分支"}, "fetch", "--no-tags", "--depth=1", "--filter=blob:none", "origin", "refs/heads/"+from); err != nil {
+		if cloneMissingRemoteBranch(err) {
+			return false, fmt.Errorf("fetch %s: %w: %w", from, ErrSourceBranchMissing, err)
+		}
 		return false, fmt.Errorf("fetch %s: %w", from, remoteBranchErr(ctx, err))
 	}
 	if _, pushErr := Watch(ctx, workspace, procwatch.Options{Label: "创建远端史诗分支"}, "push", "origin", "FETCH_HEAD:"+ref); pushErr != nil {

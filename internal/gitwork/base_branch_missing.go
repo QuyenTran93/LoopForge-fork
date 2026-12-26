@@ -12,6 +12,11 @@ import (
 // fails instead of letting an agent recover the checkout.
 var ErrBaseBranchMissing = errors.New("base branch does not exist on origin")
 
+// ErrSourceBranchMissing marks an EnsureRemoteBranch failure caused by the
+// source branch (for example a parent epic branch) not existing on the remote,
+// as opposed to an unreachable remote or missing credentials.
+var ErrSourceBranchMissing = errors.New("source branch does not exist on the remote")
+
 // baseBranchMissingMarker is part of the message of every
 // ErrBaseBranchMissing error; it also identifies the failure when it only
 // reaches the caller as text (for example from a remote execution machine).

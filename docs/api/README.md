@@ -104,6 +104,8 @@ curl -H "Authorization: Bearer $AGENTFLOW_TOKEN" "$AGENTFLOW_URL/api/health"
   - 父需求已完成或取消（`done`/`closed`/`cancelled`）、已在外部跟踪系统关闭（即使本地状态尚未同步）或其 epic MR 已合并时返回 `409`：`Parent issue #N is done; its epic branch no longer receives child merge requests …`；父需求记录的分支是默认分支、`master` 或集成分支时返回 `409`：`Parent issue #N uses the shared branch … as its epic branch …`。定时任务跳过这类被拒绝的子需求，继续派发其他需求，并把被跳过的子需求列为 `dependency` 阻塞项（`reason` 与父需求的 `stuck` 条目记录拒绝原因）；定时基线守卫不会因子需求对齐或阻塞仓库。
   - 子需求自身的工作分支（手动或延期重跑）等于 epic 分支时返回 `400`。
 - **父需求派发**：所有子需求完成（`done`/`closed`）后，父需求在已有 epic 分支上继续，MR 目标为仓库默认分支；由父需求自己的 LOOP 合并 epic → 默认分支，平台不会自动合并。
+- **嵌套 epic（中间 epic）**：既是子需求又有子需求的需求，其 epic 分支从父需求的 epic 分支（而非默认分支）创建，派发时在自己的 epic 分支上继续，base branch 与 MR 目标均为父需求的 epic 分支。父需求缺少该仓库的 epic 分支、已完成或使用共享分支时，保存仍返回 `200`，该仓库的中间 epic 分支被跳过并在 `warnings` 中说明原因，绝不从默认分支创建；来源分支在远端不存在时 `warnings` 会明确指出。
+  - 修改有子需求且已记录 epic 分支的需求的父需求（或将其脱离父需求）时，`PUT /api/issues` 返回 `409`：`Issue #N already records the epic branch … cut from …`。请先合并或删除该分支，再以 `clearEpicBranches: true` 或指定其他分支保存。
 - **epic 分支被删除时必须手动恢复**：平台不会从默认分支重新创建它；子需求运行在检出时直接失败（平台与远程执行机均如此，不会交给 Agent 兜底处理），错误包含 `base branch feature/epic-N does not exist on origin; it is not recreated automatically`。
 
 ### 能力注册表

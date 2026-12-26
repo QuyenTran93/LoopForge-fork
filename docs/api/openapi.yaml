@@ -2467,6 +2467,7 @@ paths:
     put:
       tags: [Issues]
       operationId: upsertIssue
+      description: With AGENTFLOW_EPIC_BRANCHES enabled, a middle epic (an issue with children that is itself a child) cuts its epic branch from its parent's epic branch, never from the main branch; when the parent has no usable epic branch for a repository (missing, shared, or the parent is finished) that branch is skipped and reported in warnings while the rest of the save is stored.
       requestBody:
         $ref: "#/components/requestBodies/Issue"
       responses:
@@ -2476,6 +2477,12 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: "AGENTFLOW_EPIC_BRANCHES enabled: the save changes the parent of an issue with children (or detaches it) while it keeps an epic branch it already records, which was cut from the old parent's epic branch or the main branch (`Issue #N already records the epic branch … cut from …; changing its parent would …`). Merge or delete that branch, then save with clearEpicBranches: true or a different branch."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /api/issues/import-tapd:
     post:
       tags: [Issues]
@@ -5737,7 +5744,7 @@ components:
                   warnings:
                     type: array
                     items: {type: string}
-                    description: Non-fatal save warnings, present only when non-empty. With AGENTFLOW_EPIC_BRANCHES enabled they name each repository whose epic branch could not be created, verified or recorded, was owned by another issue, already existed, or was kept because the request left it blank.
+                    description: Non-fatal save warnings, present only when non-empty. With AGENTFLOW_EPIC_BRANCHES enabled they name each repository whose epic branch could not be created, verified or recorded (including a missing source branch), was owned by another issue, already existed, was kept because the request left it blank, or was skipped because a middle epic's parent has no usable epic branch for it.
     Workflow:
       description: Workflow definition
       content:

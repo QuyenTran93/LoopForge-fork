@@ -139,6 +139,14 @@ const bundle = { formatVersion: 1, kind: 'loopforge.bundle', manifest: { assets:
   assert.equal(env.calls.toasts[1][0], 'Over an import limit: the name of rule "r" exceeds 1024 bytes; an import does not accept this');
   assert.doesNotMatch(env.calls.toasts[1][0], /64 MiB/);
   assert.equal(env.calls.toasts[1][2], 8000, 'a long limit reason stays readable');
+  // An export an import would reject gets a localized prefix and the reason.
+  env = setup({ lang: 'vi', apiResult: Object.assign(new Error('rule "r" is invalid; an import would reject this bundle, so fix the asset first'), { code: 'bundle_not_importable', status: 422 }) });
+  await env.context.openBundleExportDialog([{ type: 'rule', id: 'r' }]);
+  assert.equal(env.calls.toasts[1][0], 'Gói sẽ không nhập được; hãy sửa tài sản trước: rule "r" is invalid; an import would reject this bundle, so fix the asset first');
+  assert.equal(env.calls.toasts[1][1], 'err');
+  env = setup({ lang: 'zh', apiResult: Object.assign(new Error('bad'), { code: 'bundle_not_importable', status: 422 }) });
+  await env.context.openBundleExportDialog([{ type: 'rule', id: 'r' }]);
+  assert.equal(env.calls.toasts[1][0], '资产包无法导入，请先修正资产：bad');
   env = setup({ lang: 'vi', apiResult: Object.assign(new Error('missing'), { code: 'bundle_item_not_found', status: 404, body: { items: [{ type: 'rule', id: 'r9' }] } }) });
   await env.context.openBundleExportDialog([{ type: 'rule', id: 'r9' }]);
   assert.deepEqual(env.calls.toasts[1], ['Không tìm thấy tài sản: Quy tắc r9', 'err', 8000]);

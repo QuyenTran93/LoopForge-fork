@@ -105,6 +105,8 @@ function bundleExportErrorMessage(err){
     case 'bundle_too_large':return lfT('资产包超过 64 MiB 上限','The bundle exceeds the 64 MiB limit','Gói vượt quá giới hạn 64 MiB');
     // A field or count bound of an import; the server message names it.
     case 'bundle_limit_exceeded':return lfT(`超出导入限制：${err.message||''}`,`Over an import limit: ${err.message||''}`,`Vượt giới hạn nhập: ${err.message||''}`);
+    // The bundle would fail an import check; the server message names why.
+    case 'bundle_not_importable':return lfT(`资产包无法导入，请先修正资产：${err.message||''}`,`The bundle could not be imported; fix the asset first: ${err.message||''}`,`Gói sẽ không nhập được; hãy sửa tài sản trước: ${err.message||''}`);
     // The server only logs the storage error; never show raw 5xx text
     // (it can carry SQL or table names) and say what to do next.
     case 'bundle_export_failed':return bundleExportServerErrorMessage();

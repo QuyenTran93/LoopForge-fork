@@ -400,8 +400,9 @@ func BundleIDError(b Bundle) string {
 // map to exactly one asset or file, before any file content is decoded:
 // duplicate asset or file entries, or file entries that share one content
 // key (each would be decoded, hashed and planned again), file entries of assets that are not in the bundle or cannot hold
-// files, and files over the per-file or per-asset size limits of a skill or
-// MCP upload (declared size or encoded length).
+// files, files over the per-file or per-asset size limits of a skill or MCP
+// upload (declared size or encoded length), and more files per skill (inline
+// files included) or MCP server than an upload accepts.
 func BundleManifestError(b Bundle) string {
 	assets := bundleAssetIndex(b.Assets)
 	seenAssets := make(map[BundleItemRef]bool, len(b.Manifest.Assets))
@@ -416,14 +417,20 @@ func BundleManifestError(b Bundle) string {
 	seenFiles := make(map[fileKey]bool, len(b.Manifest.Files))
 	seenContent := make(map[string]fileKey, len(b.Manifest.Files))
 	totals := map[BundleItemRef]int64{}
+	// A skill's inline files count toward its file limit, as on a skill save.
+	counts := map[BundleItemRef]int{}
+	for _, v := range b.Assets.Skills {
+		counts[BundleItemRef{Type: BundleAssetSkill, ID: v.ID}] += len(v.Files)
+	}
 	for _, f := range b.Manifest.Files {
 		ref := BundleItemRef{Type: f.AssetType, ID: f.AssetID}
 		var fileLimit, totalLimit int64
+		var countLimit int
 		switch f.AssetType {
 		case BundleAssetSkill:
-			fileLimit, totalLimit = SkillFileMaxBytes, SkillTotalMaxBytes
+			fileLimit, totalLimit, countLimit = SkillFileMaxBytes, SkillTotalMaxBytes, SkillMaxFileCount
 		case BundleAssetMCP:
-			fileLimit, totalLimit = MCPFileMaxBytes, MCPTotalMaxBytes
+			fileLimit, totalLimit, countLimit = MCPFileMaxBytes, MCPTotalMaxBytes, MCPMaxFileCount
 		default:
 			return fmt.Sprintf("manifest.files entry %s %q: only skills and MCP servers carry files", ref, f.Path)
 		}
@@ -451,6 +458,10 @@ func BundleManifestError(b Bundle) string {
 		totals[ref] += f.Size
 		if totals[ref] > totalLimit {
 			return fmt.Sprintf("the files of %s exceed %d bytes in total", ref, totalLimit)
+		}
+		counts[ref]++
+		if counts[ref] > countLimit {
+			return fmt.Sprintf("%s has more than %d files", ref, countLimit)
 		}
 	}
 	return ""
@@ -687,6 +698,92 @@ func remapBundleHookMatchers(agent *AgentDefinition, remap func(t, id string) st
 			agent.Hooks[i].Matcher = replacer.Replace(m)
 		}
 	}
+}
+
+// bundleHookMatcherNote reports the hook matchers of a role that the MCP
+// rename of the import cannot remap: remapBundleHookMatchers rewrites only
+// the literal mcp__<key>__ prefix, so a matcher that still names a renamed key
+// in another form (a regex group such as mcp__(gh|jira)__.*, or a prefix such
+// as mcp__gh.*) keeps the old key and may stop matching.
+func bundleHookMatcherNote(agent AgentDefinition, ids map[BundleItemRef]string) string {
+	type rename struct{ from, to string }
+	var renames []rename
+	seen := map[string]bool{}
+	for _, raw := range agent.MCPServers {
+		from := strings.TrimSpace(raw)
+		to, ok := ids[BundleItemRef{BundleAssetMCP, from}]
+		if !ok || from == "" || to == "" {
+			continue
+		}
+		for _, old := range []string{from, NormalizeMCPKey(from)} {
+			if old != "" && old != to && !seen[old] {
+				seen[old] = true
+				renames = append(renames, rename{old, to})
+			}
+		}
+	}
+	if len(renames) == 0 {
+		return ""
+	}
+	var matchers, keys []string
+	seenMatcher, seenKey := map[string]bool{}, map[string]bool{}
+	for _, h := range agent.Hooks {
+		m := h.Matcher
+		at := strings.Index(m, "mcp__")
+		if at < 0 {
+			continue
+		}
+		hit := false
+		for _, r := range renames {
+			// The literal form is remapped; look for the old key elsewhere.
+			rest := strings.ReplaceAll(m[at:], "mcp__"+r.from+"__", "")
+			if bundleContainsKeyWord(rest, r.from) {
+				hit = true
+				if !seenKey[r.from] {
+					seenKey[r.from] = true
+					keys = append(keys, bundleTruncateRunes(r.from, bundleMCPCredentialPartRunes)+" → "+bundleTruncateRunes(r.to, bundleMCPCredentialPartRunes))
+				}
+			}
+		}
+		if hit && !seenMatcher[m] {
+			seenMatcher[m] = true
+			matchers = append(matchers, bundleQuote(bundleTruncateRunes(m, bundleMCPCredentialPartRunes)))
+		}
+	}
+	if len(matchers) == 0 {
+		return ""
+	}
+	const maxListed = 5
+	listed := matchers
+	more := ""
+	if len(listed) > maxListed {
+		more = fmt.Sprintf(" and %d more", len(listed)-maxListed)
+		listed = listed[:maxListed]
+	}
+	return fmt.Sprintf("hook matchers %s%s still refer to a renamed MCP key (%s) in a form the import cannot rewrite; check these hooks after the import",
+		strings.Join(listed, ", "), more, strings.Join(keys, ", "))
+}
+
+// bundleContainsKeyWord reports whether key occurs in s as a whole MCP key:
+// not directly next to another letter, digit or '-' (so mcp__ghost__x does
+// not name the key gh, while mcp__(gh|jira) and mcp__gh.* do).
+func bundleContainsKeyWord(s, key string) bool {
+	keyChar := func(c byte) bool {
+		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-'
+	}
+	for from := 0; key != "" && from <= len(s)-len(key); {
+		i := strings.Index(s[from:], key)
+		if i < 0 {
+			return false
+		}
+		i += from
+		end := i + len(key)
+		if (i == 0 || !keyChar(s[i-1])) && (end == len(s) || !keyChar(s[end])) {
+			return true
+		}
+		from = i + 1
+	}
+	return false
 }
 
 // BundleSecretBindings indexes the manifest secrets by ref. A ref declared
@@ -1493,6 +1590,14 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 				v.Version = old.Version + 1
 				reqs = append(reqs, bundleAgentOverwriteDrops(to.ID, old)...)
 			}
+			if src, ok := p.index[ref].(AgentDefinition); ok {
+				if note := bundleHookMatcherNote(src, ids); note != "" {
+					if p.notes == nil {
+						p.notes = map[BundleItemRef][]string{}
+					}
+					p.notes[ref] = append(p.notes[ref], note)
+				}
+			}
 			w.Agents = append(w.Agents, BundleImportWrite[AgentDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old})
 		}
 	}
@@ -1726,10 +1831,19 @@ var bundlePlatformSecretRef = regexp.MustCompile(`\$\{secret:([^}]+)\}`)
 // lines, which are not trusted.
 func bundleMCPCredentialRequirements(v MCPServerDefinition) []BundleRequirement {
 	dest := bundleTruncateRunes(BundleMCPDestination(v), bundleMCPDestinationMaxRunes)
+	script := BundleMCPHasInstallScript(v)
+	if script {
+		// Named after the truncation so a long command cannot hide it.
+		dest += " and its install script"
+	}
 	req := func(detail string) BundleRequirement {
 		return BundleRequirement{Kind: BundleRequirementMCPCredential, AssetType: BundleAssetMCP, AssetID: v.ID, Detail: detail}
 	}
 	var out []BundleRequirement
+	if script {
+		out = append(out, req("installScript runs via sh -c in the run's sandbox with this server's environment (including its saved secrets) before the server starts: "+
+			bundleTruncateRunes(strings.TrimSpace(v.InstallScript), bundleMCPDestinationMaxRunes)))
+	}
 	if auth := strings.TrimSpace(v.AuthType); auth != "" {
 		detail := "authType " + bundleTruncateRunes(auth, bundleMCPCredentialPartRunes)
 		if kind := strings.TrimSpace(v.CredentialKind); kind != "" {
@@ -1781,6 +1895,13 @@ func bundleTruncateRunes(s string, n int) string {
 	}
 	r := []rune(s)
 	return string(r[:n]) + "…"
+}
+
+// BundleMCPHasInstallScript reports whether the runtime runs the server's
+// installScript (stdio servers only) with the server's environment.
+func BundleMCPHasInstallScript(v MCPServerDefinition) bool {
+	transport := strings.ToLower(strings.TrimSpace(v.Transport))
+	return (transport == "" || transport == "stdio") && strings.TrimSpace(v.InstallScript) != ""
 }
 
 // BundleMCPDestination is where the runtime sends an MCP server's headers,

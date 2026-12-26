@@ -1425,8 +1425,9 @@ function gateResultCardHTML(nr,nodeType,wf,node){
   if(script&&(!error||/(?:^|:\s*)exit status \d+\s*$/.test(error))){
     const output=(nr.outputTail||nr.output||'').trim();
     // Runs recorded before failed scripts stopped storing the "no stdout"
-    // summary would otherwise show that summary as the script's output.
-    if(output&&!/^# 脚本执行结果\n[\s\S]*- 标准输出：无$/.test(output)){
+    // summary would otherwise show that summary as the script's output. The
+    // server translates that summary for en/vi readers, so match all three.
+    if(output&&!/^# (?:脚本执行结果|Script result|Kết quả chạy tập lệnh)\n[\s\S]*- (?:标准输出：无|Standard output: None|Đầu ra chuẩn: không có)$/.test(output)){
       const tail=output.slice(-600).replace(/^[\uDC00-\uDFFF]/,'').split(/\r?\n/).slice(-5).join('\n');
       outputHTML=`<div class="node-error-detail"><strong>${lfT('脚本末尾输出','Last script output')}</strong><pre>${nr.outputTail||tail!==output?'…':''}${escapeHTML(tail)}</pre></div>`;
     }

@@ -21,6 +21,43 @@ type payloadRow struct {
 	Updated *time.Time `gorm:"column:updated_at"`
 }
 
+// payloadOneErr is payloadOne that tells a missing row (ok false, nil error)
+// from a failed read or an undecodable payload (an error).
+func payloadOneErr[T any](db *gorm.DB, table, id string) (T, bool, error) {
+	var zero T
+	var row payloadRow
+	err := db.Table(table).Where("id = ?", id).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return zero, false, nil
+	}
+	if err != nil {
+		return zero, false, fmt.Errorf("%s read: %w", table, err)
+	}
+	var item T
+	if err := json.Unmarshal(row.Payload, &item); err != nil {
+		return zero, false, fmt.Errorf("%s %q payload: %w", table, id, err)
+	}
+	return item, true, nil
+}
+
+// payloadListErr reads every row of a JSON payload table. A failed read is an
+// error (payloadList returns an empty list); undecodable rows are skipped as
+// payloadList does.
+func payloadListErr[T any](db *gorm.DB, table string) ([]T, error) {
+	var rows []payloadRow
+	if err := db.Table(table).Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("%s read: %w", table, err)
+	}
+	out := make([]T, 0, len(rows))
+	for _, row := range rows {
+		var item T
+		if json.Unmarshal(row.Payload, &item) == nil {
+			out = append(out, item)
+		}
+	}
+	return out, nil
+}
+
 // payloadOne reads a single JSON payload row by primary key.
 func payloadOne[T any](db *gorm.DB, table, id string) (T, bool) {
 	var zero T

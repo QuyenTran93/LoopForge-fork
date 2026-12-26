@@ -3366,8 +3366,8 @@ paths:
             checked from the file manifest before file contents are read),
             or over another bound an import enforces (code
             bundle_limit_exceeded, the message names the bound): more than
-            1000 assets or 2000 files, more than 1000 secrets or
-            requirements, an ID over 256 bytes, an asset name over 255
+            1000 assets or 2000 files, more than 20000 LOOP nodes and
+            edges in total, more than 1000 secrets or requirements, an ID over 256 bytes, an asset name over 255
             characters (or 1024 bytes), a LOOP node name over 1024 bytes, a
             skill or MCP file path over 512 characters (or 1024 bytes), an
             MCP authType or credentialKind over 128 bytes, an MCP URL over
@@ -3434,8 +3434,8 @@ paths:
         never imported. LOOPs and roles are sanitized again like on
         export (project credentials, approvers, notifications, runner
         bindings are dropped and listed in requirements). A bundle has at
-        most 1000 assets and 2000 files (binary and skill inline files), and
-        declares at most 1000 secrets and 1000 requirements; decisions and
+        most 1000 assets and 2000 files (binary and skill inline files),
+        20000 LOOP nodes and edges in total, and declares at most 1000 secrets and 1000 requirements; decisions and
         secrets at most 1000 entries each. Field bounds: asset, reference,
         LOOP node and decision newId IDs and secret refs up to 256 bytes;
         asset names up to 255 characters (and 1024 bytes); LOOP node names

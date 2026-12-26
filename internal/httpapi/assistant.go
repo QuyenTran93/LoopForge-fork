@@ -1562,7 +1562,10 @@ func validateAssistantTaskDraft(body json.RawMessage, projectID string) error {
 var assistantWriteOperations = func() map[string]application.Operation {
 	out := map[string]application.Operation{}
 	for _, op := range application.PublicOperations() {
-		if !op.ReadOnly {
+		// Tools hidden from the assistant (agentflowNoisyTool, such as
+		// bundles_import) cannot be proposed as drafts either: their bodies
+		// carry scopes the draft checks do not see (target.projectId).
+		if !op.ReadOnly && !agentflowNoisyTool(op.Name) {
 			out[op.Name] = op
 		}
 	}

@@ -56,7 +56,7 @@ func planImport(t *testing.T, s *Store, b domain.Bundle, decisions map[string]do
 	t.Helper()
 	opts := BundleTargetOptions{ProjectID: "pB", MCPScope: domain.BundleMCPScopeProject}
 	opts.MCPIDs = domain.BundleImportMCPIDs(b, decisions, opts.MCPScope, "pB")
-	state := s.BundleTargetState(domain.BundleImportCandidates(b, decisions), opts)
+	state := mustBundleTargetState(t, s, domain.BundleImportCandidates(b, decisions), opts)
 	for ref, asset := range state.Existing {
 		asset.Writable = true
 		state.Existing[ref] = asset
@@ -236,7 +236,7 @@ func TestImportBundleSharedLOOPNeedsSharedSandbox(t *testing.T) {
 	s := importTestStore(t)
 	b := importTestBundle(t, nil)
 	opts := BundleTargetOptions{ProjectID: "pB", Shared: true, MCPScope: domain.BundleMCPScopeProject}
-	state := s.BundleTargetState(domain.BundleImportCandidates(b, nil), opts)
+	state := mustBundleTargetState(t, s, domain.BundleImportCandidates(b, nil), opts)
 	state.SandboxProfileID = "skillhub-native" // a private sandbox
 	plan := domain.PlanBundleImport(b, state, nil, nil)
 	if !plan.OK || !plan.Writes.Agents[0].Def.Shared {
@@ -280,7 +280,7 @@ func TestBundleTargetStateReadsTarget(t *testing.T) {
 		{Type: "skill", ID: "s1"}, {Type: "skill", ID: "tpl-skill"}, {Type: "workflow", ID: "wf-b"}, {Type: "workflow", ID: "tpl-loop"},
 		{Type: "mcp", ID: "gh"}, {Type: "mcp", ID: "jira"},
 	}
-	state := s.BundleTargetState(refs, BundleTargetOptions{ProjectID: "pB", MCPScope: domain.BundleMCPScopeProject, UserID: 7, MCPIDs: map[string]string{"taken-id": "x", "mcp-gh-b": "gh", "free-id": "y", "mcp-tracker-b": "jira"}})
+	state := mustBundleTargetState(t, s, refs, BundleTargetOptions{ProjectID: "pB", MCPScope: domain.BundleMCPScopeProject, UserID: 7, MCPIDs: map[string]string{"taken-id": "x", "mcp-gh-b": "gh", "free-id": "y", "mcp-tracker-b": "jira"}})
 	if a := state.Existing[domain.BundleItemRef{Type: "agent", ID: "a1"}]; a.ProjectID != "pX" || state.Available[domain.BundleItemRef{Type: "agent", ID: "a1"}] {
 		t.Fatalf("agent of another project collides but is not available: %+v", a)
 	}
@@ -310,7 +310,7 @@ func TestBundleTargetStateReadsTarget(t *testing.T) {
 	if !state.Executors["mock"] || !state.Executors["claude"] {
 		t.Fatalf("executors = %v", state.Executors)
 	}
-	personal := s.BundleTargetState([]domain.BundleItemRef{{Type: "mcp", ID: "jira"}}, BundleTargetOptions{ProjectID: "pB", MCPScope: domain.BundleMCPScopePersonal, UserID: 7})
+	personal := mustBundleTargetState(t, s, []domain.BundleItemRef{{Type: "mcp", ID: "jira"}}, BundleTargetOptions{ProjectID: "pB", MCPScope: domain.BundleMCPScopePersonal, UserID: 7})
 	if personal.MCPOwner != "7" || personal.Existing[domain.BundleItemRef{Type: "mcp", ID: "jira"}].ID != "mcp-jira-me" {
 		t.Fatalf("personal = %+v", personal)
 	}
@@ -439,7 +439,7 @@ func TestBundleTargetStateMatchesMCPKeysNormalized(t *testing.T) {
 		t.Fatal(err)
 	}
 	ref := domain.BundleItemRef{Type: domain.BundleAssetMCP, ID: "Tracker"}
-	state := s.BundleTargetState([]domain.BundleItemRef{ref}, BundleTargetOptions{ProjectID: "pB", MCPScope: domain.BundleMCPScopeProject,
+	state := mustBundleTargetState(t, s, []domain.BundleItemRef{ref}, BundleTargetOptions{ProjectID: "pB", MCPScope: domain.BundleMCPScopeProject,
 		MCPIDs: map[string]string{"mcp-custom-tracker-project-pB": "Tracker"}})
 	if state.Existing[ref].ID != "mcp-custom-tracker-project-pB" || !state.Available[ref] {
 		t.Fatalf("existing = %+v available = %v", state.Existing[ref], state.Available[ref])

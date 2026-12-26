@@ -31,8 +31,9 @@ type BundleTargetOptions struct {
 
 // BundleTargetState reads what an import of refs would collide with or
 // resolve to in the target. Writable flags, executors and sandbox are left to
-// the caller.
-func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts BundleTargetOptions) domain.BundleTargetState {
+// the caller. A failed read is returned as an error: the planner would
+// otherwise take an unread asset for one that does not exist.
+func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts BundleTargetOptions) (domain.BundleTargetState, error) {
 	project := strings.TrimSpace(opts.ProjectID)
 	state := domain.BundleTargetState{
 		ProjectID: project, Shared: opts.Shared, MCPScope: opts.MCPScope, MCPOwner: project,
@@ -48,21 +49,38 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 		state.MCPOwnerUserID = opts.UserID
 	}
 	var servers []domain.MCPServerDefinition
-	templates := r.bundleTemplateIDs(refs)
+	serversRead := false
+	templates, err := r.bundleTemplateIDs(refs)
+	if err != nil {
+		return domain.BundleTargetState{}, err
+	}
 	for _, ref := range refs {
 		switch ref.Type {
 		case domain.BundleAssetWorkflow:
-			if v, ok := r.storedWorkflow(ref.ID); ok {
+			v, ok, err := payloadOneErr[domain.WorkflowDefinition](r.DB, "workflows", ref.ID)
+			if err != nil {
+				return domain.BundleTargetState{}, err
+			}
+			if ok {
+				v = normalizeWorkflowDefinition(v)
 				state.Existing[ref] = domain.BundleTargetAsset{ID: v.ID, ProjectID: v.ProjectID, Shared: v.Shared, Definition: v}
 			}
-			if _, ok := r.GenericTemplateByWorkflow(ref.ID); ok {
-				state.Reserved[ref] = true
+			generic, err := r.bundleGenericTemplateExists(ref.ID)
+			if err != nil {
+				return domain.BundleTargetState{}, err
 			}
-			if v, ok := r.Workflow(ref.ID); ok && (v.Generic || domain.CatalogVisible(v.ProjectID, v.Shared, project)) {
+			if generic {
+				// Workflow() resolves the template first; it is visible everywhere.
+				state.Reserved[ref], state.Available[ref] = true, true
+			} else if ok && domain.CatalogVisible(v.ProjectID, v.Shared, project) {
 				state.Available[ref] = true
 			}
 		case domain.BundleAssetAgent:
-			if v, ok := r.Agent(ref.ID); ok {
+			v, ok, err := payloadOneErr[domain.AgentDefinition](r.DB, "agents", ref.ID)
+			if err != nil {
+				return domain.BundleTargetState{}, err
+			}
+			if ok {
 				state.Existing[ref] = domain.BundleTargetAsset{ID: v.ID, ProjectID: v.ProjectID, Shared: v.Shared, Definition: v}
 				state.Available[ref] = domain.CatalogVisible(v.ProjectID, v.Shared, project)
 			}
@@ -70,7 +88,11 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 				state.Reserved[ref], state.TemplateIDs[ref] = true, id
 			}
 		case domain.BundleAssetRule:
-			if v, ok := r.Rule(ref.ID); ok {
+			v, ok, err := payloadOneErr[domain.RuleDefinition](r.DB, "rules", ref.ID)
+			if err != nil {
+				return domain.BundleTargetState{}, err
+			}
+			if ok {
 				state.Existing[ref] = domain.BundleTargetAsset{ID: v.ID, ProjectID: v.ProjectID, Shared: v.Shared, Definition: v}
 				state.Available[ref] = domain.CatalogVisible(v.ProjectID, v.Shared, project)
 			}
@@ -78,39 +100,87 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 				state.Reserved[ref], state.TemplateIDs[ref] = true, id
 			}
 		case domain.BundleAssetSkill:
-			if v, ok := r.Skill(ref.ID); ok {
-				state.Existing[ref] = domain.BundleTargetAsset{ID: v.ID, ProjectID: v.ProjectID, Shared: v.Shared, Definition: v,
-					FileBytes: r.SkillFileTotalBytes(v.ID)}
+			v, ok, err := payloadOneErr[domain.SkillDefinition](r.DB, "skills", ref.ID)
+			if err != nil {
+				return domain.BundleTargetState{}, err
+			}
+			if ok {
+				var size int64
+				if err := r.DB.Table("skill_files").Where("skill_id = ?", v.ID).
+					Select("COALESCE(SUM(size),0)").Scan(&size).Error; err != nil {
+					return domain.BundleTargetState{}, fmt.Errorf("skill_files read: %w", err)
+				}
+				state.Existing[ref] = domain.BundleTargetAsset{ID: v.ID, ProjectID: v.ProjectID, Shared: v.Shared, Definition: v, FileBytes: size}
 				state.Available[ref] = domain.CatalogVisible(v.ProjectID, v.Shared, project)
 			}
 			if id := templates[ref]; id != "" {
 				state.Reserved[ref], state.TemplateIDs[ref] = true, id
 			}
 		case domain.BundleAssetMCP:
-			if servers == nil {
-				servers = r.MCPServers()
+			if !serversRead {
+				if servers, err = payloadListErr[domain.MCPServerDefinition](r.DB, "mcp_servers"); err != nil {
+					return domain.BundleTargetState{}, err
+				}
+				for i := range servers {
+					servers[i].Scope = strings.TrimSpace(servers[i].Scope)
+				}
+				serversRead = true
 			}
-			r.bundleTargetMCP(&state, servers, ref, opts.UserID)
+			if err := r.bundleTargetMCP(&state, servers, ref, opts.UserID); err != nil {
+				return domain.BundleTargetState{}, err
+			}
 		}
 	}
 	for id, key := range opts.MCPIDs {
-		if v, ok := r.MCPServer(id); ok && (!bundleMCPInScope(v, state) || domain.MCPServerKey(v) != domain.NormalizeMCPKey(key)) {
+		v, ok, err := payloadOneErr[domain.MCPServerDefinition](r.DB, "mcp_servers", id)
+		if err != nil {
+			return domain.BundleTargetState{}, err
+		}
+		v.Scope = strings.TrimSpace(v.Scope)
+		if ok && (!bundleMCPInScope(v, state) || domain.MCPServerKey(v) != domain.NormalizeMCPKey(key)) {
 			state.MCPIDTaken[id] = true
 		}
 	}
 	for _, e := range BuiltInExecutors() {
 		state.Executors[e.ID] = true
 	}
-	for _, e := range r.Executors() {
+	executors, err := payloadListErr[domain.ExecutorDefinition](r.DB, "executors")
+	if err != nil {
+		return domain.BundleTargetState{}, err
+	}
+	for _, e := range executors {
 		state.Executors[e.ID] = true
 	}
-	return state
+	return state, nil
+}
+
+// bundleGenericTemplateExists reports whether a generic template has the
+// LOOP ID. As GenericTemplateByWorkflow, an undecodable template does not
+// count; a failed read is an error.
+func (r *CatalogRepo) bundleGenericTemplateExists(id string) (bool, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false, nil
+	}
+	var row genericTemplateRow
+	err := r.DB.Where("id = ?", id).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("generic template read: %w", err)
+	}
+	if len(row.Payload) == 0 {
+		return false, nil
+	}
+	_, err = decodeGenericTemplate(row.Payload)
+	return err == nil, nil
 }
 
 // bundleTargetMCP finds the server with the key in the target MCP scope
 // (lowest ID) and whether a role in the target project resolves the key at
 // run time (project, the caller's personal or a platform-wide server).
-func (r *CatalogRepo) bundleTargetMCP(state *domain.BundleTargetState, servers []domain.MCPServerDefinition, ref domain.BundleItemRef, userID int64) {
+func (r *CatalogRepo) bundleTargetMCP(state *domain.BundleTargetState, servers []domain.MCPServerDefinition, ref domain.BundleItemRef, userID int64) error {
 	// Keys compare normalized, as a role resolves them at run time.
 	key := domain.NormalizeMCPKey(ref.ID)
 	var found domain.MCPServerDefinition
@@ -135,20 +205,23 @@ func (r *CatalogRepo) bundleTargetMCP(state *domain.BundleTargetState, servers [
 		}
 	}
 	if found.ID != "" {
+		refs, err := r.MCPFileRefs(found.ID)
+		if err != nil {
+			return fmt.Errorf("mcp_files read: %w", err)
+		}
 		var size int64
-		if refs, err := r.MCPFileRefs(found.ID); err == nil {
-			for _, f := range refs {
-				size += f.Size
-			}
+		for _, f := range refs {
+			size += f.Size
 		}
 		state.Existing[ref] = domain.BundleTargetAsset{ID: found.ID, ProjectID: found.ProjectID, Definition: found, FileBytes: size}
 	}
+	return nil
 }
 
 // bundleTemplateIDs reads the generic templates once and maps the template
 // roles, rules and skills among refs to the template's own ID, which run-time
 // template lookups (GenericRuleByID and friends) match exactly.
-func (r *CatalogRepo) bundleTemplateIDs(refs []domain.BundleItemRef) map[domain.BundleItemRef]string {
+func (r *CatalogRepo) bundleTemplateIDs(refs []domain.BundleItemRef) (map[domain.BundleItemRef]string, error) {
 	out := map[domain.BundleItemRef]string{}
 	need := false
 	for _, ref := range refs {
@@ -158,7 +231,7 @@ func (r *CatalogRepo) bundleTemplateIDs(refs []domain.BundleItemRef) map[domain.
 		}
 	}
 	if !need {
-		return out
+		return out, nil
 	}
 	// IDs compare case-insensitively, like the ID columns.
 	ids := map[domain.BundleItemRef]string{}
@@ -173,7 +246,15 @@ func (r *CatalogRepo) bundleTemplateIDs(refs []domain.BundleItemRef) map[domain.
 			ids[key] = id // the first template wins, as in GenericRuleByID
 		}
 	}
-	for _, template := range r.GenericTemplates() {
+	var rows []genericTemplateRow
+	if err := r.DB.Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("generic templates read: %w", err)
+	}
+	for _, row := range rows {
+		template, err := decodeGenericTemplate(row.Payload)
+		if err != nil {
+			continue // skipped, as GenericTemplates does
+		}
 		for _, v := range template.Agents {
 			add(domain.BundleAssetAgent, v.ID)
 		}
@@ -191,7 +272,7 @@ func (r *CatalogRepo) bundleTemplateIDs(refs []domain.BundleItemRef) map[domain.
 			out[ref] = id
 		}
 	}
-	return out
+	return out, nil
 }
 
 func bundleMCPInScope(s domain.MCPServerDefinition, state domain.BundleTargetState) bool {

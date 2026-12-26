@@ -47,6 +47,12 @@ func (w englishErrorWriter) Write(p []byte) (int, error) {
 	if json.Unmarshal(p, &body) != nil || json.Unmarshal(body["error"], &message) != nil || !locale.ContainsHan(message) {
 		return w.ResponseWriter.Write(p)
 	}
+	// Bundle errors are written in English and may quote asset IDs and
+	// names in any script; replacing them would drop which asset failed.
+	var code string
+	if json.Unmarshal(body["code"], &code) == nil && strings.HasPrefix(code, "bundle_") {
+		return w.ResponseWriter.Write(p)
+	}
 	body["error"], _ = json.Marshal(englishErrorMessage(message, status))
 	out, err := json.Marshal(body)
 	if err != nil {

@@ -67,6 +67,9 @@ const (
 	BundleImportMaxFiles      = 2000
 	BundleImportMaxReferences = 5000
 	BundleImportMaxEntries    = 1000 // decisions and secrets
+	// BundleImportMaxWorkflowParts caps the nodes and edges of all LOOPs of a
+	// bundle together, so a small body cannot decode into millions of nodes.
+	BundleImportMaxWorkflowParts = 20000
 	// BundleImportMaxWarnings caps the secret-scan warnings of a plan; the
 	// last one says how many more were found.
 	BundleImportMaxWarnings = 100
@@ -296,12 +299,24 @@ func BundleLimitError(b Bundle) string {
 		return fmt.Sprintf("the bundle has more than %d assets", BundleImportMaxAssets)
 	case len(b.Files)+bundleInlineSkillFiles(a) > BundleImportMaxFiles, len(b.Manifest.Files) > BundleImportMaxFiles:
 		return fmt.Sprintf("the bundle has more than %d files", BundleImportMaxFiles)
+	case bundleWorkflowParts(a) > BundleImportMaxWorkflowParts:
+		return bundleWorkflowPartsMessage
 	case len(b.Manifest.Secrets) > BundleImportMaxEntries:
 		return fmt.Sprintf("the bundle declares more than %d secrets", BundleImportMaxEntries)
 	case len(b.Manifest.Requirements) > BundleImportMaxEntries:
 		return fmt.Sprintf("the bundle declares more than %d requirements", BundleImportMaxEntries)
 	}
 	return ""
+}
+
+var bundleWorkflowPartsMessage = fmt.Sprintf("the LOOPs of the bundle have more than %d nodes and edges in total", BundleImportMaxWorkflowParts)
+
+func bundleWorkflowParts(a BundleAssets) int {
+	n := 0
+	for _, wf := range a.Workflows {
+		n += len(wf.Nodes) + len(wf.Edges)
+	}
+	return n
 }
 
 func bundleInlineSkillFiles(a BundleAssets) int {
@@ -1411,6 +1426,7 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 			v.ProjectID, v.Shared = target, p.state.Shared
 			v.WorkflowIDs = bundleRuleWorkflowIDs(v)
 			old, _ := prev.(RuleDefinition)
+			p.noteUnshare(ref, overwrite, old.Shared)
 			if overwrite {
 				var dropped []string
 				v.WorkflowIDs, dropped = bundleKeepRuleBindings(v, old)
@@ -1429,12 +1445,18 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 			// written files, and only the market update flow sets a source.
 			v.FileRefs, v.Source = nil, nil
 			old, _ := prev.(SkillDefinition)
+			p.noteUnshare(ref, overwrite, old.Shared)
 			w.Skills = append(w.Skills, BundleImportWrite[SkillDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old, Files: files(ref)})
 		case AgentDefinition:
 			v.ProjectID, v.Shared = target, p.state.Shared
 			v.ExecutionRunnerID = "" // runner bindings are not portable
 			old, _ := prev.(AgentDefinition)
+			p.noteUnshare(ref, overwrite, old.Shared)
+			// The version counts the target's own saves, as a revision
+			// restore does: the source instance's number does not apply.
+			v.Version = 1
 			if overwrite {
+				v.Version = old.Version + 1
 				reqs = append(reqs, bundleAgentOverwriteDrops(to.ID, old)...)
 			}
 			w.Agents = append(w.Agents, BundleImportWrite[AgentDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old})
@@ -1457,12 +1479,26 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 		}
 		prev, overwrite := previous(ref)
 		old, _ := prev.(WorkflowDefinition)
+		p.noteUnshare(ref, overwrite, old.Shared)
 		if overwrite {
+			v.Owner = old.Owner // the target's maintainer stays in charge
 			reqs = append(reqs, bundleWorkflowOverwriteDrops(p.targets[ref], old)...)
 		}
 		w.Workflows = append(w.Workflows, BundleImportWrite[WorkflowDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old})
 	}
 	return w, reqs
+}
+
+// noteUnshare adds an item reason when an overwrite stops sharing a shared
+// target asset (target.shared is false).
+func (p *bundlePlanner) noteUnshare(ref BundleItemRef, overwrite, wasShared bool) {
+	if !overwrite || !wasShared || p.state.Shared {
+		return
+	}
+	if p.notes == nil {
+		p.notes = map[BundleItemRef][]string{}
+	}
+	p.notes[ref] = append(p.notes[ref], "the target asset is shared and the import does not share it, so overwriting stops sharing it with other projects; import with shared to keep it shared")
 }
 
 // bundleKeepRuleBindings keeps the target rule's LOOP bindings on an

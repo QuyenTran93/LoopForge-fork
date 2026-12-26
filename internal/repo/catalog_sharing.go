@@ -20,8 +20,13 @@ func (r *CatalogRepo) PutAgentWithSharing(v domain.AgentDefinition) error {
 
 // ShareAgent shares a stored agent through the same boundary as catalog saves.
 // Already-shared agents are reused without replaying their dependency writes.
+// The row is read FOR UPDATE (MySQL), so inside a transaction the whole
+// payload written back cannot undo a concurrent save.
 func (r *CatalogRepo) ShareAgent(id string) error {
-	v, ok := r.Agent(id)
+	v, ok, err := payloadOneErr[domain.AgentDefinition](r.locking(r.DB), "agents", id)
+	if err != nil {
+		return err
+	}
 	if !ok {
 		return fmt.Errorf("agent %q not found", id)
 	}
@@ -33,9 +38,13 @@ func (r *CatalogRepo) ShareAgent(id string) error {
 }
 
 // ShareAgentAssets is the existing catalog policy for direct agent bindings.
+// Each rule and skill is read FOR UPDATE (MySQL) before it is written back.
 func (r *CatalogRepo) ShareAgentAssets(agent domain.AgentDefinition) error {
 	for _, id := range agent.Rules {
-		item, ok := r.Rule(id)
+		item, ok, err := payloadOneErr[domain.RuleDefinition](r.locking(r.DB), "rules", id)
+		if err != nil {
+			return fmt.Errorf("share rule %q: %w", id, err)
+		}
 		if !ok || item.Shared || (item.ProjectID != "" && item.ProjectID != agent.ProjectID) {
 			continue
 		}
@@ -45,7 +54,10 @@ func (r *CatalogRepo) ShareAgentAssets(agent domain.AgentDefinition) error {
 		}
 	}
 	for _, id := range agent.Skills {
-		item, ok := r.Skill(id)
+		item, ok, err := payloadOneErr[domain.SkillDefinition](r.locking(r.DB), "skills", id)
+		if err != nil {
+			return fmt.Errorf("share skill %q: %w", id, err)
+		}
 		if !ok || item.Shared || (item.ProjectID != "" && item.ProjectID != agent.ProjectID) {
 			continue
 		}

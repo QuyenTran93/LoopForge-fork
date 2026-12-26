@@ -29,6 +29,26 @@ func (e *Engine) storedGraph() graphView {
 	}
 }
 
+// overlayGraph is storedGraph with roles and LOOPs that are about to be
+// written (a bundle import) used before the stored ones with the same IDs.
+func (e *Engine) overlayGraph(roles map[string]domain.AgentDefinition, workflows map[string]domain.WorkflowDefinition) graphView {
+	stored := e.storedGraph()
+	return graphView{
+		roles: func(wf domain.WorkflowDefinition, id string) (domain.AgentDefinition, bool) {
+			if role, ok := roles[id]; ok && !domain.IsPreviewBuildAgent(id) {
+				return role, true
+			}
+			return stored.roles(wf, id)
+		},
+		workflows: func(id string) (domain.WorkflowDefinition, bool) {
+			if wf, ok := workflows[id]; ok {
+				return wf, true
+			}
+			return stored.workflows(id)
+		},
+	}
+}
+
 // nestedLOOPVisible follows the project catalog: a LOOP node may run its own
 // project's LOOPs, shared LOOPs and generic templates.
 func nestedLOOPVisible(wf domain.WorkflowDefinition, projectID string) bool {
@@ -89,7 +109,10 @@ func nodeRunnerBinding(wf domain.WorkflowDefinition, node domain.WorkflowNode, p
 // The parent and any nested LOOPs share one checkout, so all bindings in the
 // graph must agree.
 func (e *Engine) workflowRunnerBinding(wf domain.WorkflowDefinition, projectID string) (workflowRunnerBinding, error) {
-	view := e.storedGraph()
+	return e.workflowRunnerBindingIn(wf, projectID, e.storedGraph())
+}
+
+func (e *Engine) workflowRunnerBindingIn(wf domain.WorkflowDefinition, projectID string, view graphView) (workflowRunnerBinding, error) {
 	var binding workflowRunnerBinding
 	err := e.walkWorkflowGraph(wf, projectID, view, func(wf domain.WorkflowDefinition, node domain.WorkflowNode) error {
 		runnerID := nodeRunnerBinding(wf, node, projectID, view)
@@ -120,6 +143,17 @@ func workflowStepLabel(wf domain.WorkflowDefinition, node domain.WorkflowNode) s
 // this one as a nested LOOP are checked when they start. Machines that never
 // reported their CLIs are checked again at start.
 func (e *Engine) ValidateWorkflowRunnerBinding(wf domain.WorkflowDefinition) error {
+	return e.validateWorkflowRunnerBindingIn(wf, e.storedGraph())
+}
+
+// ValidateWorkflowRunnerBindingWith is ValidateWorkflowRunnerBinding for a
+// LOOP saved together with roles and LOOPs that are not stored yet (a bundle
+// import): those are used before the stored ones with the same IDs.
+func (e *Engine) ValidateWorkflowRunnerBindingWith(wf domain.WorkflowDefinition, roles map[string]domain.AgentDefinition, workflows map[string]domain.WorkflowDefinition) error {
+	return e.validateWorkflowRunnerBindingIn(wf, e.overlayGraph(roles, workflows))
+}
+
+func (e *Engine) validateWorkflowRunnerBindingIn(wf domain.WorkflowDefinition, view graphView) error {
 	projectID := strings.TrimSpace(wf.ProjectID)
 	if projectID == "" {
 		return nil
@@ -128,7 +162,7 @@ func (e *Engine) ValidateWorkflowRunnerBinding(wf domain.WorkflowDefinition) err
 	if attached, err := domain.AttachPreviewBuild(wf); err == nil {
 		wf = attached
 	}
-	binding, err := e.workflowRunnerBinding(wf, projectID)
+	binding, err := e.workflowRunnerBindingIn(wf, projectID, view)
 	if err != nil || binding.runnerID == "" {
 		return err
 	}
@@ -137,7 +171,7 @@ func (e *Engine) ValidateWorkflowRunnerBinding(wf domain.WorkflowDefinition) err
 		return nil
 	}
 	noCLI := len(RunnerEnabledCLIs(runner)) == 0
-	return e.walkRunnerAgentSteps(wf, projectID, func(step string, ex domain.ExecutorDefinition, followsDefault bool) error {
+	return e.walkRunnerAgentStepsIn(wf, projectID, view, func(step string, ex domain.ExecutorDefinition, followsDefault bool) error {
 		if followsDefault {
 			if noCLI {
 				return runnerWithoutCLIError(step, runner)
@@ -152,7 +186,10 @@ func (e *Engine) ValidateWorkflowRunnerBinding(wf domain.WorkflowDefinition) err
 // names. followsDefault reports a step that takes the responsible user's
 // default executor instead; ex is empty for it.
 func (e *Engine) walkRunnerAgentSteps(wf domain.WorkflowDefinition, projectID string, visit func(step string, ex domain.ExecutorDefinition, followsDefault bool) error) error {
-	view := e.storedGraph()
+	return e.walkRunnerAgentStepsIn(wf, projectID, e.storedGraph(), visit)
+}
+
+func (e *Engine) walkRunnerAgentStepsIn(wf domain.WorkflowDefinition, projectID string, view graphView, visit func(step string, ex domain.ExecutorDefinition, followsDefault bool) error) error {
 	roleIDs := make(map[string]map[string]bool)
 	return e.walkWorkflowGraph(wf, projectID, view, func(current domain.WorkflowDefinition, node domain.WorkflowNode) error {
 		if node.Type != "agent" {

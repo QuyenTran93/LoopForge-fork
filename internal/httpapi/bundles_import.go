@@ -437,7 +437,11 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context, importRelease *func())
 		bundleError(c, http.StatusBadRequest, bundleInvalid(fmt.Sprintf("the bundle references more than %d assets", domain.BundleImportMaxReferences)))
 		return req, domain.BundleImportPlan{}, false
 	}
-	state := h.repo.BundleTargetState(refs, opts)
+	state, err := h.repo.BundleTargetState(refs, opts)
+	if err != nil {
+		h.respondBundleImportError(c, err) // 500 bundle_import_failed
+		return req, domain.BundleImportPlan{}, false
+	}
 	unshare := bundleUnshareGuard{h: h}
 	for ref, asset := range state.Existing {
 		asset.Writable = h.bundleAssetWritable(c, ref, asset)
@@ -566,8 +570,10 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 		}
 	}
 	loops := map[string]bool{}
+	planned := map[string]domain.WorkflowDefinition{}
 	for _, wf := range w.Workflows {
 		loops[wf.Def.ID] = true
+		planned[wf.Def.ID] = wf.Def
 	}
 	// The archive guard of a LOOP save sees the LOOPs as they will be after
 	// the import: the planned LOOPs replace the stored ones with their IDs.
@@ -587,6 +593,15 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 		if err := h.bundleWorkflowCheck(item.Def, agents, state.SandboxError == ""); err != nil {
 			invalid[item.Ref] = err.Error()
 			continue
+		}
+		// The runner-binding check of a LOOP save, with the planned roles
+		// and LOOPs in place of the stored ones: the steps of the run graph
+		// must agree on one machine that offers their CLIs.
+		if h.engine != nil && !item.Def.Generic && item.Def.Status != "archived" {
+			if err := h.engine.ValidateWorkflowRunnerBindingWith(item.Def, agents, planned); err != nil {
+				invalid[item.Ref] = err.Error()
+				continue
+			}
 		}
 		if item.Def.Status != "archived" {
 			continue

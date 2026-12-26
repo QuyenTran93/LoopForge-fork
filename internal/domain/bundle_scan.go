@@ -19,7 +19,10 @@ type BundleShape struct {
 	// (bundleScanKey).
 	Assets map[string]int
 	// InlineFiles counts the inline files of skills (SkillDefinition.Files).
-	InlineFiles    int
+	InlineFiles int
+	// WorkflowParts counts the nodes and edges of all LOOPs
+	// (assets.workflows[].nodes and .edges).
+	WorkflowParts  int
 	Files          int // keys of Bundle.Files
 	ManifestAssets int
 	ManifestFiles  int
@@ -48,6 +51,8 @@ func (s BundleShape) LimitError() string {
 		return fmt.Sprintf("the bundle has more than %d assets", BundleImportMaxAssets)
 	case s.Files+s.InlineFiles > BundleImportMaxFiles, s.ManifestFiles > BundleImportMaxFiles:
 		return fmt.Sprintf("the bundle has more than %d files", BundleImportMaxFiles)
+	case s.WorkflowParts > BundleImportMaxWorkflowParts:
+		return bundleWorkflowPartsMessage
 	case s.Secrets > BundleImportMaxEntries:
 		return fmt.Sprintf("the bundle declares more than %d secrets", BundleImportMaxEntries)
 	case s.Requirements > BundleImportMaxEntries:
@@ -118,6 +123,8 @@ func scanBundleValue(dec *json.Decoder, s *BundleShape, path []string, depth int
 			switch {
 			case len(path) == 2 && path[0] == "assets":
 				s.Assets[path[1]]++
+			case len(path) == 4 && path[0] == "assets" && path[1] == "workflows" && (path[3] == "nodes" || path[3] == "edges"):
+				s.WorkflowParts++
 			case len(path) == 2 && path[0] == "manifest":
 				switch path[1] {
 				case "assets":
@@ -141,7 +148,7 @@ func scanBundleValue(dec *json.Decoder, s *BundleShape, path []string, depth int
 
 // bundleScanKeys are the field names the scan counts under, in the form
 // BundleShape uses.
-var bundleScanKeys = []string{"assets", "agents", "workflows", "rules", "skills", "mcpservers", "manifest", "files", "secrets", "requirements"}
+var bundleScanKeys = []string{"assets", "agents", "workflows", "rules", "skills", "mcpservers", "manifest", "files", "secrets", "requirements", "nodes", "edges"}
 
 // bundleScanKey maps an object key to the field encoding/json would decode it
 // into. encoding/json matches field names with Unicode case folding (as

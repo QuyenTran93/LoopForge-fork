@@ -613,9 +613,20 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 			invalid[item.Ref] = reason
 		}
 	}
-	for _, item := range w.Rules {
-		if err := bundleRuleBindingsCheck(h.repo, item.Def, loops); err != nil {
-			invalid[item.Ref] = err.Error()
+	if len(w.Rules) > 0 {
+		// One batched read of every bound LOOP, not a lookup per binding.
+		var ids []string
+		for _, item := range w.Rules {
+			ids = append(ids, item.Def.WorkflowIDs...)
+		}
+		bound, err := h.repo.WorkflowsByIDs(ids)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range w.Rules {
+			if err := repo.RuleWorkflowBindingsError(item.Def, loops, bound, item.Previous.WorkflowIDs); err != nil {
+				invalid[item.Ref] = err.Error()
+			}
 		}
 	}
 	for _, item := range w.MCPServers {
@@ -689,25 +700,6 @@ func (h *bundleHandlers) bundleWorkflowCheck(def domain.WorkflowDefinition, agen
 		stored.Nodes = append(stored.Nodes, node)
 	}
 	return h.repo.ValidateWorkflowAgentScopes(stored)
-}
-
-// bundleRuleBindingsCheck is the rule save check (normalizeGlobalRule) for an
-// imported rule: each bound LOOP is one the import writes into the rule's
-// project, or a stored LOOP the project can run.
-func bundleRuleBindingsCheck(st *repo.Store, v domain.RuleDefinition, loops map[string]bool) error {
-	for _, id := range v.WorkflowIDs {
-		if loops[id] {
-			continue
-		}
-		wf, ok := st.Workflow(id)
-		if !ok {
-			return fmt.Errorf("LOOP %q does not exist in the target", id)
-		}
-		if !wf.Generic && wf.ProjectID != v.ProjectID && !wf.Shared {
-			return fmt.Errorf("LOOP %q is not in the target project and is not shared", id)
-		}
-	}
-	return nil
 }
 
 // bundleBuiltInOrDefaultExecutor reports whether a role uses a built-in CLI
@@ -931,7 +923,18 @@ func (h *bundleHandlers) bundleAssetWritable(c *gin.Context, ref domain.BundleIt
 	if strings.TrimSpace(asset.ProjectID) == "" {
 		return !authRequired() || h.isPlatformAdmin(c.Request)
 	}
-	return h.bundleProjectWritable(c, asset.ProjectID)
+	if !h.bundleProjectWritable(c, asset.ProjectID) {
+		return false
+	}
+	// An overwrite drops the LOOP's notifications (they are not exported):
+	// like a LOOP save that removes them, it needs notification rights.
+	if wf, ok := asset.Definition.(domain.WorkflowDefinition); ok && workflowHasNotifications(wf) &&
+		h.catalog != nil && h.catalog.notifications != nil {
+		if status, _ := h.catalog.notifications.accessDenied(c, asset.ProjectID, true); status != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // bundleImportSandbox sets the sandbox imported LOOPs use, with the LOOP

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -217,6 +218,21 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 	if err := bundleImportProjectError(w); err != nil {
 		return result, err
 	}
+	// The transaction locks every target row it writes, so two imports (or
+	// an import and a save) can deadlock on MySQL; the victim was rolled
+	// back whole and is rerun (RetryDeadlock retries only error 1213).
+	err := RetryDeadlock(func() error {
+		return r.importBundleTx(w, &result)
+	})
+	if err != nil {
+		return domain.BundleImportResult{}, err
+	}
+	return result, nil
+}
+
+// importBundleTx is one attempt of ImportBundle; result is reset by it.
+func (r *CatalogRepo) importBundleTx(w domain.BundleImportWrites, resultOut *domain.BundleImportResult) error {
+	var result domain.BundleImportResult
 	err := r.DB.Transaction(func(tx *gorm.DB) error {
 		catalog := *r
 		catalog.deps = &deps{DB: tx}
@@ -326,17 +342,13 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 			}
 		}
 		// Rule LOOP bindings resolve once every LOOP of the bundle is written.
-		for _, item := range w.Rules {
-			if err := catalog.ValidateRuleWorkflowBindings(item.Def); err != nil {
-				return bundleInvalidWrite(item.Ref, err)
-			}
-		}
-		return nil
+		return catalog.validateBundleRuleBindings(w.Rules)
 	})
 	if err != nil {
-		return domain.BundleImportResult{}, err
+		return err
 	}
-	return result, nil
+	*resultOut = result
+	return nil
 }
 
 // bundleImportProjectError refuses roles, rules, skills and LOOPs without a
@@ -542,19 +554,102 @@ func (r *CatalogRepo) archivedMCPFiles(id string) ([]bundleRevisionFile, error) 
 // only a global rule keeps them, and each must be a LOOP the rule's project
 // can run (its own, a shared LOOP or a generic template).
 func (r *CatalogRepo) ValidateRuleWorkflowBindings(v domain.RuleDefinition) error {
+	loops, err := r.WorkflowsByIDs(v.WorkflowIDs)
+	if err != nil {
+		return err
+	}
+	return RuleWorkflowBindingsError(v, nil, loops, nil)
+}
+
+// RuleWorkflowBindingsError checks the LOOP bindings of rule v against loops
+// (WorkflowsByIDs of every bound ID). IDs in pending are LOOPs the import
+// writes into the rule's project; IDs in kept are bindings the target rule
+// already had, kept by an overwrite and not re-checked: the import does not
+// add them, so a LOOP since deleted or unshared does not fail the import.
+func RuleWorkflowBindingsError(v domain.RuleDefinition, pending map[string]bool, loops map[string]domain.WorkflowDefinition, kept []string) error {
 	if !v.Global {
 		if len(v.WorkflowIDs) > 0 {
 			return errors.New("only a global rule can bind LOOPs")
 		}
 		return nil
 	}
-	for _, id := range v.WorkflowIDs {
-		wf, ok := r.Workflow(strings.TrimSpace(id))
+	keep := map[string]bool{}
+	for _, id := range kept {
+		keep[strings.TrimSpace(id)] = true
+	}
+	for _, raw := range v.WorkflowIDs {
+		id := strings.TrimSpace(raw)
+		if pending[id] || keep[id] {
+			continue
+		}
+		wf, ok := loops[id]
 		if !ok {
-			return fmt.Errorf("LOOP %q does not exist", id)
+			return fmt.Errorf("LOOP %q does not exist", raw)
 		}
 		if !wf.Generic && wf.ProjectID != v.ProjectID && !wf.Shared {
-			return fmt.Errorf("LOOP %q is not in the rule's project and is not shared", id)
+			return fmt.Errorf("LOOP %q is not in the rule's project and is not shared", raw)
+		}
+	}
+	return nil
+}
+
+// WorkflowsByIDs reads the LOOPs with the given IDs in one pass: generic
+// templates once and stored LOOPs with batched IN queries, instead of a
+// Workflow lookup per ID. Missing IDs are absent from the map.
+func (r *CatalogRepo) WorkflowsByIDs(ids []string) (map[string]domain.WorkflowDefinition, error) {
+	out := map[string]domain.WorkflowDefinition{}
+	want := map[string]bool{}
+	for _, raw := range ids {
+		if id := strings.TrimSpace(raw); id != "" {
+			want[id] = true
+		}
+	}
+	if len(want) == 0 {
+		return out, nil
+	}
+	for _, wf := range r.GenericWorkflows() {
+		if want[wf.ID] {
+			out[wf.ID] = wf
+		}
+	}
+	stored := make([]string, 0, len(want))
+	for id := range want {
+		if _, generic := out[id]; !generic {
+			stored = append(stored, id)
+		}
+	}
+	sort.Strings(stored)
+	for start := 0; start < len(stored); start += 500 {
+		end := min(start+500, len(stored))
+		var rows []payloadRow
+		if err := r.DB.Table("workflows").Where("id IN ?", stored[start:end]).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			var wf domain.WorkflowDefinition
+			if json.Unmarshal(row.Payload, &wf) == nil {
+				out[row.ID] = normalizeWorkflowDefinition(wf)
+			}
+		}
+	}
+	return out, nil
+}
+
+// validateBundleRuleBindings runs the rule binding check on every imported
+// rule with one read of all bound LOOPs, not a query per binding while the
+// transaction holds its locks.
+func (r *CatalogRepo) validateBundleRuleBindings(rules []domain.BundleImportWrite[domain.RuleDefinition]) error {
+	var ids []string
+	for _, item := range rules {
+		ids = append(ids, item.Def.WorkflowIDs...)
+	}
+	loops, err := r.WorkflowsByIDs(ids)
+	if err != nil {
+		return err
+	}
+	for _, item := range rules {
+		if err := RuleWorkflowBindingsError(item.Def, nil, loops, item.Previous.WorkflowIDs); err != nil {
+			return bundleInvalidWrite(item.Ref, err)
 		}
 	}
 	return nil

@@ -8,6 +8,7 @@ import (
 	goruntime "runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"agentflow/internal/domain"
 	"agentflow/internal/repo"
@@ -120,7 +121,8 @@ func TestBundleRoundTripLOOPRunsInEmptyProject(t *testing.T) {
 	run, err := env.e.StartWithExecutionContext("wf-rt-b", "round trip", domain.RepositoryContext{}, domain.TelemetryContext{ProjectID: "proj-rt-b"})
 	must(err)
 	t.Cleanup(func() { _ = env.e.Cancel(run.ID) })
-	final := waitRunStatus(t, env.s, run.ID, "succeeded")
+	// Two sandboxed nodes run in sequence: give slow or -race CI time.
+	final := waitRunStatusWithin(t, env.s, run.ID, "succeeded", 90*time.Second)
 	for _, id := range []string{"dev", "qa"} {
 		if node := final.Nodes[id]; node == nil || node.Status != "succeeded" {
 			t.Fatalf("node %s = %+v", id, node)

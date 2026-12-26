@@ -583,6 +583,7 @@ func remapBundleRefs(a BundleAssets, remap func(t, id string) string, ids bool) 
 		}
 		agent.Rules = list(BundleAssetRule, agent.Rules)
 		agent.Skills = list(BundleAssetSkill, agent.Skills)
+		remapBundleHookMatchers(agent, remap)
 		agent.MCPServers = list(BundleAssetMCP, agent.MCPServers)
 	}
 	for i := range out.Rules {
@@ -602,6 +603,41 @@ func remapBundleRefs(a BundleAssets, remap func(t, id string) string, ids bool) 
 		out.MCPServers[i].ID, out.MCPServers[i].Key = key, key
 	}
 	return out
+}
+
+// remapBundleHookMatchers rewrites the MCP tool names in the role's hook
+// matchers (mcp__<key>__<tool>) for every MCP server of the role whose key
+// the remap changes, so a renamed MCP keeps matching its hooks. All keys are
+// replaced in one pass, so a swap of two keys does not chain.
+func remapBundleHookMatchers(agent *AgentDefinition, remap func(t, id string) string) {
+	if len(agent.Hooks) == 0 {
+		return
+	}
+	var pairs []string
+	seen := map[string]bool{}
+	for _, raw := range agent.MCPServers {
+		from := strings.TrimSpace(raw)
+		to := remap(BundleAssetMCP, raw)
+		if from == "" || to == "" {
+			continue
+		}
+		for _, old := range []string{from, NormalizeMCPKey(from)} {
+			if old == "" || old == to || seen[old] {
+				continue
+			}
+			seen[old] = true
+			pairs = append(pairs, "mcp__"+old+"__", "mcp__"+to+"__")
+		}
+	}
+	if len(pairs) == 0 {
+		return
+	}
+	replacer := strings.NewReplacer(pairs...)
+	for i := range agent.Hooks {
+		if m := agent.Hooks[i].Matcher; strings.Contains(m, "mcp__") {
+			agent.Hooks[i].Matcher = replacer.Replace(m)
+		}
+	}
 }
 
 // BundleSecretBindings indexes the manifest secrets by ref. A ref declared
@@ -732,6 +768,9 @@ type bundlePlanner struct {
 	bindings  map[string]BundleSecretRef
 	dupRefs   map[string]bool
 	secrets   map[string]string
+	// notes are reasons writes adds to an item after classification (an
+	// overwrite that drops target settings the bundle cannot carry).
+	notes map[BundleItemRef][]string
 }
 
 // PlanBundleImport classifies every asset of a verified bundle against the
@@ -799,6 +838,10 @@ func PlanBundleImportWithWarnings(b Bundle, state BundleTargetState, decisions m
 		plan.Requirements = append(plan.Requirements, req)
 	}
 	plan.Writes, plan.Requirements = p.writes(refs, secrets, plan.Requirements)
+	for i := range plan.Items {
+		ref := BundleItemRef{plan.Items[i].Type, plan.Items[i].ID}
+		plan.Items[i].Reasons = append(plan.Items[i].Reasons, p.notes[ref]...)
+	}
 	plan.Warnings = append(plan.Warnings, warnings...)
 	capPlanText(&plan)
 	return plan
@@ -1368,6 +1411,17 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 			v.ProjectID, v.Shared = target, p.state.Shared
 			v.WorkflowIDs = bundleRuleWorkflowIDs(v)
 			old, _ := prev.(RuleDefinition)
+			if overwrite {
+				var dropped []string
+				v.WorkflowIDs, dropped = bundleKeepRuleBindings(v, old)
+				if len(dropped) > 0 {
+					if p.notes == nil {
+						p.notes = map[BundleItemRef][]string{}
+					}
+					p.notes[ref] = append(p.notes[ref], fmt.Sprintf("the bundle rule is not global, so overwriting removes the target's LOOP bindings (%s); bind them again after the import",
+						strings.Join(dropped, ", ")))
+				}
+			}
 			w.Rules = append(w.Rules, BundleImportWrite[RuleDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old})
 		case SkillDefinition:
 			v.ProjectID, v.Shared = target, p.state.Shared
@@ -1380,6 +1434,9 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 			v.ProjectID, v.Shared = target, p.state.Shared
 			v.ExecutionRunnerID = "" // runner bindings are not portable
 			old, _ := prev.(AgentDefinition)
+			if overwrite {
+				reqs = append(reqs, bundleAgentOverwriteDrops(to.ID, old)...)
+			}
 			w.Agents = append(w.Agents, BundleImportWrite[AgentDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old})
 		}
 	}
@@ -1400,9 +1457,79 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 		}
 		prev, overwrite := previous(ref)
 		old, _ := prev.(WorkflowDefinition)
+		if overwrite {
+			reqs = append(reqs, bundleWorkflowOverwriteDrops(p.targets[ref], old)...)
+		}
 		w.Workflows = append(w.Workflows, BundleImportWrite[WorkflowDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old})
 	}
 	return w, reqs
+}
+
+// bundleKeepRuleBindings keeps the target rule's LOOP bindings on an
+// overwrite: the export only carries bindings to LOOPs inside the bundle, so
+// replacing them would silently unbind the target's own LOOPs. A global
+// bundle rule gets the union (bundle bindings first); a non-global one cannot
+// bind LOOPs, so the target's bindings are returned as dropped for the
+// preview to report.
+func bundleKeepRuleBindings(v, old RuleDefinition) (ids, dropped []string) {
+	oldIDs := bundleRuleWorkflowIDs(old)
+	if !v.Global {
+		return v.WorkflowIDs, oldIDs
+	}
+	ids = slices.Clone(v.WorkflowIDs)
+	seen := map[string]bool{}
+	for _, id := range ids {
+		seen[id] = true
+	}
+	for _, id := range oldIDs {
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// bundleWorkflowOverwriteDrops lists the target LOOP's own settings that an
+// overwrite removes because the export never carries them (approvers,
+// notifications, project credentials, knowledge and runner bindings), so the
+// preview shows what has to be configured again.
+func bundleWorkflowOverwriteDrops(targetID string, old WorkflowDefinition) []BundleRequirement {
+	req := func(kind, detail string) BundleRequirement {
+		return BundleRequirement{Kind: kind, AssetType: BundleAssetWorkflow, AssetID: targetID, Detail: "overwrite removes the target's " + detail}
+	}
+	var reqs []BundleRequirement
+	if len(old.Notifications) > 0 {
+		reqs = append(reqs, req(BundleRequirementNotifications, fmt.Sprintf("%d LOOP completion notification(s)", len(old.Notifications))))
+	}
+	if n := len(old.ProjectCredentialIDs); n > 0 {
+		reqs = append(reqs, req(BundleRequirementProjectCredential, fmt.Sprintf("%d project credential binding(s)", n)))
+	}
+	for _, node := range old.Nodes {
+		if node.Approvers != nil && len(node.Approvers.UserIDs) > 0 {
+			reqs = append(reqs, req(BundleRequirementApprovers, fmt.Sprintf("node %s: %d designated approver(s)", node.ID, len(node.Approvers.UserIDs))))
+		}
+		if len(node.Notifications) > 0 {
+			reqs = append(reqs, req(BundleRequirementNotifications, fmt.Sprintf("node %s: %d notification(s)", node.ID, len(node.Notifications))))
+		}
+		if len(node.KnowledgeRefs) > 0 {
+			reqs = append(reqs, req(BundleRequirementKnowledge, fmt.Sprintf("node %s: %d knowledge reference(s)", node.ID, len(node.KnowledgeRefs))))
+		}
+		if strings.TrimSpace(node.ExecutionRunnerID) != "" {
+			reqs = append(reqs, req(BundleRequirementExecutor, "node "+node.ID+": runner binding"))
+		}
+	}
+	return reqs
+}
+
+// bundleAgentOverwriteDrops is bundleWorkflowOverwriteDrops for a role: its
+// runner binding is not portable, so an overwrite clears it.
+func bundleAgentOverwriteDrops(targetID string, old AgentDefinition) []BundleRequirement {
+	if strings.TrimSpace(old.ExecutionRunnerID) == "" {
+		return nil
+	}
+	return []BundleRequirement{{Kind: BundleRequirementExecutor, AssetType: BundleAssetAgent, AssetID: targetID,
+		Detail: "overwrite removes the target's runner binding"}}
 }
 
 // bundleAssetsBySource indexes the remapped assets by the bundle ref of the

@@ -25,34 +25,42 @@ type notificationHandlers struct {
 }
 
 func (h *notificationHandlers) access(c *gin.Context, projectID string, write bool) bool {
+	status, msg := h.accessDenied(c, projectID, write)
+	if status != 0 {
+		c.JSON(status, gin.H{"error": msg})
+		return false
+	}
+	return true
+}
+
+// accessDenied is access without writing a response: it returns the status
+// and message access would answer, or 0 when the caller has access.
+func (h *notificationHandlers) accessDenied(c *gin.Context, projectID string, write bool) (int, string) {
 	project, ok := h.repo.Project(projectID)
 	if !ok {
-		c.JSON(404, gin.H{"error": "Project does not exist"})
-		return false
+		return 404, "Project does not exist"
 	}
 	user, authenticated := h.requestUser(c.Request, true)
 	if !authenticated || user == nil {
 		if !authRequired() {
-			return true
+			return 0, ""
 		}
-		c.JSON(401, gin.H{"error": "Please log in first"})
-		return false
+		return 401, "Please log in first"
 	}
 	if h.isPlatformAdmin(c.Request) || project.OwnerID == user.ID || (!write && project.OwnerID == 0 && len(project.Members) == 0) {
-		return true
+		return 0, ""
 	}
 	for _, member := range project.Members {
 		if member.UserID == user.ID && (!write || !strings.EqualFold(strings.TrimSpace(member.Role), "viewer")) {
-			return true
+			return 0, ""
 		}
 	}
 	if !write {
-		c.JSON(404, gin.H{"error": projectNotFoundMessage})
-		return false
+		return 404, projectNotFoundMessage
 	}
-	c.JSON(403, gin.H{"error": "You do not have notification management rights for this project"})
-	return false
+	return 403, "You do not have notification management rights for this project"
 }
+
 func (h *notificationHandlers) managed(c *gin.Context, bot domain.NotificationBot) bool {
 	if !h.access(c, bot.ProjectID, true) {
 		return false

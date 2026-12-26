@@ -42,17 +42,24 @@
           // the attributes of a [Global] interface on the instance, as
           // browsers do), or else of one of its prototypes; the wrapper goes
           // on the instance and the original is put back afterwards.
-          "(function(){var q=[],done=false,t=0,A=self.addEventListener,own=Object.getOwnPropertyDescriptor(self,'onmessage'),od=own||null,p=Object.getPrototypeOf(self);" +
+          // Held messages are dispatched one per task, as the browser
+          // dispatches real ones, so a module that awaits a message (with a
+          // once listener or a promise) resumes and registers its next
+          // listener before the following message comes. Messages that
+          // arrive while the queue drains join its end, keeping the order.
+          "(function(){var q=[],done=false,going=false,replay=false,t=0,A=self.addEventListener,own=Object.getOwnPropertyDescriptor(self,'onmessage'),od=own||null,p=Object.getPrototypeOf(self);" +
           "while(!od&&p&&!(od=Object.getOwnPropertyDescriptor(p,'onmessage')))p=Object.getPrototypeOf(p);" +
           "if(od&&(!od.set||!od.get||(own&&!own.configurable)))od=null;" +
-          "function h(e){if(done)return;e.stopImmediatePropagation();q.push(e)}" +
+          "function h(e){if(done||replay)return;e.stopImmediatePropagation();q.push(e)}" +
           "A.call(self,'message',h);" +
-          "function soon(){if(!done&&!t)t=setTimeout(flush,0)}" +
+          "function soon(){if(!going&&!t)t=setTimeout(flush,0)}" +
           "self.addEventListener=function(y){var r=A.apply(this==null?self:this,arguments);if(String(y)==='message'&&(this==null||this===self))soon();return r};" +
           "if(od)Object.defineProperty(self,'onmessage',{configurable:true,enumerable:od.enumerable,get:function(){return od.get.call(self)},set:function(v){od.set.call(self,v);if(v)soon()}});" +
-          "function flush(){if(done)return;done=true;if(t)clearTimeout(t);self.removeEventListener('message',h);self.addEventListener=A;if(od){if(own)Object.defineProperty(self,'onmessage',own);else delete self.onmessage}" +
-          "var l=q;q=[];for(var k=0;k<l.length;k++){var e=l[k];" +
-          "self.dispatchEvent(new MessageEvent('message',{data:e.data,origin:e.origin,lastEventId:e.lastEventId,source:e.source,ports:e.ports?Array.prototype.slice.call(e.ports):[]}))}}" +
+          "function flush(){if(going)return;going=true;if(t)clearTimeout(t);self.addEventListener=A;if(od){if(own)Object.defineProperty(self,'onmessage',own);else delete self.onmessage}step()}" +
+          "function step(){var e=q.shift();if(e){replay=true;try{" +
+          "self.dispatchEvent(new MessageEvent('message',{data:e.data,origin:e.origin,lastEventId:e.lastEventId,source:e.source,ports:e.ports?Array.prototype.slice.call(e.ports):[]}))" +
+          "}finally{replay=false}}" +
+          "if(q.length)setTimeout(step,0);else{done=true;self.removeEventListener('message',h)}}" +
           "import(" + s + ").then(flush,function(e){flush();setTimeout(function(){throw e})})})();"
         : "importScripts(" + s + ");");
     return URL.createObjectURL(new Blob([code], { type: "text/javascript" }));

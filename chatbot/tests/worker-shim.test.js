@@ -138,9 +138,39 @@ test("a module worker gets the messages posted before its module loaded", async 
   resolveModule();
   await Promise.resolve();
   await Promise.resolve();
-  expect(got).toEqual(["early-1", "early-2"]);
+  // Held messages are dispatched one per task, like real ones.
+  expect(got).toEqual(["early-1"]);
+  // A message that arrives while the queue drains keeps its place.
+  post("mid");
+  await new Promise((r) => setTimeout(r, 5));
+  expect(got).toEqual(["early-1", "early-2", "mid"]);
   post("late");
-  expect(got).toEqual(["early-1", "early-2", "late"]);
+  expect(got).toEqual(["early-1", "early-2", "mid", "late"]);
+});
+
+test("a module worker awaiting its first message still gets the next queued one", async () => {
+  load();
+  new window.Worker("/preview/t/m.js", { type: "module" });
+  const code = await blobs[0].text();
+  const { scope, post } = runBootstrap(code, () => new Promise(() => {}));
+  post("first");
+  post("second");
+  // const first = await new Promise((r) => addEventListener("message", r, { once: true }));
+  // addEventListener("message", (e) => got.push(e.data));
+  const first = await new Promise((resolve) => {
+    const once = (e) => {
+      scope.removeEventListener("message", once);
+      resolve(e);
+    };
+    scope.addEventListener("message", once);
+  });
+  const got = [];
+  scope.addEventListener("message", (e) => got.push(e.data));
+  expect(first.data).toBe("first");
+  await new Promise((r) => setTimeout(r, 5));
+  expect(got).toEqual(["second"]);
+  post("third");
+  expect(got).toEqual(["second", "third"]);
 });
 
 test("worker requests of a dev server preview keep root paths under the prefix", async () => {

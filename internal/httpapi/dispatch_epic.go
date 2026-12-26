@@ -22,17 +22,13 @@ const (
 	epicRoleChild
 )
 
-// issueEpicRole decides whether issue dispatches as an epic parent, an epic
-// child or neither. An issue that has children plays the parent role even when
-// it also has a parent (nested epics are not supported yet). For a child it
+// issueEpicRole decides whether issue dispatches as an epic child. Only an
+// issue with a parent can be one, so any other issue returns epicRoleNone
+// without reading the project's issues. A child that has children of its own
+// plays the parent role (nested epics are not supported yet). For a child it
 // returns the stored parent. Without AGENTFLOW_EPIC_BRANCHES, children keep the
 // non-epic dispatch, because no epic branch is created for their parent.
 func issueEpicRole(d *deps, issue domain.Issue) (epicRole, domain.Issue) {
-	for _, other := range d.repo.ProjectIssues(issue.ProjectID) {
-		if other.ID != issue.ID && strings.TrimSpace(other.ParentID) == issue.ID {
-			return epicRoleParent, domain.Issue{}
-		}
-	}
 	parentID := strings.TrimSpace(issue.ParentID)
 	if !d.epicBranchesEnabled || parentID == "" || parentID == issue.ID {
 		return epicRoleNone, domain.Issue{}
@@ -41,18 +37,39 @@ func issueEpicRole(d *deps, issue domain.Issue) (epicRole, domain.Issue) {
 	if !ok || parent.ProjectID != issue.ProjectID {
 		return epicRoleNone, domain.Issue{}
 	}
+	for _, other := range d.repo.ProjectIssues(issue.ProjectID) {
+		if other.ID != issue.ID && strings.TrimSpace(other.ParentID) == issue.ID {
+			return epicRoleParent, domain.Issue{}
+		}
+	}
 	return epicRoleChild, parent
 }
 
+// isEpicChild reports whether issue dispatches on its parent's epic branch,
+// so it ignores the repository's scheduled integration branch.
+func isEpicChild(d *deps, issue domain.Issue) bool {
+	role, _ := issueEpicRole(d, issue)
+	return role == epicRoleChild
+}
+
 // parentEpicBranches resolves the parent's epic branch for every repository a
-// child runs on. A repository without one fails the dispatch with 409, since
-// the child would otherwise target the default branch.
+// child runs on. The dispatch fails with 409 when the parent is finished (its
+// epic branch has been merged and may be gone), when a repository has no epic
+// branch (the child would otherwise target the default branch), or when the
+// parent's branch is a shared main or integration branch (the child would
+// target it directly).
 func parentEpicBranches(parent domain.Issue, repositories []domain.Repository) (map[string]string, error) {
+	if parent.Completed() || strings.EqualFold(strings.TrimSpace(parent.Status), "cancelled") {
+		return nil, HTTPError{http.StatusConflict, fmt.Sprintf("Parent issue #%d is %s; its epic branch no longer receives child merge requests. Reopen the parent issue or detach this issue from it", parent.Number, strings.ToLower(strings.TrimSpace(parent.Status)))}
+	}
 	branches := make(map[string]string, len(repositories))
 	for _, repository := range repositories {
 		epic := parent.WorkBranchForRepository(repository.ID)
 		if epic == "" {
 			return nil, HTTPError{http.StatusConflict, fmt.Sprintf("Parent issue #%d has no epic branch for repository %s; save the parent issue with repositories bound first", parent.Number, epicRepositoryName(repository))}
+		}
+		if issueSharedBranch(epic, repository) {
+			return nil, HTTPError{http.StatusConflict, fmt.Sprintf("Parent issue #%d uses the shared branch %s as its epic branch for repository %s; set a dedicated feature branch on the parent issue", parent.Number, epic, epicRepositoryName(repository))}
 		}
 		branches[repository.ID] = epic
 	}

@@ -340,3 +340,70 @@ func TestEpicChildDeferredRerunTargetsEpic(t *testing.T) {
 		})
 	}
 }
+
+// A parent whose stored branch is a shared main or integration branch is not
+// an epic: its children would commit straight to that branch, so they get 409.
+func TestEpicChildRejectsSharedParentBranch(t *testing.T) {
+	for _, shared := range []string{"main", "agentflow/integration", "master"} {
+		env := newEpicDispatchEnv(t)
+		env.put(domain.Issue{ID: "epic", Number: 7, Title: "Epic", RepositoryIDs: []string{epicTestRepo}, RepositoryBranches: map[string]string{epicTestRepo: shared}})
+		child := env.child("child-shared", nil)
+		for _, req := range []dispatchRequest{{}, {ScheduleJobID: "job-1"}} {
+			_, err := env.plan(child, req)
+			wantHTTPError(t, err, http.StatusConflict, "Parent issue #7 uses the shared branch "+shared+" as its epic branch for repository app")
+		}
+	}
+}
+
+// A finished parent has merged (and may have deleted) its epic branch, so a
+// child can no longer dispatch onto it.
+func TestEpicChildBlockedWhenParentFinished(t *testing.T) {
+	for _, status := range []string{"done", "closed", "cancelled"} {
+		env := newEpicDispatchEnv(t)
+		env.put(domain.Issue{ID: "epic", Number: 7, Title: "Epic", Status: status, RepositoryIDs: []string{epicTestRepo}, RepositoryBranches: map[string]string{epicTestRepo: epicTestBranch}})
+		child := env.child("child-late", nil)
+		_, err := env.plan(child, dispatchRequest{})
+		wantHTTPError(t, err, http.StatusConflict, "Parent issue #7 is "+status+"; its epic branch no longer receives child merge requests")
+		if _, err := dispatchIssue(env.d, dispatchRequest{IssueID: child.ID}); err == nil || env.st.IssueHasTask(child.ID) {
+			t.Fatalf("status %s: child dispatched onto a finished epic: %v", status, err)
+		}
+	}
+}
+
+// Only an issue with a parent is resolved as an epic child; any other issue
+// (including a parent) keeps the non-epic dispatch.
+func TestIssueEpicRole(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	child := env.child("child-role", nil)
+	parent, _ := env.st.Issue("epic")
+	if role, _ := issueEpicRole(env.d, parent); role != epicRoleNone {
+		t.Fatalf("parent without its own parent role = %v, want none", role)
+	}
+	if role, got := issueEpicRole(env.d, child); role != epicRoleChild || got.ID != "epic" {
+		t.Fatalf("child role = %v, parent %q", role, got.ID)
+	}
+	env.child("grandchild", func(i *domain.Issue) { i.ParentID = child.ID })
+	if role, _ := issueEpicRole(env.d, child); role != epicRoleParent {
+		t.Fatalf("nested epic role = %v, want parent", role)
+	}
+	if isEpicChild(env.d, parent) || isEpicChild(env.d, child) {
+		t.Fatal("isEpicChild accepted a non-child")
+	}
+}
+
+// The scheduled baseline guard never aligns or blocks a repository for an epic
+// child: the child runs on its parent's epic branch, not the integration branch.
+func TestScheduledBaselineGuardSkipsEpicChildren(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	child := env.child("child-guard", func(i *domain.Issue) { i.RepositoryID = epicTestRepo })
+	h := &scheduleHandlers{deps: env.d}
+	blocked, err := h.guardScheduledBaseline(domain.ScheduleJob{}, []domain.Issue{child})
+	if err != nil || len(blocked) != 0 {
+		t.Fatalf("guard for an epic child = %+v, %v; want nothing", blocked, err)
+	}
+	plain := env.put(domain.Issue{ID: "plain", Title: "plain", RepositoryID: epicTestRepo, RepositoryIDs: []string{epicTestRepo}})
+	blocked, err = h.guardScheduledBaseline(domain.ScheduleJob{}, []domain.Issue{child, plain})
+	if err != nil || blocked[epicTestRepo].Reason == "" {
+		t.Fatalf("guard for a non-epic issue = %+v, %v; want a blocker (no responsible user)", blocked, err)
+	}
+}

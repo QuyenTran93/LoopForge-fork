@@ -153,7 +153,7 @@ func missingBaseBranchError(repository domain.RepositoryContext, baseBranch stri
 	if err == nil || baseBranch == "" || baseBranch == strings.TrimSpace(repository.DefaultBranch) || !cloneMissingRemoteBranch(err) {
 		return err
 	}
-	return fmt.Errorf("base branch %s does not exist on origin; it is not recreated automatically (restore it or fix the issue's branch): %w", baseBranch, err)
+	return gitwork.BaseBranchMissing(baseBranch, err)
 }
 
 // cloneMissingRemoteBranch reports a git clone --branch failure caused by a

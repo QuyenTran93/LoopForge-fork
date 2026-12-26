@@ -61,6 +61,7 @@ type Service struct {
 	dispatch       Dispatcher
 	runDispatch    RunDispatcher
 	guard          BaselineGuard
+	baselineExempt func(domain.Issue) bool
 	assistant      AssistantPrep
 	assistantRun   AssistantSessionPrep
 	mu             sync.Mutex
@@ -83,6 +84,13 @@ func New(st *repo.Store, sy *tracker.Service, d Dispatcher) *Service {
 
 func (s *Service) SetBaselineGuard(g BaselineGuard) {
 	s.guard = g
+}
+
+// SetBaselineExempt marks issues that do not run on the repository's
+// integration baseline (epic children run on their parent's epic branch), so a
+// baseline blocker never holds them back.
+func (s *Service) SetBaselineExempt(fn func(domain.Issue) bool) {
+	s.baselineExempt = fn
 }
 
 func (s *Service) SetAssistantPrep(fn AssistantPrep) {
@@ -461,7 +469,7 @@ func (s *Service) dispatchMatched(job domain.ScheduleJob, matched []domain.Issue
 			plan.markStuck(item, lang.Text("本次执行已达到单次最多触发数（maxDispatch）", "maxDispatch reached in this execution"))
 			continue
 		}
-		if issueBlocked(s.repo, item.issue, blocked) {
+		if !s.exemptFromBaseline(item.issue) && issueBlocked(s.repo, item.issue, blocked) {
 			if item.promoted() {
 				plan.markStuck(item, lang.Text("仓库基线冲突，暂停自动触发", "repository baseline is blocked"))
 			}
@@ -718,7 +726,8 @@ func capDependencyBlockers(waiting []domain.ScheduleJobBlocker) []domain.Schedul
 
 // skippableDispatchError reports a dispatch refusal the job skips instead of
 // failing: the issue already ran (e.g. automatic start reran a deferred LOOP
-// between eligibleIssues and dispatch) or its clarification is not met. The
+// between eligibleIssues and dispatch), its clarification is not met, or it is
+// an epic child whose parent epic branch cannot receive it. The
 // dispatcher lives in httpapi, so its conflict messages are matched here.
 func skippableDispatchError(err error) bool {
 	msg := err.Error()
@@ -726,12 +735,20 @@ func skippableDispatchError(err error) bool {
 		"已经跑过", "already ran",
 		"has already gone through LOOP", "has already been run", "has already been rerun",
 		"澄清未达标", "clarification not met",
+		// Epic child refusals (internal/httpapi/dispatch_epic.go): the child
+		// waits until its parent epic is fixed; other issues still dispatch.
+		"has no epic branch for repository", "as its epic branch for repository",
+		"its epic branch no longer receives child merge requests", "is the parent's epic branch",
 	} {
 		if strings.Contains(msg, marker) {
 			return true
 		}
 	}
 	return false
+}
+
+func (s *Service) exemptFromBaseline(issue domain.Issue) bool {
+	return s.baselineExempt != nil && s.baselineExempt(issue)
 }
 
 // issueBlocked reports whether the issue must wait: a multi-repository issue

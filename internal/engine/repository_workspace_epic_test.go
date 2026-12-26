@@ -2,11 +2,13 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/gitwork"
 )
 
 func remoteHeads(t *testing.T, remote string) string {
@@ -37,6 +39,9 @@ func TestPrepareRepositoryMissingEpicBaseBranchFailsWithoutSeeding(t *testing.T)
 			if err == nil {
 				t.Fatal("a missing epic branch was checked out")
 			}
+			if !errors.Is(err, gitwork.ErrBaseBranchMissing) || gitwork.AgentCanRecoverCheckout(err) {
+				t.Fatalf("a missing epic branch must fail the run, not reach the agent fallback: %v", err)
+			}
 			for _, want := range []string{"base branch feature/epic-7 does not exist on origin", "it is not recreated automatically"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Fatalf("error %q does not contain %q", err, want)
@@ -61,7 +66,7 @@ func TestPrepareRepositoryEpicBaseBranchOverSSHNeverPushes(t *testing.T) {
 	if err == nil {
 		t.Fatal("SSH checkout without a key succeeded")
 	}
-	if strings.Contains(err.Error(), "does not exist on origin") {
+	if strings.Contains(err.Error(), "does not exist on origin") || gitwork.IsBaseBranchMissing(err) {
 		t.Fatalf("an SSH key error was reported as a missing branch: %v", err)
 	}
 	if after := remoteHeads(t, remote); after != before {

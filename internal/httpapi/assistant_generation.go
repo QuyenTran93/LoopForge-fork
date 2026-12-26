@@ -79,6 +79,7 @@ func (h *assistantHandlers) startGeneration(c *gin.Context) {
 		return
 	}
 	old, _ := h.repo.AssistantSession(ownerID, req.SessionID)
+	restoreAssistantFailures(req.Messages, old.Messages)
 	if !restoreAssistantActivities(req.Messages, old.Messages) {
 		c.JSON(409, gin.H{"error": "会话执行记录已更新，请重新打开后发送"})
 		return
@@ -305,9 +306,7 @@ func (h *assistantHandlers) generation(c *gin.Context) {
 	}
 	g.Events = events
 	c.Header("Cache-Control", "no-store")
-	if lang := locale.Request(c.Request); lang.IsEnglish() {
-		g = assistantGenerationInEnglish(g)
-	}
+	g = localizeAssistantGeneration(locale.Request(c.Request), g)
 	c.JSON(200, g)
 }
 
@@ -326,21 +325,6 @@ func (w *generationHTTPWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 func (w *generationHTTPWriter) Flush() {}
-
-func assistantGenerationInEnglish(g domain.AssistantGeneration) domain.AssistantGeneration {
-	if g.Failure != nil {
-		failure := localizeAssistantFailure(locale.English, *g.Failure)
-		g.Failure = &failure
-		g.Error = failure.Message
-	} else if locale.ContainsHan(g.Error) {
-		if g.Status == "cancelled" {
-			g.Error = "The reply was stopped."
-		} else {
-			g.Error = englishErrorMessage(g.Error, http.StatusBadRequest)
-		}
-	}
-	return g
-}
 
 func (h *assistantHandlers) executeGeneration(parent context.Context, req assistantRequest, g domain.AssistantGeneration, actor *auth.User) {
 	ctx, cancel := context.WithCancel(parent)
@@ -434,7 +418,9 @@ func (h *assistantHandlers) executeGeneration(parent context.Context, req assist
 			if recover() != nil {
 				rec.diagnostics.terminate("SERVER_PANIC", "服务端处理生成时发生未捕获异常", diagUser)
 				failure := &domain.AssistantFailure{Code: "INTERNAL_ERROR", Phase: "server", Message: "生成异常中断，请重试", Suggestion: "请携带诊断编号联系管理员排查服务端日志。"}
-				localized := localizeAssistantFailure(locale.FromContext(ctx), *failure)
+				// Stored with the generation: content language; readers get
+				// their display language at the exit point.
+				localized := localizeAssistantFailure(locale.FromContext(ctx).Content(), *failure)
 				sink("error", gin.H{"error": localized.Message, "failure": &localized})
 			}
 		}()
@@ -460,7 +446,7 @@ func (h *assistantHandlers) executeGeneration(parent context.Context, req assist
 	workspaceWarning := ""
 	if req.workspaceToken != "" {
 		if result, err := h.engine.EndConversationWorkspaceUseAsync(ctx, req.RunID, req.workspaceToken); err != nil {
-			workspaceWarning = locale.FromContext(ctx).Text("工作区保存未完成，暂缓回收：", "Workspace snapshot pending; reclamation is deferred: ") + err.Error()
+			workspaceWarning = locale.FromContext(ctx).Content().Text("工作区保存未完成，暂缓回收：", "Workspace snapshot pending; reclamation is deferred: ") + err.Error()
 		} else {
 			trackAssistantWorkspaceSave(req.RunID, result)
 		}
@@ -491,7 +477,7 @@ func (h *assistantHandlers) executeGeneration(parent context.Context, req assist
 				g.Error = "会话工作区续租失败，生成已中断"
 				g.Failure = &domain.AssistantFailure{Code: "WORKSPACE_LEASE_LOST", Phase: "server", Message: g.Error, Suggestion: "检查已执行操作及工作区状态后再重试；可下载诊断信息排查。"}
 			} else if ctx.Err() == context.DeadlineExceeded {
-				failure := classifyAssistantFailure(ctx, ctx.Err())
+				failure := classifyAssistantFailure(locale.WithContext(ctx, locale.FromContext(ctx).Content()), ctx.Err())
 				failure.Message = "生成超时"
 				g.Error, g.Failure = failure.Message, &failure
 				rec.diagnostics.terminate(failure.Code, failure.Message, diagUser)
@@ -505,9 +491,10 @@ func (h *assistantHandlers) executeGeneration(parent context.Context, req assist
 	if g.Status == "failed" && g.Failure == nil {
 		g.Failure = rec.diagnostics.failureForMessage(g.Error)
 	}
-	if locale.FromContext(ctx).IsEnglish() {
-		g = assistantGenerationInEnglish(g)
-	}
+	// The finished generation is stored, so it is written in the content
+	// language; readers get their display language where it leaves the
+	// server (generation endpoint and stream).
+	g = localizeAssistantGeneration(locale.FromContext(ctx).Content(), g)
 	steer, finishErr := h.repo.CloseAssistantGenerationSteering(g.UserID, g.SessionID, g.ID)
 	if finishErr != nil {
 		fmt.Printf("assistant generation steering close failed: %T\n", finishErr)

@@ -15,10 +15,12 @@ import (
 // job keeps dispatching the other issues instead of failing.
 func TestRunJobSkipsEpicDispatchRefusals(t *testing.T) {
 	refusals := map[string]string{
-		"no-epic":  "Parent issue #7 has no epic branch for repository app; save the parent issue with repositories bound first",
-		"shared":   "Parent issue #7 uses the shared branch main as its epic branch for repository app; set a dedicated feature branch on the parent issue",
-		"finished": "Parent issue #7 is done; its epic branch no longer receives child merge requests. Reopen the parent issue or detach this issue from it",
-		"on-epic":  "Repository app: work branch feature/epic-7 is the parent's epic branch, which is shared by its child issues; choose another work branch",
+		"no-epic":         "Parent issue #7 has no epic branch for repository app; save the parent issue with repositories bound first",
+		"shared":          "Parent issue #7 uses the shared branch main as its epic branch for repository app; set a dedicated feature branch on the parent issue",
+		"finished":        "Parent issue #7 is done; its epic branch no longer receives child merge requests. Reopen the parent issue or detach this issue from it",
+		"on-epic":         "Repository app: work branch feature/epic-7 is the parent's epic branch, which is shared by its child issues; choose another work branch",
+		"middle-finished": "Parent issue #7 is done; its epic branch no longer receives merge requests from this nested epic. Reopen parent issue #7. To detach or move this epic instead, merge its epic branch into parent issue #7's epic branch if needed and delete it on the remote, then save it with the new parent and clearEpicBranches: true to cut a new one from the new base",
+		"middle-orphan":   "The parent issue of #95 no longer exists, but #95 keeps the epic branch feature/epic-95 (repository app), cut from the former parent's epic branch; a run would target the default branch with the former parent's work. Save the issue without a parent to keep that branch, or merge it if needed, delete it on the remote and save without a parent and with clearEpicBranches: true to cut a new one from the default branch",
 	}
 	for id, message := range refusals {
 		if !skippableDispatchError(errors.New(message)) {
@@ -33,7 +35,7 @@ func TestRunJobSkipsEpicDispatchRefusals(t *testing.T) {
 	if err := st.PutIssue(domain.Issue{ID: "epic", ProjectID: "platform", Status: "done", Number: 7}); err != nil {
 		t.Fatal(err)
 	}
-	for i, id := range []string{"no-epic", "shared", "finished", "on-epic", "plain"} {
+	for i, id := range []string{"no-epic", "shared", "finished", "on-epic", "middle-finished", "middle-orphan", "plain"} {
 		parentID := "epic"
 		if id == "plain" {
 			parentID = ""

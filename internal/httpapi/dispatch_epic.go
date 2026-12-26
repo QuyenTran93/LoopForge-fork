@@ -14,20 +14,23 @@ type epicRole int
 const (
 	// epicRoleNone: the issue is neither an epic nor part of one.
 	epicRoleNone epicRole = iota
-	// epicRoleParent: the issue has children; it continues its epic branch
-	// (recorded as its own work branch) and targets the default branch.
-	epicRoleParent
 	// epicRoleChild: the issue belongs to an epic; it starts from and targets
 	// the parent's epic branch.
 	epicRoleChild
+	// epicRoleMiddle: the issue belongs to an epic and has children of its
+	// own (a nested epic). It continues its own epic branch (recorded as its
+	// work branch), which was cut from the parent's epic branch, and targets
+	// the parent's epic branch.
+	epicRoleMiddle
 )
 
-// issueEpicRole decides whether issue dispatches as an epic child. Only an
-// issue with a parent can be one, so any other issue returns epicRoleNone
-// without reading the project's issues. A child that has children of its own
-// plays the parent role (nested epics are not supported yet). For a child it
-// returns the stored parent. Without AGENTFLOW_EPIC_BRANCHES, children keep the
-// non-epic dispatch, because no epic branch is created for their parent.
+// issueEpicRole decides whether issue dispatches on its parent's epic branch.
+// Only an issue with a parent can, so any other issue (including a top-level
+// epic, which targets the default branch) returns epicRoleNone without reading
+// the project's issues. A child that has children of its own is a middle epic.
+// For a child or a middle epic it returns the stored parent. Without
+// AGENTFLOW_EPIC_BRANCHES, children keep the non-epic dispatch, because no
+// epic branch is created for their parent.
 func issueEpicRole(d *deps, issue domain.Issue) (epicRole, domain.Issue) {
 	return epicRoleWith(d, issue, func(projectID string) map[string]bool {
 		return projectParentIDs(d.repo.ProjectIssues(projectID))
@@ -47,10 +50,14 @@ func epicRoleWith(d *deps, issue domain.Issue, parentIDs func(projectID string) 
 		return epicRoleNone, domain.Issue{}
 	}
 	if parentIDs(issue.ProjectID)[issue.ID] {
-		return epicRoleParent, domain.Issue{}
+		return epicRoleMiddle, parent
 	}
 	return epicRoleChild, parent
 }
+
+// onParentEpic reports a role that starts from and targets the parent's epic
+// branch.
+func (r epicRole) onParentEpic() bool { return r == epicRoleChild || r == epicRoleMiddle }
 
 // projectParentIDs returns the IDs of the issues that have at least one child.
 func projectParentIDs(issues []domain.Issue) map[string]bool {
@@ -64,7 +71,7 @@ func projectParentIDs(issues []domain.Issue) map[string]bool {
 }
 
 // epicChildIDs returns the IDs of the issues that dispatch on their parent's
-// epic branch, so they ignore the repository's scheduled integration branch.
+// epic branch (children and middle epics), so they ignore the repository's scheduled integration branch.
 // It reads each project's issues at most once for the whole batch (a scheduled
 // execution checks every matched issue).
 func epicChildIDs(d *deps, issues []domain.Issue) map[string]bool {
@@ -82,7 +89,7 @@ func epicChildIDs(d *deps, issues []domain.Issue) map[string]bool {
 	}
 	out := map[string]bool{}
 	for _, issue := range issues {
-		if role, _ := epicRoleWith(d, issue, parentIDs); role == epicRoleChild {
+		if role, _ := epicRoleWith(d, issue, parentIDs); role.onParentEpic() {
 			out[issue.ID] = true
 		}
 	}
@@ -90,18 +97,28 @@ func epicChildIDs(d *deps, issues []domain.Issue) map[string]bool {
 }
 
 // parentEpicBranches resolves the parent's epic branch for every repository a
-// child runs on. The dispatch fails with 409 when the parent is finished (its
+// child (or a middle epic) runs on. The dispatch fails with 409 when the parent is finished (its
 // epic branch has been merged and may be gone), when a repository has no epic
 // branch (the child would otherwise target the default branch), or when the
 // parent's branch is a shared main or integration branch (the child would
 // target it directly).
 func parentEpicBranches(parent domain.Issue, repositories []domain.Repository) (map[string]string, error) {
+	return parentEpicBranchesWith(parent, repositories, nil)
+}
+
+// parentEpicBranchesWith is parentEpicBranches where planned holds, per
+// repository, an epic branch of parent that is not recorded yet but is created
+// by the same save before it is used.
+func parentEpicBranchesWith(parent domain.Issue, repositories []domain.Repository, planned map[string]string) (map[string]string, error) {
 	if state, advice := epicParentFinishedState(parent); state != "" {
 		return nil, HTTPError{http.StatusConflict, fmt.Sprintf("Parent issue #%d is %s; its epic branch no longer receives child merge requests. %s", parent.Number, state, advice)}
 	}
 	branches := make(map[string]string, len(repositories))
 	for _, repository := range repositories {
 		epic := parent.WorkBranchForRepository(repository.ID)
+		if epic == "" {
+			epic = planned[repository.ID]
+		}
 		if epic == "" {
 			return nil, HTTPError{http.StatusConflict, fmt.Sprintf("Parent issue #%d has no epic branch for repository %s; save the parent issue with repositories bound first", parent.Number, epicRepositoryName(repository))}
 		}
@@ -129,6 +146,89 @@ func epicParentFinishedState(parent domain.Issue) (state, advice string) {
 		return strings.ToLower(strings.TrimSpace(parent.Status)), "Reopen the parent issue or detach this issue from it"
 	}
 	return "", ""
+}
+
+// middleEpicParentFinished refuses with 409 the dispatch of the middle epic
+// issue whose parent is finished, with advice that matches guardEpicReparent:
+// once the parent's work reached the default branch (its delivery MRs and
+// every ancestor's are merged, see epicDeliveredToDefault), or the epic keeps
+// only branches cut from the default branch, the epic may be detached or moved
+// as is; when the parent's work only reached the grandparent's epic branch
+// (see epicWorkReaches) it may move under the grandparent; otherwise (done or
+// closed without a merge, cancelled, or an MR still open) its recorded epic
+// branch still holds the parent's work and has to be merged if needed and
+// deleted before the move.
+func middleEpicParentFinished(d *deps, issue, parent domain.Issue, repositories []domain.Repository) error {
+	state, _ := epicParentFinishedState(parent)
+	if state == "" {
+		return nil
+	}
+	var repositoryIDs []string
+	fromParent := false
+	for _, repository := range repositories {
+		branch := issue.WorkBranchForRepository(repository.ID)
+		if branch == "" {
+			continue
+		}
+		repositoryIDs = append(repositoryIDs, repository.ID)
+		if from, known := issue.EpicBranchSourceFor(repository.ID, branch); !known || from != "" {
+			fromParent = true
+		}
+	}
+	// Without a recorded branch the advice stays the one for a branch cut
+	// from the parent: the run would record one from it.
+	if len(repositoryIDs) == 0 {
+		fromParent = true
+	}
+	advice := "Detach this issue from it, or move it under an open epic issue; its epic branch only adds work already delivered by the parent"
+	grandparentID := strings.TrimSpace(parent.ParentID)
+	grandparent, hasGrandparent := d.repo.Issue(grandparentID)
+	switch {
+	case !fromParent || epicDeliveredToDefault(d.repo.Issue, parent, repositoryIDs):
+	case grandparentID != "" && grandparentID != parent.ID && hasGrandparent && epicWorkReaches(d.repo.Issue, parent, grandparentID, repositoryIDs):
+		advice = fmt.Sprintf("Move this issue under issue #%d, the parent's parent, whose epic branch already holds the parent's merged work, or reopen parent issue #%d", grandparent.Number, parent.Number)
+	default:
+		advice = fmt.Sprintf("Reopen parent issue #%d. To detach or move this epic instead, merge its epic branch into parent issue #%d's epic branch if needed and delete it on the remote, then save it with the new parent and clearEpicBranches: true to cut a new one from the new base", parent.Number, parent.Number)
+	}
+	return HTTPError{http.StatusConflict, fmt.Sprintf("Parent issue #%d is %s; its epic branch no longer receives merge requests from this nested epic. %s", parent.Number, state, advice)}
+}
+
+// orphanedMiddleEpic refuses with 409 the dispatch of an epic (an issue with
+// children) whose parent was deleted while it keeps a recorded epic branch:
+// that branch was cut from the deleted parent's epic branch, so a run would
+// silently target the default branch with the former parent's work. Saving
+// the issue without the parent (the save warns about the kept branch), or
+// after deleting the branch with clearEpicBranches: true, lets it dispatch.
+func orphanedMiddleEpic(d *deps, issue domain.Issue, repositories []domain.Repository) error {
+	parentID := strings.TrimSpace(issue.ParentID)
+	if !d.epicBranchesEnabled || parentID == "" || parentID == issue.ID {
+		return nil
+	}
+	if _, ok := d.repo.Issue(parentID); ok {
+		return nil
+	}
+	if !projectParentIDs(d.repo.ProjectIssues(issue.ProjectID))[issue.ID] {
+		return nil
+	}
+	var kept []string
+	for _, repository := range repositories {
+		// The issue has children, so any recorded work branch (an epic
+		// branch or a manually named one) is its epic branch.
+		branch := issue.WorkBranchForRepository(repository.ID)
+		if branch == "" {
+			continue
+		}
+		// A branch the platform cut from the default branch holds no work
+		// of the former parent.
+		if from, known := issue.EpicBranchSourceFor(repository.ID, branch); known && from == "" {
+			continue
+		}
+		kept = append(kept, fmt.Sprintf("%s (repository %s)", branch, epicRepositoryName(repository)))
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return HTTPError{http.StatusConflict, fmt.Sprintf("The parent issue of #%d no longer exists, but #%d keeps the epic branch %s, cut from the former parent's epic branch; a run would target the default branch with the former parent's work. Save the issue without a parent to keep that branch, or merge it if needed, delete it on the remote and save without a parent and with clearEpicBranches: true to cut a new one from the default branch", issue.Number, issue.Number, strings.Join(kept, ", "))}
 }
 
 // childWorkBranchOnEpic rejects a child work branch (manual or from a deferred

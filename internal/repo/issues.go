@@ -284,6 +284,11 @@ func (r *IssuesRepo) prepareIssueForSave(v domain.Issue, fromSync, existingOnly 
 			v.Clarification.StartedAt = old.Clarification.StartedAt
 		}
 		preserveIssueDeliveryFields(&v, old)
+		// Epic branch sources are server-managed; writers that rebuild the
+		// issue (tracker sync, imports) keep the stored ones.
+		if v.EpicBranchSources == nil {
+			v.EpicBranchSources = old.EpicBranchSources
+		}
 	} else {
 		v.CreatedAt = now
 		if v.Number == 0 {

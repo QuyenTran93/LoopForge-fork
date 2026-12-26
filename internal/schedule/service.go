@@ -766,7 +766,15 @@ func skippableDispatchError(err error) bool {
 var epicDispatchMarkers = []string{
 	"has no epic branch for repository", "as its epic branch for repository",
 	"its epic branch no longer receives child merge requests", "is the parent's epic branch",
+	// A nested (middle) epic whose parent is finished, or whose parent was
+	// deleted while it keeps an epic branch cut from that parent's branch.
+	"no longer receives merge requests from this nested epic", "cut from the former parent's epic branch",
 }
+
+// IsEpicDispatchRefusal reports whether err is a dispatch refusal of an epic
+// child or nested epic that a scheduled job skips instead of failing. The
+// dispatcher's tests check every refusal it returns against it.
+func IsEpicDispatchRefusal(err error) bool { return err != nil && epicDispatchRefusal(err) }
 
 // epicDispatchRefusal reports a dispatch refused because the issue is an epic
 // child its parent's epic branch cannot receive.

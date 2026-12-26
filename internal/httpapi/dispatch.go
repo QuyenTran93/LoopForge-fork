@@ -58,8 +58,9 @@ type issueDispatchPlan struct {
 	execution    domain.TelemetryContext
 	// deferredTask is the deferred task this dispatch reruns; nil otherwise.
 	deferredTask *domain.Task
-	// epicParent is the parent epic of a child issue, whose epic branch is the
-	// base and MR target of every repository; nil for any other issue.
+	// epicParent is the parent epic of a child issue or a middle epic, whose
+	// epic branch is the base and MR target of every repository; nil for any
+	// other issue.
 	epicParent *domain.Issue
 }
 
@@ -190,10 +191,23 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 		return issueDispatchPlan{}, HTTPError{http.StatusBadRequest, err.Error()}
 	}
 	// A child issue of an epic starts from and targets the parent's epic
-	// branch, and never uses the scheduled integration branch.
+	// branch, and never uses the scheduled integration branch. A middle epic
+	// (a child with children) does the same while it continues its own epic
+	// branch, recorded as its work branch.
 	var epicParent *domain.Issue
 	var epicBranches map[string]string
-	if role, parent := issueEpicRole(d, issue); role == epicRoleChild {
+	role, parent := issueEpicRole(d, issue)
+	if role == epicRoleNone {
+		if err := orphanedMiddleEpic(d, branchSelection, boundRepositories); err != nil {
+			return issueDispatchPlan{}, err
+		}
+	}
+	if role == epicRoleMiddle {
+		if err := middleEpicParentFinished(d, branchSelection, parent, boundRepositories); err != nil {
+			return issueDispatchPlan{}, err
+		}
+	}
+	if role.onParentEpic() {
 		branches, err := parentEpicBranches(parent, boundRepositories)
 		if err != nil {
 			return issueDispatchPlan{}, err

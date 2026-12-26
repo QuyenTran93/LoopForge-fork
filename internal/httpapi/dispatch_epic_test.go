@@ -11,6 +11,7 @@ import (
 	"agentflow/internal/engine"
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
+	"agentflow/internal/schedule"
 	"agentflow/internal/tracker"
 )
 
@@ -419,13 +420,75 @@ func TestIssueEpicRole(t *testing.T) {
 		t.Fatalf("child role = %v, parent %q", role, got.ID)
 	}
 	env.child("grandchild", func(i *domain.Issue) { i.ParentID = child.ID })
-	if role, _ := issueEpicRole(env.d, child); role != epicRoleParent {
-		t.Fatalf("nested epic role = %v, want parent", role)
+	if role, got := issueEpicRole(env.d, child); role != epicRoleMiddle || got.ID != "epic" {
+		t.Fatalf("nested epic role = %v, parent %q; want middle under epic", role, got.ID)
 	}
 	sibling := env.child("child-sibling", nil)
-	if ids := epicChildIDs(env.d, []domain.Issue{parent, child, sibling}); len(ids) != 1 || !ids[sibling.ID] {
-		t.Fatalf("epicChildIDs = %v, want only %s", ids, sibling.ID)
+	if ids := epicChildIDs(env.d, []domain.Issue{parent, child, sibling}); len(ids) != 2 || !ids[sibling.ID] || !ids[child.ID] {
+		t.Fatalf("epicChildIDs = %v, want %s and the middle epic %s", ids, sibling.ID, child.ID)
 	}
+}
+
+// D3: a middle epic (a child with children) continues its own epic branch,
+// cut from the grandparent's epic branch, and targets the grandparent's epic
+// branch, manual and scheduled, never the default or integration branch.
+func TestEpicMiddleDispatchTargetsGrandparentEpic(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	middle := env.child("middle", func(i *domain.Issue) {
+		i.Number = 8
+		i.RepositoryBranches = map[string]string{epicTestRepo: "feature/epic-8"}
+	})
+	env.child("leaf", func(i *domain.Issue) { i.ParentID = middle.ID; i.Status = "done" })
+	middle, _ = env.st.Issue(middle.ID)
+	for _, scheduled := range []bool{false, true} {
+		req := dispatchRequest{}
+		if scheduled {
+			req.ScheduleJobID = "job-1"
+		}
+		plan, err := env.plan(middle, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rc := onlyRepository(t, plan)
+		if rc.WorkBranch != "feature/epic-8" || !rc.RequireExistingWorkBranch || rc.BaseBranch != epicTestBranch || rc.IntegrateBranch != "" {
+			t.Fatalf("scheduled=%v middle repository context = %+v", scheduled, rc)
+		}
+		if plan.epicParent == nil || plan.epicParent.ID != "epic" {
+			t.Fatalf("middle plan epic parent = %+v", plan.epicParent)
+		}
+	}
+	run := env.dispatch(dispatchRequest{IssueID: middle.ID})
+	for _, want := range []string{"existing work branch: feature/epic-8 (", "create or update its MR targeting feature/epic-7)", "part of epic #7; its MR targets the epic branch feature/epic-7, not main"} {
+		if !strings.Contains(run.Input, want) {
+			t.Fatalf("middle prompt misses %q:\n%s", want, run.Input)
+		}
+	}
+	// The leaf of the middle epic targets the middle epic's branch.
+	leaf, _ := env.st.Issue("leaf")
+	plan, err := env.plan(leaf, dispatchRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rc := onlyRepository(t, plan); rc.BaseBranch != "feature/epic-8" || plan.epicParent.ID != middle.ID {
+		t.Fatalf("leaf repository context = %+v", rc)
+	}
+}
+
+// D3: a middle epic whose grandparent has no epic branch, or whose own branch
+// is the grandparent's, is rejected instead of targeting the default branch.
+func TestEpicMiddleDispatchNeedsGrandparentEpicBranch(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	env.put(domain.Issue{ID: "epic", Number: 7, Title: "Epic", RepositoryIDs: []string{epicTestRepo}})
+	middle := env.child("middle", func(i *domain.Issue) {
+		i.RepositoryBranches = map[string]string{epicTestRepo: "feature/epic-8"}
+	})
+	env.child("leaf", func(i *domain.Issue) { i.ParentID = middle.ID; i.Status = "done" })
+	_, err := env.plan(middle, dispatchRequest{})
+	wantHTTPError(t, err, http.StatusConflict, "has no epic branch")
+
+	env.put(domain.Issue{ID: "epic", Number: 7, Title: "Epic", RepositoryIDs: []string{epicTestRepo}, RepositoryBranches: map[string]string{epicTestRepo: "feature/epic-8"}})
+	_, err = env.plan(middle, dispatchRequest{})
+	wantHTTPError(t, err, http.StatusBadRequest, "is the parent's epic branch")
 }
 
 // The scheduled baseline guard never aligns or blocks a repository for an epic
@@ -442,5 +505,116 @@ func TestScheduledBaselineGuardSkipsEpicChildren(t *testing.T) {
 	blocked, err = h.guardScheduledBaseline(domain.ScheduleJob{}, []domain.Issue{child, plain})
 	if err != nil || blocked[epicTestRepo].Reason == "" {
 		t.Fatalf("guard for a non-epic issue = %+v, %v; want a blocker (no responsible user)", blocked, err)
+	}
+}
+
+// putMiddleEpic stores middle epic #8 under epic #7 with its own epic branch
+// and a leaf, so it dispatches as a middle epic.
+func (env *epicDispatchEnv) putMiddleEpic() domain.Issue {
+	env.t.Helper()
+	middle := env.child("middle", func(i *domain.Issue) {
+		i.Number = 8
+		i.RepositoryBranches = map[string]string{epicTestRepo: "feature/epic-8"}
+	})
+	env.child("leaf", func(i *domain.Issue) { i.ParentID = middle.ID; i.Status = "done" })
+	middle, _ = env.st.Issue(middle.ID)
+	return middle
+}
+
+// Review F7: a middle epic whose parent was deleted keeps a branch cut from
+// the former parent's epic branch; it is refused instead of targeting main.
+// Once detached (saved without a parent) it dispatches into the default branch.
+func TestEpicMiddleDispatchRefusedWhenParentDeleted(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	middle := env.putMiddleEpic()
+	if err := env.st.DeleteIssue("epic"); err != nil {
+		t.Fatal(err)
+	}
+	middle, _ = env.st.Issue(middle.ID)
+	if middle.ParentID != "epic" {
+		t.Skipf("issue deletion cleared the child's parent: %+v", middle)
+	}
+	for _, req := range []dispatchRequest{{}, {ScheduleJobID: "job-1"}} {
+		_, err := env.plan(middle, req)
+		wantHTTPError(t, err, http.StatusConflict, "The parent issue of #8 no longer exists, but #8 keeps the epic branch feature/epic-8 (repository app)")
+		// Review F9: a scheduled job skips this refusal instead of failing.
+		if !schedule.IsEpicDispatchRefusal(err) {
+			t.Fatalf("orphaned middle epic refusal is not skipped by scheduled jobs: %v", err)
+		}
+	}
+	// Review F14: a manually named epic branch is refused the same way.
+	manual := middle
+	manual.RepositoryBranches = map[string]string{epicTestRepo: "feature/payments"}
+	manual.BaseBranch = "feature/payments"
+	manual = env.put(manual)
+	_, err := env.plan(manual, dispatchRequest{})
+	wantHTTPError(t, err, http.StatusConflict, "keeps the epic branch feature/payments (repository app)")
+	middle = env.put(middle)
+	middle.ParentID = ""
+	middle = env.put(middle)
+	plan, err := env.plan(middle, dispatchRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rc := onlyRepository(t, plan); rc.WorkBranch != "feature/epic-8" || rc.BaseBranch != "main" {
+		t.Fatalf("detached epic repository context = %+v", rc)
+	}
+}
+
+// Review F8/F11: a middle epic under a finished parent gets advice that
+// matches the reparent guard: detach freely once the parent's work reached the
+// default branch (its delivery MR and every ancestor's are merged), otherwise
+// merge if needed and delete the epic branch before moving it. Done or closed
+// without a merge, closed on the tracker, or merged under an open epic do not
+// count as delivered.
+func TestEpicMiddleBlockedWhenParentFinishedAdvice(t *testing.T) {
+	reopen := "Reopen parent issue #7. To detach or move this epic instead, merge its epic branch into parent issue #7's epic branch if needed and delete it on the remote, then save it with the new parent and clearEpicBranches: true"
+	detach := "Detach this issue from it, or move it under an open epic issue"
+	for name, tc := range map[string]struct {
+		mutate func(env *epicDispatchEnv, parent *domain.Issue)
+		want   string
+		reject string
+	}{
+		"cancelled": {func(_ *epicDispatchEnv, i *domain.Issue) { i.Status = "cancelled" }, reopen, detach},
+		"tracker closed": {func(_ *epicDispatchEnv, i *domain.Issue) {
+			i.Status = "in_progress"
+			i.Source = "github"
+			i.ExternalRef = &domain.ExternalRef{Source: "github", ExternalID: "41", ExternalState: "closed"}
+		}, "delete it on the remote", detach},
+		"done":      {func(_ *epicDispatchEnv, i *domain.Issue) { i.Status = "done" }, reopen, detach},
+		"closed":    {func(_ *epicDispatchEnv, i *domain.Issue) { i.Status = "closed" }, reopen, detach},
+		"delivered": {func(_ *epicDispatchEnv, i *domain.Issue) { markEpicDelivered(i, "in_review") }, detach, "Reopen"},
+		// Review F16: delivered without a merged MR (still open) is not
+		// delivered.
+		"delivered with an open MR": {func(_ *epicDispatchEnv, i *domain.Issue) {
+			i.Status, i.DeliveryState = "in_review", "merged"
+			i.SetDeliveryMRs([]domain.DeliveryMR{{URL: "https://github.com/acme/web/pull/7", State: "opened"}})
+		}, reopen, detach},
+		"delivered without an MR": {func(_ *epicDispatchEnv, i *domain.Issue) { i.Status, i.DeliveryState = "in_review", "merged" }, reopen, detach},
+		// Review F17: merged into an open grandparent epic: move under it.
+		"merged under an open epic": {func(env *epicDispatchEnv, i *domain.Issue) {
+			top := env.put(domain.Issue{ID: "top", ProjectID: i.ProjectID, Title: "top", Status: "in_progress", Number: 6})
+			i.ParentID = top.ID
+			markEpicDelivered(i, "done")
+		}, "Move this issue under issue #6, the parent's parent", detach},
+		"done under an open epic": {func(env *epicDispatchEnv, i *domain.Issue) {
+			top := env.put(domain.Issue{ID: "top", ProjectID: i.ProjectID, Title: "top", Status: "in_progress", Number: 6})
+			i.ParentID, i.Status = top.ID, "done"
+		}, reopen, "Move this issue under"},
+	} {
+		env := newEpicDispatchEnv(t)
+		middle := env.putMiddleEpic()
+		parent, _ := env.st.Issue("epic")
+		tc.mutate(env, &parent)
+		parent = env.put(parent)
+		_, err := env.plan(middle, dispatchRequest{})
+		wantHTTPError(t, err, http.StatusConflict, tc.want)
+		if tc.reject != "" && strings.Contains(err.Error(), tc.reject) {
+			t.Fatalf("%s: advice %q must not contain %q", name, err, tc.reject)
+		}
+		// Review F9: a scheduled job skips this refusal instead of failing.
+		if !schedule.IsEpicDispatchRefusal(err) {
+			t.Fatalf("%s: refusal is not skipped by scheduled jobs: %v", name, err)
+		}
 	}
 }

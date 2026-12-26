@@ -1,0 +1,22 @@
+# Chinese keys that intentionally have no English and/or Vietnamese catalog entry.
+# Agent prompts, scripts sent to agents, and similar machine-facing text are out of
+# scope for UI/response translation (plan 2026-12-22, decision 5): they follow the
+# content language (zh|en), and Vietnamese display users get English content.
+# One JSON string per line, optionally followed by "# reason".
+"\n\n## 可用工具（只读）\n使用当前项目和个人已安装的 HTTP MCP 以及 agentflow__* 查询原单、评论和文档。stdio MCP 不可用。不要调用写入类工具。资料足够后调用 submit_clarification。\n" # clarify agent prompt (clarify_mcp.go), content language zh|en
+"TAPD 的 id/workspace_id/entry_id 必须是字符串，读取用 tapd__proxy_execute_tool。\n" # clarify agent prompt (clarify_mcp.go)
+"代码托管 Issue 用 gongfeng__get_issue_detail、gongfeng__get_issue_notes 读取。\n" # clarify agent prompt (clarify_mcp.go)
+"其他已安装的 HTTP MCP 按工具名直接调用，仅限只读。\n" # clarify agent prompt (clarify_mcp.go)
+"当前项目和个人可用 HTTP MCP：\n" # clarify agent prompt (clarify_mcp.go)
+"资料足够后调用 submit_clarification。\n" # clarify agent prompt (clarify_mcp.go)
+"这是 TAPD %s。先静默读取原单和评论。调用 tapd__proxy_execute_tool：tool_name=%s，tool_args.workspace_id=%s，tool_args.id=%s（字符串），tool_args.limit=1。评论同样调用该工具，tool_name=comments_get，tool_args.workspace_id=%s，tool_args.entry_type=%s，tool_args.entry_id=%s。不要用 params，必须用 tool_args。\n" # clarify agent prompt (clarify_mcp.go)
+"这是 TAPD %s。对话里已有此前分析，不要再重拉原单和评论。仅当出现尚未读取的新文档链接时才用对应 MCP 读取。\n" # clarify agent prompt (clarify_mcp.go)
+"这是尚未建单的需求草稿，没有原单可拉。描述或对话里出现上述工具能读取的链接时必须先读取后再出题；没有链接不要为了找原单去 list。\n" # clarify agent prompt (clarify_mcp.go)
+"这是工蜂 Issue。对话里已有此前分析，不要再重拉原单和评论。\n" # clarify agent prompt (clarify_mcp.go)
+"这是工蜂 Issue。必须读取原单：调用 gongfeng__get_issue_detail（project_id=%s, issue_iid=%d），并同步 gongfeng__get_issue_notes（project_id=%s, issue_id=%s）看评论。\n" # clarify agent prompt (clarify_mcp.go)
+"对齐仓库 %s 的集成分支 %s 与默认分支 %s。冲突文件：%s。\n\n## 执行要求（严格，禁止只输出计划）\n1. 进入本次对齐仓库的检出目录，在当前工作分支执行 git fetch origin %s && git merge origin/%s\n2. 逐个解决下方列出的冲突块：原则是保留双方有效实现；不确定取舍时选择对业务影响最小的方案并在提交说明里标注\n3. 全部解决后 git add 并 git commit，提交说明必须列出冲突文件与每个文件的取舍\n4. 不要 push（平台在校验通过后自动推送并创建基线 MR）；不要改动默认分支 %s\n5. 后续 verify 节点会校验 HEAD 必须是合并提交、无未解决冲突和残留标记，未实际执行会被打回\n\n## 冲突内容（ours=集成分支，theirs=默认分支）\n%s" # schedule.go merge-check agent task input (sync conflict resolution prompt)
+"（冲突块内容未能提取，请以 git merge 实际输出为准）" # schedule.go merge-check agent task input (conflict hunk fallback)
+"进化回放自动确认：原运行在此节点已继续执行。请沿用需求中的信息和常规默认做法继续，不要再等待人工补充。" # evolution_jobs.go replay approval note sent to the agent
+"[有效经验] " # evolution_jobs.go experienceLines: improver agent prompt
+"[避免重复失败] " # evolution_jobs.go experienceLines: improver agent prompt
+" -> 未通过/被打回原因：" # evolution_jobs.go experienceLines: improver agent prompt

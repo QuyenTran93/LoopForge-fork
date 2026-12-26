@@ -363,6 +363,7 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			h.invalidateIssueClarifySessionOnRepositoryChange(&v, existing)
 		}
 		var reparentWarnings []string
+		var replacedEpicBranches map[string]string
 		if found {
 			warnings, err := h.guardEpicReparent(v, existing)
 			if err != nil {
@@ -374,7 +375,9 @@ func (h issuesHandlers) issues(c *gin.Context) {
 				respond(c, err)
 				return
 			}
-			reparentWarnings = append(reparentWarnings, h.nestedEpicsBelowWarning(existing, h.reparentReplacedBranches(v, existing))...)
+			replacedEpicBranches = h.reparentReplacedBranches(v, existing)
+			reparentWarnings = append(reparentWarnings, h.nestedEpicsBelowWarning(existing, replacedEpicBranches)...)
+			h.reparentEpicBranchSources(&v, existing)
 		}
 		// Epic branch names are validated here, before any other write; the
 		// branches are only pushed and recorded once the issue is stored.
@@ -479,6 +482,10 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			respond(c, err)
 			return
 		}
+		// Nested epics cut from an epic branch this move replaced or cleared
+		// no longer count as cut from that name: it may be recut from the new
+		// base under the same name.
+		h.dropNestedEpicBranchSources(existing, replacedEpicBranches)
 		// Epic branches are recorded before any urgent dispatch, so a
 		// dispatched child already sees its parent's epic branch.
 		saveWarnings := h.applyEpicBranches(c, epicPlan, v.ID)

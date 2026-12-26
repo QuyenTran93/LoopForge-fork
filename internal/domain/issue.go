@@ -91,22 +91,45 @@ type Issue struct {
 // EpicBranchSource is the branch an epic branch was cut from: From is the
 // parent's epic branch for a middle epic, or "" for the repository's default
 // branch.
+//
+// Pending marks a source stored before the platform pushes the branch, once
+// it checked that the branch did not exist yet: a save that pushes the branch
+// but fails to record it (or a concurrent save of the same branch) then still
+// recognises the branch as the platform's own. A pending source becomes final
+// when the branch is recorded.
 type EpicBranchSource struct {
-	Branch string `json:"branch"`
-	From   string `json:"from,omitempty"`
+	Branch  string `json:"branch"`
+	From    string `json:"from,omitempty"`
+	Pending bool   `json:"pending,omitempty"`
 }
 
 // EpicBranchSourceFor returns the branch the epic branch named branch was cut
 // from on repositoryID ("" for the default branch), and whether that source is
 // known: it is only known when the platform created that same branch for this
-// issue.
+// issue and recorded it (a pending source does not count).
 func (i Issue) EpicBranchSourceFor(repositoryID, branch string) (string, bool) {
-	branch = strings.TrimSpace(branch)
-	source, ok := i.EpicBranchSources[strings.TrimSpace(repositoryID)]
-	if !ok || branch == "" || strings.TrimSpace(source.Branch) != branch {
+	from, pending, ok := i.epicBranchSource(repositoryID, branch)
+	if !ok || pending {
 		return "", false
 	}
-	return strings.TrimSpace(source.From), true
+	return from, true
+}
+
+// EpicBranchIntentFor is EpicBranchSourceFor that also accepts a pending
+// source: the platform created, or was about to create, the branch named
+// branch from the returned source when it did not exist yet.
+func (i Issue) EpicBranchIntentFor(repositoryID, branch string) (string, bool) {
+	from, _, ok := i.epicBranchSource(repositoryID, branch)
+	return from, ok
+}
+
+func (i Issue) epicBranchSource(repositoryID, branch string) (from string, pending, ok bool) {
+	branch = strings.TrimSpace(branch)
+	source, found := i.EpicBranchSources[strings.TrimSpace(repositoryID)]
+	if !found || branch == "" || strings.TrimSpace(source.Branch) != branch {
+		return "", false, false
+	}
+	return strings.TrimSpace(source.From), source.Pending, true
 }
 
 func (i Issue) Completed() bool {

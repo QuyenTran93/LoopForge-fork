@@ -516,10 +516,11 @@ func (h *scheduleHandlers) dispatchScheduledRun(job domain.ScheduleJob, issue do
 func (h *scheduleHandlers) guardScheduledBaseline(job domain.ScheduleJob, issues []domain.Issue) (map[string]domain.ScheduleJobBlocker, error) {
 	blocked := map[string]domain.ScheduleJobBlocker{}
 	seen := map[string]bool{}
+	// An epic child runs on its parent's epic branch, never on the
+	// integration baseline, so it neither aligns nor blocks a baseline.
+	epicChildren := epicChildIDs(h.deps, issues)
 	for _, issue := range issues {
-		// An epic child runs on its parent's epic branch, never on the
-		// integration baseline, so it neither aligns nor blocks a baseline.
-		if isEpicChild(h.deps, issue) {
+		if epicChildren[issue.ID] {
 			continue
 		}
 		repo, ok := h.issueRepository(issue)

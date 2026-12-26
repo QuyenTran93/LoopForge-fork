@@ -30,8 +30,15 @@ func TestRunJobSkipsEpicDispatchRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	if err := st.PutIssue(domain.Issue{ID: "epic", ProjectID: "platform", Status: "done", Number: 7}); err != nil {
+		t.Fatal(err)
+	}
 	for i, id := range []string{"no-epic", "shared", "finished", "on-epic", "plain"} {
-		if err := st.PutIssue(domain.Issue{ID: id, ProjectID: "platform", Status: "todo", Number: 100 - i}); err != nil {
+		parentID := "epic"
+		if id == "plain" {
+			parentID = ""
+		}
+		if err := st.PutIssue(domain.Issue{ID: id, ProjectID: "platform", Status: "todo", Number: 100 - i, ParentID: parentID}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -53,6 +60,25 @@ func TestRunJobSkipsEpicDispatchRefusals(t *testing.T) {
 	}
 	if strings.Join(dispatched, ",") != "plain" || result.LastDispatched != 1 || result.LastStatus == "failed" {
 		t.Fatalf("dispatched=%v result=%+v", dispatched, result)
+	}
+	// Every skipped epic child is reported with the refusal, its parent stuck.
+	if result.DependencyWaitingTotal != len(refusals) {
+		t.Fatalf("dependency waiting total = %d, want %d", result.DependencyWaitingTotal, len(refusals))
+	}
+	reported := map[string]domain.ScheduleJobBlocker{}
+	for _, b := range result.Blockers {
+		if b.IsDependency() {
+			reported[b.IssueID] = b
+		}
+	}
+	for id, message := range refusals {
+		b, ok := reported[id]
+		if !ok || b.Reason != message || len(b.Stuck) != 1 || b.Stuck[0].IssueID != "epic" || b.Stuck[0].IssueNumber != 7 || b.Stuck[0].Reason != message || b.Since.IsZero() {
+			t.Fatalf("epic child %s not reported: %+v", id, b)
+		}
+	}
+	if _, ok := reported["plain"]; ok {
+		t.Fatal("dispatched issue reported as skipped")
 	}
 }
 
@@ -81,11 +107,18 @@ func TestRunJobBaselineExemptIssueIgnoresBlocker(t *testing.T) {
 	svc.SetBaselineGuard(func(domain.ScheduleJob, []domain.Issue) (map[string]domain.ScheduleJobBlocker, error) {
 		return map[string]domain.ScheduleJobBlocker{"repo": {RepositoryID: "repo", Reason: "integration conflict"}}, nil
 	})
-	svc.SetBaselineExempt(func(issue domain.Issue) bool { return issue.ID == "child" })
+	calls := 0
+	svc.SetBaselineExempt(func(issues []domain.Issue) map[string]bool {
+		calls++
+		return map[string]bool{"child": true}
+	})
 	if _, err := svc.RunJob(job.ID); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Join(dispatched, ",") != "child" {
 		t.Fatalf("dispatched=%v, want only the exempt child", dispatched)
+	}
+	if calls != 1 {
+		t.Fatalf("exempt hook called %d times, want once per execution", calls)
 	}
 }

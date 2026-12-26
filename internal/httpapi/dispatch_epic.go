@@ -29,6 +29,15 @@ const (
 // returns the stored parent. Without AGENTFLOW_EPIC_BRANCHES, children keep the
 // non-epic dispatch, because no epic branch is created for their parent.
 func issueEpicRole(d *deps, issue domain.Issue) (epicRole, domain.Issue) {
+	return epicRoleWith(d, issue, func(projectID string) map[string]bool {
+		return projectParentIDs(d.repo.ProjectIssues(projectID))
+	})
+}
+
+// epicRoleWith is issueEpicRole with parentIDs returning the IDs of the
+// project's issues that have children; it is only called for an issue whose
+// parent exists in the same project.
+func epicRoleWith(d *deps, issue domain.Issue, parentIDs func(projectID string) map[string]bool) (epicRole, domain.Issue) {
 	parentID := strings.TrimSpace(issue.ParentID)
 	if !d.epicBranchesEnabled || parentID == "" || parentID == issue.ID {
 		return epicRoleNone, domain.Issue{}
@@ -37,19 +46,47 @@ func issueEpicRole(d *deps, issue domain.Issue) (epicRole, domain.Issue) {
 	if !ok || parent.ProjectID != issue.ProjectID {
 		return epicRoleNone, domain.Issue{}
 	}
-	for _, other := range d.repo.ProjectIssues(issue.ProjectID) {
-		if other.ID != issue.ID && strings.TrimSpace(other.ParentID) == issue.ID {
-			return epicRoleParent, domain.Issue{}
-		}
+	if parentIDs(issue.ProjectID)[issue.ID] {
+		return epicRoleParent, domain.Issue{}
 	}
 	return epicRoleChild, parent
 }
 
-// isEpicChild reports whether issue dispatches on its parent's epic branch,
-// so it ignores the repository's scheduled integration branch.
-func isEpicChild(d *deps, issue domain.Issue) bool {
-	role, _ := issueEpicRole(d, issue)
-	return role == epicRoleChild
+// projectParentIDs returns the IDs of the issues that have at least one child.
+func projectParentIDs(issues []domain.Issue) map[string]bool {
+	out := map[string]bool{}
+	for _, issue := range issues {
+		if parentID := strings.TrimSpace(issue.ParentID); parentID != "" && parentID != issue.ID {
+			out[parentID] = true
+		}
+	}
+	return out
+}
+
+// epicChildIDs returns the IDs of the issues that dispatch on their parent's
+// epic branch, so they ignore the repository's scheduled integration branch.
+// It reads each project's issues at most once for the whole batch (a scheduled
+// execution checks every matched issue).
+func epicChildIDs(d *deps, issues []domain.Issue) map[string]bool {
+	if !d.epicBranchesEnabled {
+		return nil
+	}
+	byProject := map[string]map[string]bool{}
+	parentIDs := func(projectID string) map[string]bool {
+		ids, ok := byProject[projectID]
+		if !ok {
+			ids = projectParentIDs(d.repo.ProjectIssues(projectID))
+			byProject[projectID] = ids
+		}
+		return ids
+	}
+	out := map[string]bool{}
+	for _, issue := range issues {
+		if role, _ := epicRoleWith(d, issue, parentIDs); role == epicRoleChild {
+			out[issue.ID] = true
+		}
+	}
+	return out
 }
 
 // parentEpicBranches resolves the parent's epic branch for every repository a
@@ -59,8 +96,8 @@ func isEpicChild(d *deps, issue domain.Issue) bool {
 // parent's branch is a shared main or integration branch (the child would
 // target it directly).
 func parentEpicBranches(parent domain.Issue, repositories []domain.Repository) (map[string]string, error) {
-	if parent.Completed() || strings.EqualFold(strings.TrimSpace(parent.Status), "cancelled") {
-		return nil, HTTPError{http.StatusConflict, fmt.Sprintf("Parent issue #%d is %s; its epic branch no longer receives child merge requests. Reopen the parent issue or detach this issue from it", parent.Number, strings.ToLower(strings.TrimSpace(parent.Status)))}
+	if state := epicParentFinishedState(parent); state != "" {
+		return nil, HTTPError{http.StatusConflict, fmt.Sprintf("Parent issue #%d is %s; its epic branch no longer receives child merge requests. Reopen the parent issue or detach this issue from it", parent.Number, state)}
 	}
 	branches := make(map[string]string, len(repositories))
 	for _, repository := range repositories {
@@ -74,6 +111,22 @@ func parentEpicBranches(parent domain.Issue, repositories []domain.Repository) (
 		branches[repository.ID] = epic
 	}
 	return branches, nil
+}
+
+// epicParentFinishedState describes a parent epic that is finished, or returns
+// "" while it still receives child merge requests. A parent closed on its
+// tracker counts even when the local status lags behind, and so does a parent
+// whose delivery (the epic MR into the default branch) is merged.
+func epicParentFinishedState(parent domain.Issue) string {
+	switch {
+	case parent.GongfengClosed() || parent.TrackerClosed():
+		return "closed in its tracker"
+	case parent.DeliveryLocked():
+		return "delivered (its merge request is merged)"
+	case epicIssueFinished(parent):
+		return strings.ToLower(strings.TrimSpace(parent.Status))
+	}
+	return ""
 }
 
 // childWorkBranchOnEpic rejects a child work branch (manual or from a deferred

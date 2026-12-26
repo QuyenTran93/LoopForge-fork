@@ -95,6 +95,26 @@ func TestBindRunnerRepositoriesUsesConfiguredMainBranchWhenBaseIsEmpty(t *testin
 	}
 }
 
+// The runner gets the default branch next to an epic base branch, so it can
+// fail a missing epic branch instead of letting the agent recreate it.
+func TestBindRunnerRepositoriesCarriesDefaultBranchForEpicBase(t *testing.T) {
+	t.Parallel()
+	repository := domain.RepositoryContext{RepositoryID: "repo", Name: "Service", CloneURL: "https://example.test/service.git", DefaultBranch: "main", BaseBranch: "feature/epic-7"}
+	for _, run := range []domain.Run{
+		{Repository: repository},
+		{Repositories: []domain.RepositoryContext{repository}},
+	} {
+		invocation := &domain.RunnerInvocation{}
+		bindRunnerRepositories(invocation, run, "", "")
+		if len(invocation.Repositories) != 1 || invocation.Repositories[0].Ref != "feature/epic-7" || invocation.Repositories[0].DefaultBranch != "main" {
+			t.Fatalf("runner repository = %+v", invocation.Repositories)
+		}
+		if invocation.Repository != nil && invocation.Repository.DefaultBranch != "main" {
+			t.Fatalf("legacy runner binding lost the default branch: %+v", invocation.Repository)
+		}
+	}
+}
+
 func TestBindRunnerRepositoriesCarriesShallowCloneDecision(t *testing.T) {
 	for _, tt := range []struct {
 		name, branch                         string

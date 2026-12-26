@@ -370,6 +370,35 @@ func TestEpicChildBlockedWhenParentFinished(t *testing.T) {
 	}
 }
 
+// A parent closed on its tracker (even while its local status lags) or whose
+// epic MR is merged is finished too.
+func TestEpicChildBlockedWhenParentClosedInTrackerOrDelivered(t *testing.T) {
+	for name, tc := range map[string]struct {
+		parent domain.Issue
+		state  string
+	}{
+		"tracker closed": {
+			parent: domain.Issue{Status: "in_progress", Source: "github", ExternalRef: &domain.ExternalRef{Source: "github", ExternalID: "41", ExternalState: "closed"}},
+			state:  "closed in its tracker",
+		},
+		"delivery merged": {
+			parent: domain.Issue{Status: "in_review", DeliveryState: "merged"},
+			state:  "delivered (its merge request is merged)",
+		},
+	} {
+		env := newEpicDispatchEnv(t)
+		parent := tc.parent
+		parent.ID, parent.Number, parent.Title = "epic", 7, "Epic"
+		parent.RepositoryIDs, parent.RepositoryBranches = []string{epicTestRepo}, map[string]string{epicTestRepo: epicTestBranch}
+		env.put(parent)
+		child := env.child("child-"+strings.ReplaceAll(name, " ", "-"), nil)
+		for _, req := range []dispatchRequest{{}, {ScheduleJobID: "job-1"}} {
+			_, err := env.plan(child, req)
+			wantHTTPError(t, err, http.StatusConflict, "Parent issue #7 is "+tc.state+"; its epic branch no longer receives child merge requests")
+		}
+	}
+}
+
 // Only an issue with a parent is resolved as an epic child; any other issue
 // (including a parent) keeps the non-epic dispatch.
 func TestIssueEpicRole(t *testing.T) {
@@ -386,8 +415,9 @@ func TestIssueEpicRole(t *testing.T) {
 	if role, _ := issueEpicRole(env.d, child); role != epicRoleParent {
 		t.Fatalf("nested epic role = %v, want parent", role)
 	}
-	if isEpicChild(env.d, parent) || isEpicChild(env.d, child) {
-		t.Fatal("isEpicChild accepted a non-child")
+	sibling := env.child("child-sibling", nil)
+	if ids := epicChildIDs(env.d, []domain.Issue{parent, child, sibling}); len(ids) != 1 || !ids[sibling.ID] {
+		t.Fatalf("epicChildIDs = %v, want only %s", ids, sibling.ID)
 	}
 }
 

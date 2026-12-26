@@ -1477,7 +1477,10 @@ func cloneRepository(ctx context.Context, workspace string, repo *domain.RunnerR
 	if !cached {
 		tail, err := gitwork.WatchClone(gitCtx, workspace, watch, options, args...)
 		if err != nil {
-			return fmt.Errorf("git clone %s: %w (%s)", domain.StripURLCredentials(repo.CloneURL), err, cloneOutput([]byte(tail), repo.GitToken))
+			cloneErr := fmt.Errorf("git clone %s: %w (%s)", domain.StripURLCredentials(repo.CloneURL), err, cloneOutput([]byte(tail), repo.GitToken))
+			// A missing epic (non-default) base branch is final: the first
+			// agent must not recreate it from the default branch.
+			return gitwork.WrapMissingBaseBranch(ref, repo.DefaultBranch, cloneErr)
 		}
 	}
 	// The branch steps below keep the bound they always had.

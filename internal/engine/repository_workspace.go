@@ -150,17 +150,7 @@ func shouldShallowClone(repository domain.RepositoryContext) bool {
 // silently drop the work already merged into it. Any other failure, and a
 // missing default branch, is returned unchanged.
 func missingBaseBranchError(repository domain.RepositoryContext, baseBranch string, err error) error {
-	if err == nil || baseBranch == "" || baseBranch == strings.TrimSpace(repository.DefaultBranch) || !cloneMissingRemoteBranch(err) {
-		return err
-	}
-	return gitwork.BaseBranchMissing(baseBranch, err)
-}
-
-// cloneMissingRemoteBranch reports a git clone --branch failure caused by a
-// branch that does not exist on the remote (not auth or network errors).
-func cloneMissingRemoteBranch(err error) bool {
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "not found in upstream") || strings.Contains(message, "couldn't find remote ref")
+	return gitwork.WrapMissingBaseBranch(baseBranch, repository.DefaultBranch, err)
 }
 
 func prepareRepository(ctx context.Context, workspace string, repository domain.RepositoryContext) error {

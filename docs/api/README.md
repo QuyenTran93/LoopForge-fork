@@ -101,10 +101,10 @@ curl -H "Authorization: Bearer $AGENTFLOW_TOKEN" "$AGENTFLOW_URL/api/health"
 - **`warnings`**：`POST/PUT /api/issues` 的响应可能附带 `warnings: string[]`（新增字段，旧客户端可忽略）：远端不可达或缺少凭据时保存仍返回 `200`，该仓库不记录分支；编辑把已记录的 epic 分支留空时，分支被保留并给出提示。
 - **子需求派发**（`POST /api/issues/{issueId}/dispatch`、定时任务）：base branch 与 MR 目标分支均为父需求的 epic 分支，不使用仓库的定时集成分支，LOOP 结束后平台也不做合并；子需求自己的 LOOP 负责 MR 工作分支 → epic 分支的评审与合并，`mode=mr` 门禁与 verify-merged 只认可合入 epic 分支的 MR。
   - 父需求缺少子需求某个仓库的 epic 分支时返回 `409`：`Parent issue #N has no epic branch for repository X; save the parent issue with repositories bound first`。
-  - 父需求已完成或取消（`done`/`closed`/`cancelled`）时返回 `409`：`Parent issue #N is done; its epic branch no longer receives child merge requests …`；父需求记录的分支是默认分支、`master` 或集成分支时返回 `409`：`Parent issue #N uses the shared branch … as its epic branch …`。定时任务跳过这类被拒绝的子需求，继续派发其他需求；定时基线守卫不会因子需求对齐或阻塞仓库。
+  - 父需求已完成或取消（`done`/`closed`/`cancelled`）、已在外部跟踪系统关闭（即使本地状态尚未同步）或其 epic MR 已合并时返回 `409`：`Parent issue #N is done; its epic branch no longer receives child merge requests …`；父需求记录的分支是默认分支、`master` 或集成分支时返回 `409`：`Parent issue #N uses the shared branch … as its epic branch …`。定时任务跳过这类被拒绝的子需求，继续派发其他需求，并把被跳过的子需求列为 `dependency` 阻塞项（`reason` 与父需求的 `stuck` 条目记录拒绝原因）；定时基线守卫不会因子需求对齐或阻塞仓库。
   - 子需求自身的工作分支（手动或延期重跑）等于 epic 分支时返回 `400`。
 - **父需求派发**：所有子需求完成（`done`/`closed`）后，父需求在已有 epic 分支上继续，MR 目标为仓库默认分支；由父需求自己的 LOOP 合并 epic → 默认分支，平台不会自动合并。
-- **epic 分支被删除时必须手动恢复**：平台不会从默认分支重新创建它；子需求运行在检出时直接失败（不会交给 Agent 兜底处理），错误包含 `base branch feature/epic-N does not exist on origin; it is not recreated automatically`。
+- **epic 分支被删除时必须手动恢复**：平台不会从默认分支重新创建它；子需求运行在检出时直接失败（平台与远程执行机均如此，不会交给 Agent 兜底处理），错误包含 `base branch feature/epic-N does not exist on origin; it is not recreated automatically`。
 
 ### 能力注册表
 

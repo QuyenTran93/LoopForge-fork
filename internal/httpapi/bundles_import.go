@@ -392,7 +392,9 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context, importRelease *func())
 		bundleError(c, http.StatusBadRequest, bundleInvalid("bundle is required"))
 		return req, domain.BundleImportPlan{}, false
 	}
-	shape, err := domain.ScanBundleShape(body.Bundle)
+	// The scan stops at the first count over a bound and when the client
+	// goes away.
+	shape, err := domain.ScanBundleShapeContext(c.Request.Context(), body.Bundle)
 	if err != nil {
 		bundleError(c, http.StatusBadRequest, bundleInvalid("invalid bundle: "+err.Error()))
 		return req, domain.BundleImportPlan{}, false
@@ -462,12 +464,13 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context, importRelease *func())
 		state.Existing[ref] = asset
 	}
 	state.Invalid = map[domain.BundleItemRef]string{}
+	lang := locale.Request(c.Request)
 	for _, agent := range req.Bundle.Assets.Agents {
 		if !bundleBuiltInOrDefaultExecutor(agent) {
 			continue // a target executor; the planner checks that it exists
 		}
-		if err := validateCatalogAgentExecutor(&agent); err != nil {
-			state.Invalid[domain.BundleItemRef{Type: domain.BundleAssetAgent, ID: agent.ID}] = err.Error()
+		if err := validateCatalogAgentExecutorIn(&agent, lang); err != nil {
+			state.Invalid[domain.BundleItemRef{Type: domain.BundleAssetAgent, ID: agent.ID}] = lang.Message(err.Error())
 		}
 	}
 	if len(req.Bundle.Assets.Workflows) > 0 {

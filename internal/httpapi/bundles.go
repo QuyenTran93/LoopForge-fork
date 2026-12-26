@@ -127,6 +127,16 @@ func (h *bundleHandlers) export(c *gin.Context) {
 		bundleError(c, http.StatusRequestEntityTooLarge, bundleTooLarge())
 		return
 	}
+	// An import scans the encoded bundle before decoding it (object keys,
+	// list items); the same scan of the export keeps it importable.
+	if shape, err := domain.ScanBundleShapeContext(c.Request.Context(), raw); err != nil {
+		h.respondBundleError(c, err)
+		return
+	} else if msg := shape.LimitError(); msg != "" {
+		bundleError(c, http.StatusRequestEntityTooLarge, &domain.BundleError{Code: domain.BundleErrLimitExceeded,
+			Message: msg + "; an import does not accept this, so export the assets in several bundles"})
+		return
+	}
 	if c.Query("download") == "1" {
 		c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": bundleFileName(bundle)}))
 	}

@@ -53,6 +53,15 @@ const (
 	// BundleImportMaxMCPAuthBytes caps an imported MCP server's authType and
 	// credentialKind, which the credential lines quote.
 	BundleImportMaxMCPAuthBytes = 128
+	// BundleImportMaxSettingBytes caps the short settings the runner check
+	// and the preview step trim again on every (nested) visit: a role's
+	// model, effort and runner binding, a LOOP node's runner binding, a LOOP
+	// preview contract's kind, executor ID and model, and an edge's when,
+	// condition type and condition artifact.
+	BundleImportMaxSettingBytes = 256
+	// BundleImportMaxConditionValueBytes caps one edge condition value and
+	// the edge condition's JSON pointer and equals value.
+	BundleImportMaxConditionValueBytes = 4096
 	// bundlePlanEntryOverhead is counted per reason/requirement/warning on
 	// top of its text, for the JSON around it.
 	bundlePlanEntryOverhead = 64
@@ -118,17 +127,60 @@ func BundleFieldSizeError(b Bundle) string {
 			}
 		}
 	}
+	// Free-text settings are not quoted: a rejected value may be blank.
+	overSetting := func(what, value string, limit int) string {
+		if len(value) > limit {
+			return fmt.Sprintf("%s exceeds %d bytes", what, limit)
+		}
+		return ""
+	}
 	for _, wf := range b.Assets.Workflows {
+		loop := "LOOP " + bundleQuote(wf.ID)
 		for _, node := range wf.Nodes {
-			if msg := first(over("node ID of LOOP "+bundleQuote(wf.ID)+":", node.ID, BundleImportMaxIDBytes),
-				over("node name of LOOP "+bundleQuote(wf.ID)+":", node.Name, BundleImportMaxNameBytes),
-				over("node executor of LOOP "+bundleQuote(wf.ID)+":", node.ExecutorID, BundleImportMaxIDBytes)); msg != "" {
+			if msg := first(over("node ID of "+loop+":", node.ID, BundleImportMaxIDBytes),
+				over("node name of "+loop+":", node.Name, BundleImportMaxNameBytes),
+				over("node executor of "+loop+":", node.ExecutorID, BundleImportMaxIDBytes),
+				overSetting("a node runner binding of "+loop, node.ExecutionRunnerID, BundleImportMaxSettingBytes)); msg != "" {
+				return msg
+			}
+		}
+		for _, edge := range wf.Edges {
+			if msg := first(overSetting("an edge ID of "+loop, edge.ID, BundleImportMaxIDBytes),
+				overSetting("an edge source of "+loop, edge.Source, BundleImportMaxIDBytes),
+				overSetting("an edge target of "+loop, edge.Target, BundleImportMaxIDBytes),
+				overSetting("an edge when of "+loop, edge.When, BundleImportMaxSettingBytes)); msg != "" {
+				return msg
+			}
+			if c := edge.Condition; c != nil {
+				if msg := first(overSetting("an edge condition type of "+loop, c.Type, BundleImportMaxSettingBytes),
+					overSetting("an edge condition artifact of "+loop, c.Artifact, BundleImportMaxSettingBytes),
+					overSetting("an edge condition pointer of "+loop, c.Pointer, BundleImportMaxConditionValueBytes),
+					overSetting("an edge condition equals value of "+loop, string(c.Equals), BundleImportMaxConditionValueBytes)); msg != "" {
+					return msg
+				}
+				for _, value := range c.Values {
+					if msg := overSetting("an edge condition value of "+loop, value, BundleImportMaxConditionValueBytes); msg != "" {
+						return msg
+					}
+				}
+			}
+		}
+		if p := wf.Preview; p != nil {
+			if msg := first(overSetting("the preview kind of "+loop, p.Kind, BundleImportMaxSettingBytes),
+				overSetting("the preview executor of "+loop, p.ExecutorID, BundleImportMaxIDBytes),
+				overSetting("the preview model of "+loop, p.Model, BundleImportMaxSettingBytes),
+				overSetting("the preview source path of "+loop, p.SourcePath, BundleImportMaxPathBytes),
+				overSetting("the preview index file of "+loop, p.IndexFile, BundleImportMaxPathBytes)); msg != "" {
 				return msg
 			}
 		}
 	}
 	for _, agent := range b.Assets.Agents {
-		if msg := over("the executor of role "+bundleQuote(agent.ID), agent.ExecutorID, BundleImportMaxIDBytes); msg != "" {
+		role := "role " + bundleQuote(agent.ID)
+		if msg := first(over("the executor of "+role, agent.ExecutorID, BundleImportMaxIDBytes),
+			overSetting("the model of "+role, agent.Model, BundleImportMaxSettingBytes),
+			overSetting("the effort of "+role, agent.Effort, BundleImportMaxSettingBytes),
+			overSetting("the runner binding of "+role, agent.ExecutionRunnerID, BundleImportMaxSettingBytes)); msg != "" {
 			return msg
 		}
 	}

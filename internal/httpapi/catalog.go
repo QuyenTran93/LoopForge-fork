@@ -462,6 +462,13 @@ func (h *catalogHandlers) requireAgentWriter(c *gin.Context, agent domain.AgentD
 }
 
 func validateCatalogAgentExecutor(agent *domain.AgentDefinition) error {
+	return validateCatalogAgentExecutorIn(agent, locale.Chinese)
+}
+
+// validateCatalogAgentExecutorIn is validateCatalogAgentExecutor with the
+// unsupported-CLI and missing-model reasons in lang (an import preview
+// returns them as item reasons in the request language).
+func validateCatalogAgentExecutorIn(agent *domain.AgentDefinition, lang locale.Language) error {
 	agent.ExecutorID = strings.TrimSpace(agent.ExecutorID)
 	agent.Model = strings.TrimSpace(agent.Model)
 	agent.Effort = strings.TrimSpace(agent.Effort)
@@ -475,10 +482,10 @@ func validateCatalogAgentExecutor(agent *domain.AgentDefinition) error {
 	}
 	executor, ok := repo.BuiltInExecutor(agent.ExecutorID)
 	if !ok {
-		return fmt.Errorf("不支持的 CLI：%s", agent.ExecutorID)
+		return errors.New(lang.Text("不支持的 CLI："+agent.ExecutorID, "unsupported CLI: "+agent.ExecutorID))
 	}
 	if runtime.AgentCLIRequiresExplicitModel(executor.Kind) && (agent.Model == "" || agent.Model == "default") {
-		return fmt.Errorf("%s 需要指定模型", executor.Name)
+		return errors.New(lang.Text(executor.Name+" 需要指定模型", executor.Name+" requires a model"))
 	}
 	return domain.ValidateAgentEffort(agent.Effort, executor.Kind)
 }

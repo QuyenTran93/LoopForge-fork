@@ -2,6 +2,7 @@ package domain
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,11 +30,15 @@ type BundleShape struct {
 	// every object that decodes into a map, at any depth: each one is a value
 	// encoding/json allocates, however few bytes it takes in the body.
 	CollectionItems int
-	Files           int // keys of Bundle.Files
-	ManifestAssets  int
-	ManifestFiles   int
-	Secrets         int
-	Requirements    int
+	// ObjectKeys counts every object key at any depth, struct fields
+	// included: a repeated or unknown key takes a few bytes but costs the
+	// scan and the decoder as much as any other value.
+	ObjectKeys     int
+	Files          int // keys of Bundle.Files
+	ManifestAssets int
+	ManifestFiles  int
+	Secrets        int
+	Requirements   int
 }
 
 // AssetCount is the number of definitions in the bundle.
@@ -61,12 +66,51 @@ func (s BundleShape) LimitError() string {
 		return bundleWorkflowPartsMessage
 	case s.CollectionItems > BundleImportMaxCollectionItems:
 		return bundleCollectionItemsMessage
+	case s.ObjectKeys > BundleImportMaxObjectKeys:
+		return bundleObjectKeysMessage
 	case s.Secrets > BundleImportMaxEntries:
 		return fmt.Sprintf("the bundle declares more than %d secrets", BundleImportMaxEntries)
 	case s.Requirements > BundleImportMaxEntries:
 		return fmt.Sprintf("the bundle declares more than %d requirements", BundleImportMaxEntries)
 	}
 	return ""
+}
+
+// BundleImportMaxObjectKeys caps the object keys of an encoded bundle at any
+// depth (BundleShape.ObjectKeys). Export scans its own encoding against it
+// too, so an exported bundle stays importable.
+const BundleImportMaxObjectKeys = 1_000_000
+
+var bundleObjectKeysMessage = fmt.Sprintf("the bundle has more than %d object keys in total", BundleImportMaxObjectKeys)
+
+// bundleScanCheckEvery is how many keys and items the scan reads between two
+// checks of its context.
+const bundleScanCheckEvery = 4096
+
+// errBundleScanLimit stops a scan once a count is over its bound; the shape
+// read so far is returned, and its LimitError names the bound.
+var errBundleScanLimit = errors.New("bundle scan limit")
+
+// bundleScanner is the state of one ScanBundleShapeContext call.
+type bundleScanner struct {
+	ctx   context.Context
+	s     *BundleShape
+	steps int
+}
+
+// step is called for every object key and array element. It stops the scan
+// once the key or item count is over its bound, and checks the context every
+// bundleScanCheckEvery steps.
+func (sc *bundleScanner) step() error {
+	if sc.s.ObjectKeys > BundleImportMaxObjectKeys || sc.s.CollectionItems > BundleImportMaxCollectionItems ||
+		sc.s.WorkflowParts > BundleImportMaxWorkflowParts {
+		return errBundleScanLimit
+	}
+	sc.steps++
+	if sc.steps%bundleScanCheckEvery == 0 {
+		return sc.ctx.Err()
+	}
+	return nil
 }
 
 // bundleScanMaxDepth matches the nesting limit of encoding/json.
@@ -76,14 +120,26 @@ const bundleScanMaxDepth = 10000
 // bundleScanMaxDepth.
 var errBundleScanDepth = errors.New("the bundle is nested too deeply")
 
-// ScanBundleShape walks the encoded bundle token by token and counts its
-// assets, files, secrets and requirements. Memory stays bounded by the
-// largest single token, whatever the number of items.
+// ScanBundleShape is ScanBundleShapeContext without a context.
 func ScanBundleShape(raw []byte) (BundleShape, error) {
+	return ScanBundleShapeContext(context.Background(), raw)
+}
+
+// ScanBundleShapeContext walks the encoded bundle token by token and counts
+// its assets, files, secrets and requirements. Memory stays bounded by the
+// largest single token, whatever the number of items. Time is bounded too:
+// the scan stops as soon as the object key, collection item or LOOP part
+// count is over its bound (the shape read so far is returned, and its
+// LimitError is set), or when ctx ends (ctx.Err() is returned).
+func ScanBundleShapeContext(ctx context.Context, raw []byte) (BundleShape, error) {
 	s := BundleShape{Assets: map[string]int{}}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
-	if err := scanBundleValue(dec, &s, nil, bundleScanRootType, 0); err != nil {
+	sc := &bundleScanner{ctx: ctx, s: &s}
+	if err := sc.value(dec, nil, bundleScanRootType, 0); err != nil {
+		if errors.Is(err, errBundleScanLimit) {
+			return s, nil
+		}
 		return BundleShape{}, err
 	}
 	if _, err := dec.Token(); err != io.EOF {
@@ -92,12 +148,13 @@ func ScanBundleShape(raw []byte) (BundleShape, error) {
 	return s, nil
 }
 
-// scanBundleValue reads one value at path and counts the elements of the
+// value reads one value at path and counts the elements of the
 // arrays and objects the bundle limits apply to. typ is the Go type the value
 // decodes into; nil when it decodes into nothing known (an unknown key, or a
 // value of the wrong JSON kind), and then every array element and object
 // entry below it counts as a collection item.
-func scanBundleValue(dec *json.Decoder, s *BundleShape, path []string, typ reflect.Type, depth int) error {
+func (sc *bundleScanner) value(dec *json.Decoder, path []string, typ reflect.Type, depth int) error {
+	s := sc.s
 	if depth > bundleScanMaxDepth {
 		return errBundleScanDepth
 	}
@@ -124,6 +181,10 @@ func scanBundleValue(dec *json.Decoder, s *BundleShape, path []string, typ refle
 			if err != nil {
 				return err
 			}
+			s.ObjectKeys++
+			if err := sc.step(); err != nil {
+				return err
+			}
 			rawKey, _ := key.(string)
 			name := bundleScanKey(rawKey)
 			if len(path) == 1 && path[0] == "files" {
@@ -146,7 +207,7 @@ func scanBundleValue(dec *json.Decoder, s *BundleShape, path []string, typ refle
 			} else {
 				s.CollectionItems++
 			}
-			if err := scanBundleValue(dec, s, bundleScanChild(path, name), child, depth+1); err != nil {
+			if err := sc.value(dec, bundleScanChild(path, name), child, depth+1); err != nil {
 				return err
 			}
 		}
@@ -174,7 +235,10 @@ func scanBundleValue(dec *json.Decoder, s *BundleShape, path []string, typ refle
 					s.Requirements++
 				}
 			}
-			if err := scanBundleValue(dec, s, bundleScanChild(path, "[]"), elem, depth+1); err != nil {
+			if err := sc.step(); err != nil {
+				return err
+			}
+			if err := sc.value(dec, bundleScanChild(path, "[]"), elem, depth+1); err != nil {
 				return err
 			}
 		}

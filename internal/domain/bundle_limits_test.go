@@ -29,6 +29,27 @@ func TestBundleFieldSizeErrorRejectsLongFields(t *testing.T) {
 		"requirement": func(b *Bundle) {
 			b.Manifest.Requirements = append(b.Manifest.Requirements, BundleRequirement{Kind: "x", AssetType: "agent", AssetID: "a1", Detail: strings.Repeat("d", BundleImportMaxDetailBytes+1)})
 		},
+		"role model":  func(b *Bundle) { b.Assets.Agents[0].Model = strings.Repeat(" ", BundleImportMaxSettingBytes+1) },
+		"role effort": func(b *Bundle) { b.Assets.Agents[0].Effort = strings.Repeat(" ", BundleImportMaxSettingBytes+1) },
+		"role runner": func(b *Bundle) {
+			b.Assets.Agents[0].ExecutionRunnerID = strings.Repeat("r", BundleImportMaxSettingBytes+1)
+		},
+		"node runner": func(b *Bundle) {
+			b.Assets.Workflows[0].Nodes[0].ExecutionRunnerID = strings.Repeat("r", BundleImportMaxSettingBytes+1)
+		},
+		"preview model": func(b *Bundle) {
+			b.Assets.Workflows[0].Preview = &PreviewContract{Enabled: true, Model: strings.Repeat(" ", BundleImportMaxSettingBytes+1)}
+		},
+		"preview source": func(b *Bundle) {
+			b.Assets.Workflows[0].Preview = &PreviewContract{Enabled: true, SourcePath: strings.Repeat("p", BundleImportMaxPathBytes+1)}
+		},
+		"edge when": func(b *Bundle) {
+			b.Assets.Workflows[0].Edges = append(b.Assets.Workflows[0].Edges, WorkflowEdge{ID: "e-long", When: strings.Repeat(" ", BundleImportMaxSettingBytes+1)})
+		},
+		"edge condition value": func(b *Bundle) {
+			b.Assets.Workflows[0].Edges = append(b.Assets.Workflows[0].Edges, WorkflowEdge{ID: "e-long",
+				Condition: &WorkflowCondition{Type: "route", Values: []string{strings.Repeat("v", BundleImportMaxConditionValueBytes+1)}}})
+		},
 		"header value": func(b *Bundle) {
 			b.Assets.MCPServers[0].Headers = map[string]string{"X": strings.Repeat("v", BundleImportMaxMCPValueBytes+1)}
 		},

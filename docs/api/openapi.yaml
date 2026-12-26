@@ -3368,7 +3368,14 @@ paths:
             bundle_limit_exceeded, the message names the bound): more than
             1000 assets or 2000 files, more than 20000 LOOP nodes and
             edges in total, more than 100000 list items and map entries at
-            any depth in total, more than 1000 secrets or requirements, an ID over 256 bytes, an asset name over 255
+            any depth in total, more than 1000000 object keys at any depth
+            in total, more than 1000 secrets or requirements, an ID
+            (including a role or LOOP node executor ID) over 256 bytes, a
+            role model, effort or runner binding, a LOOP node runner
+            binding, a LOOP preview kind or model, or an edge when,
+            condition type or artifact over 256 bytes, an edge condition
+            value, pointer or equals over 4096 bytes, a LOOP preview path
+            over 1024 bytes, an asset name over 255
             characters (or 1024 bytes), a LOOP node name over 1024 bytes, a
             skill or MCP file path over 512 characters (or 1024 bytes), an
             MCP authType or credentialKind over 128 bytes, an MCP URL over
@@ -3436,9 +3443,23 @@ paths:
         export (project credentials, approvers, notifications, runner
         bindings are dropped and listed in requirements). A bundle has at
         most 1000 assets and 2000 files (binary and skill inline files),
-        20000 LOOP nodes and edges in total, at most 100000 list items and map entries at any depth in total, and declares at most 1000 secrets and 1000 requirements; decisions and
-        secrets at most 1000 entries each. Field bounds: asset, reference,
-        LOOP node and decision newId IDs and secret refs up to 256 bytes;
+        20000 LOOP nodes and edges in total, at most 100000 list items and map entries at any depth in total,
+        at most 1000000 object keys at any depth in total (repeated and
+        unknown keys count too; the scan stops at the first bound passed),
+        and declares at most 1000 secrets and 1000 requirements; decisions and
+        secrets at most 1000 entries each. A LOOP in the bundle must not
+        carry run-only fields (sopCheckpoint, sandboxSnapshot,
+        executorDefaults, routingRoleFingerprints, groupSopHandoff,
+        groupCompletion, groupMembers, groupHistory, groupPlan): each must
+        be absent or null, else the bundle is refused with 400 before it is
+        decoded (export never writes them). Field bounds: asset, reference,
+        LOOP node, role and LOOP node executor and decision newId IDs and
+        secret refs up to 256 bytes; a role's model, effort and runner
+        binding, a LOOP node's runner binding, a LOOP preview's kind and
+        model, and an edge's when, condition type and condition artifact
+        up to 256 bytes; an edge condition value, pointer and equals up to
+        4096 bytes; a LOOP preview's source path and index file up to 1024
+        bytes;
         asset names up to 255 characters (and 1024 bytes); LOOP node names
         up to 1024 bytes; file paths up to 512 characters (and 1024 bytes);
         manifest requirement details up to 4096 bytes; an MCP authType and

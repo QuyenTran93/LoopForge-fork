@@ -1,0 +1,342 @@
+package httpapi
+
+import (
+	"errors"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"agentflow/internal/domain"
+	"agentflow/internal/engine"
+	"agentflow/internal/repo"
+	"agentflow/internal/runtime"
+	"agentflow/internal/tracker"
+)
+
+const (
+	epicTestProject = "platform"
+	epicTestFlow    = "epic-flow"
+	epicTestRepo    = "epic-repo"
+	epicTestOther   = "epic-repo-lib"
+	epicTestBranch  = "feature/epic-7"
+)
+
+type epicDispatchEnv struct {
+	t   *testing.T
+	st  *repo.Store
+	eng *engine.Engine
+	d   *deps
+}
+
+// newEpicDispatchEnv is a project with repository app (main, scheduled
+// integration branch agentflow/integration) and lib, and epic #7 whose epic
+// branch for app is feature/epic-7.
+func newEpicDispatchEnv(t *testing.T) *epicDispatchEnv {
+	t.Helper()
+	st, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	for _, r := range []domain.Repository{
+		{ID: epicTestRepo, ProjectID: epicTestProject, Name: "app", CloneURL: "https://git.example.com/team/app.git", DefaultBranch: "main", IntegrateBranch: "agentflow/integration"},
+		{ID: epicTestOther, ProjectID: epicTestProject, Name: "lib", CloneURL: "https://git.example.com/team/lib.git", DefaultBranch: "main"},
+	} {
+		if err := st.PutRepository(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.PutWorkflow(domain.WorkflowDefinition{ID: epicTestFlow, Name: "Epic flow", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval"}}}); err != nil {
+		t.Fatal(err)
+	}
+	eng := engine.New(st, runtime.NewManager(filepath.Join(t.TempDir(), "workspaces")))
+	env := &epicDispatchEnv{t: t, st: st, eng: eng, d: &deps{repo: st, engine: eng, sync: tracker.NewService(), epicBranchesEnabled: true}}
+	env.put(domain.Issue{ID: "epic", Number: 7, Title: "Epic", RepositoryIDs: []string{epicTestRepo}, RepositoryBranches: map[string]string{epicTestRepo: epicTestBranch}})
+	return env
+}
+
+func (env *epicDispatchEnv) put(issue domain.Issue) domain.Issue {
+	env.t.Helper()
+	issue.ProjectID, issue.Kind, issue.WorkflowID = epicTestProject, "issue", epicTestFlow
+	if err := env.st.PutIssue(issue); err != nil {
+		env.t.Fatal(err)
+	}
+	stored, _ := env.st.Issue(issue.ID)
+	return stored
+}
+
+func (env *epicDispatchEnv) child(id string, mutate func(*domain.Issue)) domain.Issue {
+	env.t.Helper()
+	issue := domain.Issue{ID: id, Title: id, ParentID: "epic", RepositoryIDs: []string{epicTestRepo}}
+	if mutate != nil {
+		mutate(&issue)
+	}
+	return env.put(issue)
+}
+
+func (env *epicDispatchEnv) plan(issue domain.Issue, req dispatchRequest) (issueDispatchPlan, error) {
+	env.t.Helper()
+	req.IssueID = issue.ID
+	return planIssueDispatch(env.d, req, issue, 1)
+}
+
+func (env *epicDispatchEnv) dispatch(req dispatchRequest) domain.Run {
+	env.t.Helper()
+	task, err := dispatchIssue(env.d, req)
+	if err != nil {
+		env.t.Fatal(err)
+	}
+	env.t.Cleanup(func() { _ = env.eng.Cancel(task.RunID) })
+	run, _ := env.st.Run(task.RunID)
+	return run
+}
+
+func onlyRepository(t *testing.T, plan issueDispatchPlan) domain.RepositoryContext {
+	t.Helper()
+	if len(plan.repositories) != 1 {
+		t.Fatalf("repositories = %+v, want one", plan.repositories)
+	}
+	return plan.repositories[0]
+}
+
+func wantHTTPError(t *testing.T, err error, status int, message string) {
+	t.Helper()
+	var he HTTPError
+	if !errors.As(err, &he) || he.Status != status || !strings.Contains(he.Message, message) {
+		t.Fatalf("err = %v, want %d containing %q", err, status, message)
+	}
+}
+
+// AC1/AC2: a child, manual or scheduled, starts from and targets the epic
+// branch with a generated work branch, and never uses the integration branch.
+func TestEpicChildDispatchTargetsEpicBranch(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	for _, scheduled := range []bool{false, true} {
+		id, req := "child-manual", dispatchRequest{}
+		if scheduled {
+			id, req.ScheduleJobID = "child-scheduled", "job-1"
+		}
+		child := env.child(id, nil)
+		plan, err := env.plan(child, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rc := onlyRepository(t, plan)
+		if rc.BaseBranch != epicTestBranch || rc.IntegrateBranch != "" || rc.WorkBranch != "" || rc.RequireExistingWorkBranch {
+			t.Fatalf("scheduled=%v child repository context = %+v", scheduled, rc)
+		}
+		if plan.epicParent == nil || plan.epicParent.Number != 7 {
+			t.Fatalf("plan epic parent = %+v", plan.epicParent)
+		}
+		if scheduled {
+			run := domain.Run{ExecutionContext: plan.execution, Repositories: plan.repositories}
+			if strings.Contains(strings.Join([]string{rc.BaseBranch, rc.IntegrateBranch, rc.WorkBranch}, " "), "agentflow/integration") {
+				t.Fatalf("integration branch leaked into %+v", rc)
+			}
+			if plan.execution.ScheduleJobID != "job-1" || len(run.RepositoryContexts()) != 1 {
+				t.Fatalf("scheduled plan = %+v", plan.execution)
+			}
+		}
+	}
+}
+
+// AC6: the child prompt names the epic branch as base and MR target, explains
+// the epic, and carries no scheduled integration block.
+func TestEpicChildDispatchPrompt(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	for _, req := range []dispatchRequest{{IssueID: "child-prompt"}, {IssueID: "child-prompt-scheduled", ScheduleJobID: "job-1"}} {
+		env.child(req.IssueID, nil)
+		run := env.dispatch(req)
+		for _, want := range []string{
+			"base branch: " + epicTestBranch,
+			"merge request target branch: " + epicTestBranch,
+			"this issue is part of epic #7; its MR targets the epic branch feature/epic-7, not main",
+		} {
+			if strings.Count(run.Input, want) != 1 {
+				t.Fatalf("%s prompt must contain %q once:\n%s", req.IssueID, want, run.Input)
+			}
+		}
+		if strings.Contains(run.Input, "scheduled integration branch") || strings.Contains(run.Input, "agentflow/integration") {
+			t.Fatalf("%s prompt carries the scheduled integration block:\n%s", req.IssueID, run.Input)
+		}
+		if run.Repository.BaseBranch != epicTestBranch || run.Repository.IntegrateBranch != "" {
+			t.Fatalf("%s run repository = %+v", req.IssueID, run.Repository)
+		}
+	}
+}
+
+// AC3: a child continuing its own manual work branch keeps it, still on the
+// epic branch.
+func TestEpicChildManualWorkBranchTargetsEpic(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	for _, scheduled := range []bool{false, true} {
+		id, req := "child-own-branch", dispatchRequest{}
+		if scheduled {
+			id, req.ScheduleJobID = "child-own-branch-scheduled", "job-1"
+		}
+		child := env.child(id, func(i *domain.Issue) { i.RepositoryBranches = map[string]string{epicTestRepo: "feature/child-own"} })
+		plan, err := env.plan(child, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rc := onlyRepository(t, plan)
+		if rc.WorkBranch != "feature/child-own" || !rc.RequireExistingWorkBranch || rc.BaseBranch != epicTestBranch || rc.IntegrateBranch != "" {
+			t.Fatalf("scheduled=%v child repository context = %+v", scheduled, rc)
+		}
+	}
+}
+
+// AC4: the shared epic branch cannot be a child's own work branch.
+func TestEpicChildWorkBranchEqualToEpicIsRejected(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	child := env.child("child-on-epic", func(i *domain.Issue) { i.RepositoryBranches = map[string]string{epicTestRepo: epicTestBranch} })
+	_, err := env.plan(child, dispatchRequest{})
+	wantHTTPError(t, err, http.StatusBadRequest, "work branch feature/epic-7 is the parent's epic branch")
+	if _, err := dispatchIssue(env.d, dispatchRequest{IssueID: child.ID}); err == nil {
+		t.Fatal("dispatch accepted the epic branch as a child work branch")
+	}
+	if env.st.IssueHasTask(child.ID) {
+		t.Fatal("a rejected child dispatch created a task")
+	}
+}
+
+// AC5: a child on a repository the parent has no epic branch for gets 409.
+func TestEpicChildWithoutParentEpicBranchConflicts(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	child := env.child("child-lib", func(i *domain.Issue) { i.RepositoryIDs = []string{epicTestRepo, epicTestOther} })
+	_, err := env.plan(child, dispatchRequest{})
+	var he HTTPError
+	want := "Parent issue #7 has no epic branch for repository lib; save the parent issue with repositories bound first"
+	if !errors.As(err, &he) || he.Status != http.StatusConflict || he.Message != want {
+		t.Fatalf("err = %#v, want 409 %q", err, want)
+	}
+	_, err = env.plan(child, dispatchRequest{ScheduleJobID: "job-1"})
+	wantHTTPError(t, err, http.StatusConflict, want)
+}
+
+// Without AGENTFLOW_EPIC_BRANCHES no epic branch is created, so children keep
+// the non-epic dispatch (default branch, scheduled integration branch).
+func TestEpicChildDispatchNeedsEpicBranchesEnabled(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	env.d.epicBranchesEnabled = false
+	child := env.child("child-disabled", func(i *domain.Issue) { i.RepositoryIDs = []string{epicTestOther} })
+	plan, err := env.plan(child, dispatchRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rc := onlyRepository(t, plan); rc.BaseBranch != "main" || plan.epicParent != nil {
+		t.Fatalf("disabled epic branches changed child dispatch: %+v", rc)
+	}
+	scheduled := env.child("child-disabled-scheduled", nil)
+	plan, err = env.plan(scheduled, dispatchRequest{ScheduleJobID: "job-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rc := onlyRepository(t, plan); rc.BaseBranch != "agentflow/integration" || rc.IntegrateBranch != "agentflow/integration" {
+		t.Fatalf("disabled epic branches changed scheduled child dispatch: %+v", rc)
+	}
+}
+
+// AC7: the parent continues its epic branch and targets the default branch,
+// manual and scheduled, once its children are finished.
+func TestEpicParentDispatchContinuesEpicBranchIntoMain(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	child := env.child("child-done", nil)
+	parent, _ := env.st.Issue("epic")
+	if reason := domain.IssuePrerequisitesBlockedReason(env.st.UnmetIssuePrerequisites(parent), ""); reason == "" {
+		t.Fatal("the parent is not blocked while its child is unfinished")
+	}
+	if _, err := dispatchIssue(env.d, dispatchRequest{IssueID: parent.ID}); err == nil {
+		t.Fatal("the parent was dispatched while its child is unfinished")
+	} else {
+		wantHTTPError(t, err, http.StatusConflict, "")
+	}
+	child.Status = "done"
+	env.put(child)
+	parent, _ = env.st.Issue("epic")
+	for _, scheduled := range []bool{false, true} {
+		req := dispatchRequest{}
+		if scheduled {
+			req.ScheduleJobID = "job-1"
+		}
+		plan, err := env.plan(parent, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rc := onlyRepository(t, plan)
+		if rc.WorkBranch != epicTestBranch || !rc.RequireExistingWorkBranch || rc.BaseBranch != "main" || rc.IntegrateBranch != "" || plan.epicParent != nil {
+			t.Fatalf("scheduled=%v parent repository context = %+v", scheduled, rc)
+		}
+	}
+	run := env.dispatch(dispatchRequest{IssueID: parent.ID})
+	if !strings.Contains(run.Input, "existing work branch: feature/epic-7 (") || !strings.Contains(run.Input, "create or update its MR targeting main)") {
+		t.Fatalf("parent prompt must continue the epic branch into main:\n%s", run.Input)
+	}
+	if strings.Contains(run.Input, "is part of epic") {
+		t.Fatalf("parent prompt carries the child epic line:\n%s", run.Input)
+	}
+}
+
+// AC10: an issue outside any epic keeps today's dispatch, including the
+// scheduled integration branch.
+func TestNonEpicDispatchUnchanged(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	issue := env.put(domain.Issue{ID: "plain", Title: "plain", RepositoryIDs: []string{epicTestRepo}})
+	plan, err := env.plan(issue, dispatchRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rc := onlyRepository(t, plan); rc.BaseBranch != "main" || rc.IntegrateBranch != "" || plan.epicParent != nil {
+		t.Fatalf("manual non-epic repository context = %+v", rc)
+	}
+	plan, err = env.plan(issue, dispatchRequest{ScheduleJobID: "job-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rc := onlyRepository(t, plan); rc.BaseBranch != "agentflow/integration" || rc.IntegrateBranch != "agentflow/integration" {
+		t.Fatalf("scheduled non-epic repository context = %+v", rc)
+	}
+}
+
+// AC3/AC4: the deferred rerun of a child continues its pushed work branch on
+// the epic branch; a deferred work branch equal to the epic branch is refused.
+func TestEpicChildDeferredRerunTargetsEpic(t *testing.T) {
+	for _, tc := range []struct {
+		name, epic string
+		wantErr    bool
+	}{{"continues", epicTestBranch, false}, {"epic as work branch", "feature/a-work", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newDeferralEnv(t)
+			env.issues.deps.epicBranchesEnabled = true
+			if err := env.st.PutRepository(domain.Repository{ID: "repo-deferral", ProjectID: "deferral", Name: "app", CloneURL: "https://git.example.com/team/app.git", DefaultBranch: "main", IntegrateBranch: "integrate"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := env.st.PutIssue(domain.Issue{ID: "deferral-epic", ProjectID: "deferral", Kind: "requirement", Title: "Epic", Number: 40, RepositoryIDs: []string{"repo-deferral"}, RepositoryBranches: map[string]string{"repo-deferral": tc.epic}}); err != nil {
+				t.Fatal(err)
+			}
+			issue, err := env.st.PatchIssue(env.a.ID, func(current *domain.Issue) error {
+				current.RepositoryIDs, current.ParentID = []string{"repo-deferral"}, "deferral-epic"
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			env.deferredTask("task-a-1")
+			env.finishB()
+			issue, _ = env.st.Issue(issue.ID)
+			plan, err := planIssueDispatch(env.issues.deps, dispatchRequest{IssueID: issue.ID, ScheduleJobID: "job-1", AfterDeferral: true}, issue, 1)
+			if tc.wantErr {
+				wantHTTPError(t, err, http.StatusBadRequest, "is the parent's epic branch")
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			rc := onlyRepository(t, plan)
+			if rc.WorkBranch != "feature/a-work" || !rc.RequireExistingWorkBranch || rc.BaseBranch != epicTestBranch || rc.IntegrateBranch != "" {
+				t.Fatalf("deferred child repository context = %+v", rc)
+			}
+		})
+	}
+}

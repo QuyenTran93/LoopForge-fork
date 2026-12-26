@@ -144,6 +144,25 @@ func shouldShallowClone(repository domain.RepositoryContext) bool {
 	return !repository.ReadOnly && !repository.RequireExistingWorkBranch && existingDevelopmentBranch(repository)
 }
 
+// missingBaseBranchError explains a clone that failed because a base branch
+// other than the default branch (for example an epic branch) is missing on
+// origin. Such a branch is never recreated from the default branch: that would
+// silently drop the work already merged into it. Any other failure, and a
+// missing default branch, is returned unchanged.
+func missingBaseBranchError(repository domain.RepositoryContext, baseBranch string, err error) error {
+	if err == nil || baseBranch == "" || baseBranch == strings.TrimSpace(repository.DefaultBranch) || !cloneMissingRemoteBranch(err) {
+		return err
+	}
+	return fmt.Errorf("base branch %s does not exist on origin; it is not recreated automatically (restore it or fix the issue's branch): %w", baseBranch, err)
+}
+
+// cloneMissingRemoteBranch reports a git clone --branch failure caused by a
+// branch that does not exist on the remote (not auth or network errors).
+func cloneMissingRemoteBranch(err error) bool {
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "not found in upstream") || strings.Contains(message, "couldn't find remote ref")
+}
+
 func prepareRepository(ctx context.Context, workspace string, repository domain.RepositoryContext) error {
 	if repository.RepositoryID == "" {
 		return nil
@@ -243,20 +262,24 @@ func prepareRepository(ctx context.Context, workspace string, repository domain.
 			return err
 		}
 		if gitwork.UsesSSH(ctx) && !localIsGit {
-			return err
+			return missingBaseBranchError(repository, baseBranch, err)
 		}
 		if clearErr := reset(workspace); clearErr != nil {
 			return clearErr
 		}
 		if retryErr := clone(baseBranch, false); retryErr != nil {
 			if gitwork.UsesSSH(ctx) {
-				return retryErr // An SSH checkout never initializes a remote branch.
+				// An SSH checkout never initializes a remote branch.
+				return missingBaseBranchError(repository, baseBranch, retryErr)
 			}
 			if seeded, seedErr := seedEmptyRepository(ctx, workspace, cloneRemoteForGit(ctx, remote), repository.DefaultBranch, baseBranch, reset); seeded {
 				if seedErr != nil {
 					return seedErr
 				}
 			} else if !shouldSeedIntegrateBranch(repository, baseBranch) {
+				if missing := missingBaseBranchError(repository, baseBranch, retryErr); missing != retryErr {
+					return missing
+				}
 				return err
 			} else {
 				if mk := reset(workspace); mk != nil {

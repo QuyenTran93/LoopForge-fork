@@ -157,6 +157,20 @@ Job khuyến nghị cho bộ issue theo plan: `issueStatuses: ["todo"]` cùng `p
 
 Prompt mẫu cho agent tạo `dependsOn` và dùng `defer`: [plan-issue-creator](agent-prompts/plan-issue-creator.dependencies.md), [implement](agent-prompts/implement.prerequisites.md). Áp lên agent nền tảng là thao tác thủ công ngoài repo này.
 
+## Epic branch
+
+Khi bật `AGENTFLOW_EPIC_BRANCHES` (mặc định tắt, xem [deployment](deployment.md#epic-feature-branches)), một issue cha có issue con hoạt động như một **epic**: mọi issue con giao vào một epic branch dùng chung, còn issue cha giao branch đó vào branch chính.
+
+- **Tên.** `feature/epic-<số của issue cha>`, hoặc `<prefix>epic-<số của issue cha>` khi cách đặt tên work branch của repository dùng chế độ `prefix` (chế độ `ai` vẫn dùng `feature/`). Branch đã được ghi trên issue cha (ví dụ branch nhập tay) được giữ và dùng làm epic branch.
+- **Khi nào được tạo.** Khi lưu một issue có issue con, hoặc lưu một issue con mà issue cha chưa có epic branch cho một repository của nó. Nền tảng tạo branch trên remote của từng repository được gắn, từ branch chính (`defaultBranch`) của repository đó, bằng credential của người lưu, và ghi vào `repositoryBranches` của issue cha (cùng `baseBranch` khi issue cha chỉ có một repository). Epic đã xong hoặc đã huỷ không được tạo branch mới. Lưu issue không bao giờ tạo lại branch đã được ghi.
+- **`warnings`.** Nếu không kết nối được remote hoặc thiếu credential, việc lưu vẫn thành công; response có `warnings` (mỗi repository một thông báo) và repository đó không được ghi gì. Lưu lại để thử lại. Epic branch đã ghi mà một lần sửa để trống thì được giữ lại và cũng được báo trong `warnings`.
+- **Run của issue con → epic branch.** Issue con được dispatch với base branch = epic branch và MR target = epic branch, kể cả run theo lịch: integration branch theo lịch của repository bị bỏ qua và nền tảng không merge gì sau LOOP. Work branch được sinh như thường (hoặc tiếp tục branch riêng của issue con / branch của run bị hoãn). Prompt của issue con ghi `this issue is part of epic #N; its MR targets the epic branch …, not <branch chính>`. Chính LOOP của issue con mở MR work → epic, review và merge nó (merge-check, merge, verify-merged); gate `mode=mr` và verify-merged chỉ chấp nhận MR vào epic branch. Với implement LOOP chuẩn, issue con chỉ thành `done` sau khi MR đã merge vào epic branch; LOOP tuỳ chỉnh không có node merge sẽ để issue con `done` với MR còn mở (lựa chọn của người sở hữu LOOP).
+- **Run của issue cha → branch chính.** Issue cha vẫn chờ mọi issue con chưa xong (`unmetPrerequisites`). Khi tất cả đã done hoặc closed, issue cha được dispatch trên epic branch có sẵn (`existing work branch: feature/epic-N … create or update its MR targeting <branch chính>`), và chính LOOP của nó mở, review và merge MR epic vào branch chính. Nền tảng không bao giờ tự merge epic vào branch chính.
+- **`409` khi dispatch issue con.** `Parent issue #N has no epic branch for repository X; save the parent issue with repositories bound first`: issue cha chưa ghi epic branch cho một repository của issue con (ví dụ lúc lưu không kết nối được remote, hoặc cờ được bật sau khi issue cha đã lưu). Gắn repository vào issue cha rồi lưu lại.
+- **`400` khi dispatch issue con.** Work branch riêng của issue con (nhập tay hoặc từ run bị hoãn) không được trùng epic branch: branch đó dùng chung cho mọi issue con.
+- **Epic branch bị xoá phải được khôi phục thủ công.** Nền tảng không bao giờ tạo lại nó từ branch chính, vì như vậy sẽ âm thầm làm mất phần việc đã merge vào. Khi đó run của issue con lỗi lúc checkout với `base branch feature/epic-N does not exist on origin; it is not recreated automatically (…)`, còn run của issue cha lỗi vì work branch có sẵn không còn. Khôi phục branch trên remote (hoặc ghi branch khác cho issue cha) rồi chạy lại.
+- Epic lồng nhau (issue vừa là con vừa là cha) hiện được dispatch như issue cha.
+
 ## Quy ước tạo issue từ plan
 
 Dành cho LOOP `plan-issue-creator` và người tạo issue bằng tay từ plan trong `docs/plans/`:

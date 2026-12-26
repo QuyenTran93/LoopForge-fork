@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"agentflow/internal/apperr"
@@ -138,21 +137,38 @@ type graphExecutor struct {
 
 // cachedGraph answers each lookup of view once. It is meant for one batch of
 // checks over definitions that do not change meanwhile (one import request).
+// Keys hold IDs only, never free text an import does not bound (a role's
+// model or effort, LOOP tags), so a hit costs the same however long they are.
 func cachedGraph(view graphView) graphView {
-	roles := map[string]graphLookup[domain.AgentDefinition]{}
+	type roleKey struct {
+		workflow, project string
+		generic           bool
+		role              string
+	}
+	type sopRolesKey struct {
+		project string
+		generic bool
+		source  string
+	}
+	type executorKey struct {
+		role, roleExecutor, nodeExecutor string
+		modelSet                         bool
+	}
+	roles := map[roleKey]graphLookup[domain.AgentDefinition]{}
 	workflows := map[string]graphLookup[domain.WorkflowDefinition]{}
-	sopRoles := map[string]map[string]bool{}
-	executors := map[string]graphExecutor{}
+	sopRoles := map[sopRolesKey]map[string]bool{}
+	executors := map[executorKey]graphExecutor{}
 	runners := map[string]graphLookup[domain.Runner]{}
 	out := view
 	// A role lookup depends on the LOOP's ID, project and generic flag (a
-	// template's own roles, shadowed project roles), and on its nodes only
-	// for the baseline LOOP, which keeps the uncached lookup.
+	// template's own roles, shadowed project roles). The baseline LOOP's
+	// resolve role also takes the CLI of its node, so only that role keeps
+	// the uncached lookup.
 	out.roles = func(wf domain.WorkflowDefinition, id string) (domain.AgentDefinition, bool) {
-		if wf.ID == BaselineAlignWorkflowID {
+		if wf.ID == BaselineAlignWorkflowID && id == BaselineAlignAgentID {
 			return view.roles(wf, id)
 		}
-		key := graphKey(wf.ID, wf.ProjectID, strconv.FormatBool(wf.Generic), id)
+		key := roleKey{wf.ID, wf.ProjectID, wf.Generic, id}
 		if hit, ok := roles[key]; ok {
 			return hit.value, hit.ok
 		}
@@ -168,8 +184,15 @@ func cachedGraph(view graphView) graphView {
 		workflows[id] = graphLookup[domain.WorkflowDefinition]{wf, ok}
 		return wf, ok
 	}
+	// templateSOPRoleIDs reads the project, the generic flag and the
+	// template the LOOP comes from: its own ID when generic, else its first
+	// generic-source tag.
 	out.sopRoleIDs = func(wf domain.WorkflowDefinition) map[string]bool {
-		key := graphKey(wf.ID, wf.ProjectID, strconv.FormatBool(wf.Generic), strings.Join(wf.Tags, "\x00"))
+		source := templateSource(wf)
+		if len(source) > maxTemplateIDBytes {
+			return nil // no stored LOOP has such an ID
+		}
+		key := sopRolesKey{project: wf.ProjectID, generic: wf.Generic, source: source}
 		if ids, ok := sopRoles[key]; ok {
 			return ids
 		}
@@ -177,16 +200,37 @@ func cachedGraph(view graphView) graphView {
 		sopRoles[key] = ids
 		return ids
 	}
-	// resolveNodeExecutor reads the role's ID, executor, model and effort
-	// and the node's executor.
+	// resolveNodeExecutor picks the executor from the role's or the node's
+	// executor ID and reads the role's model only to tell whether it is set
+	// (a legacy executor's model applies otherwise); a set model and effort
+	// replace the executor's. The cached entry is resolved without them and
+	// they are applied on each lookup.
 	out.executor = func(node domain.WorkflowNode, role domain.AgentDefinition) (domain.ExecutorDefinition, error) {
-		key := graphKey(role.ID, role.ExecutorID, role.Model, role.Effort, node.ExecutorID)
-		if hit, ok := executors[key]; ok {
+		modelSet := strings.TrimSpace(role.Model) != ""
+		key := executorKey{role.ID, role.ExecutorID, node.ExecutorID, modelSet}
+		hit, ok := executors[key]
+		if !ok {
+			base := domain.AgentDefinition{ID: role.ID, ExecutorID: role.ExecutorID}
+			if modelSet {
+				base.Model = role.Model
+			}
+			hit.ex, hit.err = view.executor(node, base)
+			if hit.err == nil && modelSet {
+				hit.ex.Model = ""
+			}
+			executors[key] = hit
+		}
+		if hit.err != nil {
 			return hit.ex, hit.err
 		}
-		ex, err := view.executor(node, role)
-		executors[key] = graphExecutor{ex, err}
-		return ex, err
+		ex := hit.ex
+		if modelSet {
+			ex.Model = role.Model
+		}
+		if strings.TrimSpace(role.Effort) != "" {
+			ex.Effort = role.Effort
+		}
+		return ex, nil
 	}
 	out.runner = func(id string) (domain.Runner, bool) {
 		if hit, ok := runners[id]; ok {
@@ -199,9 +243,9 @@ func cachedGraph(view graphView) graphView {
 	return out
 }
 
-func graphKey(parts ...string) string {
-	return strings.Join(parts, "\x00")
-}
+// maxTemplateIDBytes bounds the bytes of a stored LOOP ID: the id columns
+// hold domain.MaxResourceIDLength characters of at most 4 bytes each.
+const maxTemplateIDBytes = 4 * domain.MaxResourceIDLength
 
 // nestedLOOPVisible follows the project catalog: a LOOP node may run its own
 // project's LOOPs, shared LOOPs and generic templates.

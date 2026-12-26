@@ -135,7 +135,14 @@ func scanBundleValue(dec *json.Decoder, s *BundleShape, path []string, typ refle
 			}
 			child := elem
 			if isStruct {
-				child = bundleScanFieldType(typ, rawKey)
+				field, known := bundleScanField(typ, rawKey)
+				child = field.typ
+				if known && typ == bundleScanWorkflowType && bundleWorkflowRunOnlyFields[field.name] {
+					if err := bundleScanRunOnly(dec, field.name); err != nil {
+						return err
+					}
+					continue
+				}
 			} else {
 				s.CollectionItems++
 			}
@@ -247,22 +254,56 @@ func bundleJSONFields(t reflect.Type) []bundleJSONField {
 	return fields
 }
 
-// bundleScanFieldType is the type of the field key decodes into, matched as
-// encoding/json does (exact name first, then Unicode case folding); nil for
-// an unknown key.
-func bundleScanFieldType(t reflect.Type, key string) reflect.Type {
+// bundleScanField is the field key decodes into, matched as encoding/json
+// does (exact name first, then Unicode case folding); false for an unknown
+// key (its typ is nil).
+func bundleScanField(t reflect.Type, key string) (bundleJSONField, bool) {
 	fields := bundleJSONFields(t)
 	for _, f := range fields {
 		if f.name == key {
-			return f.typ
+			return f, true
 		}
 	}
 	for _, f := range fields {
 		if strings.EqualFold(f.name, key) {
-			return f.typ
+			return f, true
 		}
 	}
-	return nil
+	return bundleJSONField{}, false
+}
+
+// bundleScanWorkflowType is the type of a LOOP definition.
+var bundleScanWorkflowType = reflect.TypeOf(WorkflowDefinition{})
+
+// bundleWorkflowRunOnlyFields are the LOOP fields only a run snapshot holds.
+// Export removes them (SanitizeWorkflowForBundle), so an exported bundle never
+// carries them. Some nest whole LOOPs (sopCheckpoint.workflow) that the item
+// count does not see and that WorkflowDefinition.UnmarshalJSON decodes again
+// at every level, so the scan refuses them before anything is decoded.
+var bundleWorkflowRunOnlyFields = map[string]bool{
+	"groupSopHandoff":         true,
+	"groupCompletion":         true,
+	"groupMembers":            true,
+	"sopCheckpoint":           true,
+	"groupHistory":            true,
+	"groupPlan":               true,
+	"sandboxSnapshot":         true,
+	"executorDefaults":        true,
+	"routingRoleFingerprints": true,
+}
+
+// bundleScanRunOnly reads the value of a run-only LOOP field: null (what
+// encoding/json leaves the field empty for) is accepted, anything else
+// refuses the bundle.
+func bundleScanRunOnly(dec *json.Decoder, name string) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if tok == nil {
+		return nil
+	}
+	return fmt.Errorf("LOOP field %s belongs to a run, not to a bundle; export the LOOP again", name)
 }
 
 // bundleCollectionItems counts what ScanBundleShape counts as

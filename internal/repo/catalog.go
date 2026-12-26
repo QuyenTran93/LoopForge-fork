@@ -804,10 +804,10 @@ func (r *CatalogRepo) putWorkflowRow(v domain.WorkflowDefinition, publishing, in
 		if err != nil {
 			return err
 		}
-		for _, id := range roles {
-			if err := r.ShareAgent(id); err != nil {
-				return fmt.Errorf("share LOOP role %q: %w", id, err)
-			}
+		// All roles' rules and skills are locked before any role, as an
+		// import does.
+		if err := r.ShareAgents(roles); err != nil {
+			return fmt.Errorf("share LOOP roles: %w", err)
 		}
 	}
 	if ok {

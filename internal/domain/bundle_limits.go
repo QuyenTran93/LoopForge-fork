@@ -13,7 +13,7 @@ import (
 // accepts (a resource ID has at most 64 runes, a stored name 255).
 const (
 	// BundleImportMaxIDBytes caps asset IDs, reference IDs, LOOP node IDs,
-	// secret refs and decision newIds.
+	// executor IDs, secret refs and decision newIds.
 	BundleImportMaxIDBytes = 256
 	// BundleImportMaxNameBytes caps asset and LOOP node names and secret hints.
 	BundleImportMaxNameBytes = 1024
@@ -121,9 +121,15 @@ func BundleFieldSizeError(b Bundle) string {
 	for _, wf := range b.Assets.Workflows {
 		for _, node := range wf.Nodes {
 			if msg := first(over("node ID of LOOP "+bundleQuote(wf.ID)+":", node.ID, BundleImportMaxIDBytes),
-				over("node name of LOOP "+bundleQuote(wf.ID)+":", node.Name, BundleImportMaxNameBytes)); msg != "" {
+				over("node name of LOOP "+bundleQuote(wf.ID)+":", node.Name, BundleImportMaxNameBytes),
+				over("node executor of LOOP "+bundleQuote(wf.ID)+":", node.ExecutorID, BundleImportMaxIDBytes)); msg != "" {
 				return msg
 			}
+		}
+	}
+	for _, agent := range b.Assets.Agents {
+		if msg := over("the executor of role "+bundleQuote(agent.ID), agent.ExecutorID, BundleImportMaxIDBytes); msg != "" {
+			return msg
 		}
 	}
 	for _, skill := range b.Assets.Skills {

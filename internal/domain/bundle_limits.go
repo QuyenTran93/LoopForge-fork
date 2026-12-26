@@ -62,6 +62,9 @@ const (
 	// BundleImportMaxConditionValueBytes caps one edge condition value and
 	// the edge condition's JSON pointer and equals value.
 	BundleImportMaxConditionValueBytes = 4096
+	// BundleImportMaxHookMatcherBytes caps a role hook's matcher, which the
+	// MCP rename rewrites and the preview scans for renamed keys.
+	BundleImportMaxHookMatcherBytes = 4096
 	// bundlePlanEntryOverhead is counted per reason/requirement/warning on
 	// top of its text, for the JSON around it.
 	bundlePlanEntryOverhead = 64
@@ -192,6 +195,11 @@ func BundleFieldSizeError(b Bundle) string {
 			overSetting("the runner binding of "+role, agent.ExecutionRunnerID, BundleImportMaxSettingBytes),
 			bundleArtifactsSizeError(role, agent.ArtifactOutputs)); msg != "" {
 			return msg
+		}
+		for _, h := range agent.Hooks {
+			if msg := overSetting("a hook matcher of "+role, h.Matcher, BundleImportMaxHookMatcherBytes); msg != "" {
+				return msg
+			}
 		}
 	}
 	for _, skill := range b.Assets.Skills {

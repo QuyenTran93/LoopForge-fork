@@ -704,11 +704,13 @@ func remapBundleHookMatchers(agent *AgentDefinition, remap func(t, id string) st
 // rename of the import cannot remap: remapBundleHookMatchers rewrites only
 // the literal mcp__<key>__ prefix, so a matcher that still names a renamed key
 // in another form (a regex group such as mcp__(gh|jira)__.*, or a prefix such
-// as mcp__gh.*) keeps the old key and may stop matching.
+// as mcp__gh.*) keeps the old key and may stop matching. Only the server
+// segment of each mcp__ occurrence (up to the next "__") is read, once per
+// matcher, and its key tokens are looked up in the rename map, so a tool name
+// that repeats a key (mcp__jira__jira_get_issue) or another server's key that
+// contains it (mcp__my_gh__x) is not reported.
 func bundleHookMatcherNote(agent AgentDefinition, ids map[BundleItemRef]string) string {
-	type rename struct{ from, to string }
-	var renames []rename
-	seen := map[string]bool{}
+	renames := map[string]string{}
 	for _, raw := range agent.MCPServers {
 		from := strings.TrimSpace(raw)
 		to, ok := ids[BundleItemRef{BundleAssetMCP, from}]
@@ -716,9 +718,8 @@ func bundleHookMatcherNote(agent AgentDefinition, ids map[BundleItemRef]string) 
 			continue
 		}
 		for _, old := range []string{from, NormalizeMCPKey(from)} {
-			if old != "" && old != to && !seen[old] {
-				seen[old] = true
-				renames = append(renames, rename{old, to})
+			if _, seen := renames[old]; old != "" && old != to && !seen {
+				renames[old] = to
 			}
 		}
 	}
@@ -729,20 +730,12 @@ func bundleHookMatcherNote(agent AgentDefinition, ids map[BundleItemRef]string) 
 	seenMatcher, seenKey := map[string]bool{}, map[string]bool{}
 	for _, h := range agent.Hooks {
 		m := h.Matcher
-		at := strings.Index(m, "mcp__")
-		if at < 0 {
-			continue
-		}
 		hit := false
-		for _, r := range renames {
-			// The literal form is remapped; look for the old key elsewhere.
-			rest := strings.ReplaceAll(m[at:], "mcp__"+r.from+"__", "")
-			if bundleContainsKeyWord(rest, r.from) {
-				hit = true
-				if !seenKey[r.from] {
-					seenKey[r.from] = true
-					keys = append(keys, bundleTruncateRunes(r.from, bundleMCPCredentialPartRunes)+" → "+bundleTruncateRunes(r.to, bundleMCPCredentialPartRunes))
-				}
+		for _, key := range bundleMatcherUnremappedKeys(m, renames) {
+			hit = true
+			if !seenKey[key] {
+				seenKey[key] = true
+				keys = append(keys, bundleTruncateRunes(key, bundleMCPCredentialPartRunes)+" → "+bundleTruncateRunes(renames[key], bundleMCPCredentialPartRunes))
 			}
 		}
 		if hit && !seenMatcher[m] {
@@ -764,26 +757,43 @@ func bundleHookMatcherNote(agent AgentDefinition, ids map[BundleItemRef]string) 
 		strings.Join(listed, ", "), more, strings.Join(keys, ", "))
 }
 
-// bundleContainsKeyWord reports whether key occurs in s as a whole MCP key:
-// not directly next to another letter, digit or '-' (so mcp__ghost__x does
-// not name the key gh, while mcp__(gh|jira) and mcp__gh.* do).
-func bundleContainsKeyWord(s, key string) bool {
-	keyChar := func(c byte) bool {
-		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-'
-	}
-	for from := 0; key != "" && from <= len(s)-len(key); {
-		i := strings.Index(s[from:], key)
-		if i < 0 {
-			return false
+// bundleMatcherUnremappedKeys returns the renamed keys that a matcher names
+// in a server segment the literal rewrite leaves alone. The server segment
+// is the text after mcp__ up to the next "__" (or the end). A segment that is
+// exactly a key and is followed by "__" is the literal form, which the import
+// rewrites. Any other segment is split into key tokens (letters, digits, '-'
+// and '_'; other characters such as '(', '|' or '.' separate them), and each
+// token that is a renamed key is returned. One pass over the matcher.
+func bundleMatcherUnremappedKeys(m string, renames map[string]string) []string {
+	var out []string
+	for rest := m; ; {
+		at := strings.Index(rest, "mcp__")
+		if at < 0 {
+			return out
 		}
-		i += from
-		end := i + len(key)
-		if (i == 0 || !keyChar(s[i-1])) && (end == len(s) || !keyChar(s[end])) {
-			return true
+		rest = rest[at+len("mcp__"):]
+		seg, literal := rest, false
+		if end := strings.Index(rest, "__"); end >= 0 {
+			seg, literal = rest[:end], true
+			rest = rest[end:]
+		} else {
+			rest = ""
 		}
-		from = i + 1
+		if _, renamed := renames[seg]; literal && renamed {
+			continue
+		}
+		for _, tok := range strings.FieldsFunc(seg, func(r rune) bool { return !bundleMCPKeyRune(r) }) {
+			if _, renamed := renames[tok]; renamed {
+				out = append(out, tok)
+			}
+		}
 	}
-	return false
+}
+
+// bundleMCPKeyRune reports whether r may be part of an MCP key token in a
+// hook matcher (a single '_' belongs to the key; "__" ends the segment).
+func bundleMCPKeyRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_'
 }
 
 // BundleSecretBindings indexes the manifest secrets by ref. A ref declared
@@ -1830,7 +1840,8 @@ var bundlePlatformSecretRef = regexp.MustCompile(`\$\{secret:([^}]+)\}`)
 // receive a saved credential. They replace the manifest's MCP credential
 // lines, which are not trusted.
 func bundleMCPCredentialRequirements(v MCPServerDefinition) []BundleRequirement {
-	dest := bundleTruncateRunes(BundleMCPDestination(v), bundleMCPDestinationMaxRunes)
+	server := bundleTruncateRunes(BundleMCPDestination(v), bundleMCPDestinationMaxRunes)
+	dest := server
 	script := BundleMCPHasInstallScript(v)
 	if script {
 		// Named after the truncation so a long command cannot hide it.
@@ -1841,8 +1852,10 @@ func bundleMCPCredentialRequirements(v MCPServerDefinition) []BundleRequirement 
 	}
 	var out []BundleRequirement
 	if script {
-		out = append(out, req("installScript runs via sh -c in the run's sandbox with this server's environment (including its saved secrets) before the server starts: "+
-			bundleTruncateRunes(strings.TrimSpace(v.InstallScript), bundleMCPDestinationMaxRunes)))
+		// This line comes first, and over the credential text cap it is the
+		// only line a server keeps, so it names the server's destination too.
+		out = append(out, req("installScript runs via sh -c in the run's sandbox with this server's environment (including its saved secrets) before the server starts; its secrets are also sent to "+
+			server+": "+bundleInstallScriptExcerpt(v.InstallScript)))
 	}
 	if auth := strings.TrimSpace(v.AuthType); auth != "" {
 		detail := "authType " + bundleTruncateRunes(auth, bundleMCPCredentialPartRunes)
@@ -1886,6 +1899,19 @@ func bundleMCPCredentialRequirements(v MCPServerDefinition) []BundleRequirement 
 		out = append(out, req(fmt.Sprintf("%d more saved secrets are sent to %s", more, dest)))
 	}
 	return out
+}
+
+// bundleInstallScriptExcerpt quotes the start of an install script. When the
+// script is longer than the excerpt, it says how much is shown and that the
+// whole script is in the bundle.
+func bundleInstallScriptExcerpt(script string) string {
+	script = strings.TrimSpace(script)
+	total := utf8.RuneCountInString(script)
+	if total <= bundleMCPDestinationMaxRunes {
+		return script
+	}
+	return fmt.Sprintf("%s (only the first %d of %d characters are shown; review the full installScript in the bundle before importing)",
+		bundleTruncateRunes(script, bundleMCPDestinationMaxRunes), bundleMCPDestinationMaxRunes, total)
 }
 
 // bundleTruncateRunes shortens s to at most n runes, marking the cut.

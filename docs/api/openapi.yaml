@@ -3506,8 +3506,13 @@ paths:
         of an http server, the command and arguments of a stdio server (whose
         URL is dropped). A stdio server with an installScript also gets a
         requirement quoting the script, which runs via sh -c with the
-        server's environment and saved secrets, and its credential lines name
-        the install script as a destination. Over the MCP endpoint a
+        server's environment and saved secrets; that requirement also names
+        the server's URL or command, so it keeps the destination when the
+        credential lines are capped. It quotes at most the first 200
+        characters of the script and then states the script's total length
+        and that the full script is in the bundle. The credential lines name
+        the install script as a destination. A role hook matcher is limited
+        to 4096 bytes. Over the MCP endpoint a
         request is limited to 4 MiB; use this REST route for larger bundles.
       requestBody:
         required: true

@@ -334,3 +334,49 @@ func TestPatternMatchingSkipsOversizedText(t *testing.T) {
 		t.Fatalf("oversized text was pattern-matched for vi: %.40q", got)
 	}
 }
+
+func TestForMessageDetectsVietnamese(t *testing.T) {
+	cases := map[string]Language{
+		"你好":                          Chinese,
+		"/clarify LOOP-7":             English,
+		"Please review the café menu": English,
+		"Đăng nhập bằng số điện thoại": Vietnamese,
+		"tôi muốn xem tiến độ":         Vietnamese,
+		"ăn":                           Vietnamese,
+		"Xác nhận 部署":                  Chinese,
+	}
+	for text, want := range cases {
+		if got := ForMessage(text); got != want {
+			t.Errorf("ForMessage(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+// Every Vietnamese entry of the bots catalog is what a Vietnamese reader
+// gets for its Chinese key, and Chinese keeps the source text.
+func TestBotsCatalogServesVietnamese(t *testing.T) {
+	raw, err := catalogFiles.ReadFile("catalog/vi/bots.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vi map[string]string
+	if err := json.Unmarshal(raw, &vi); err != nil {
+		t.Fatal(err)
+	}
+	en := CatalogEntries(English)
+	for zh, want := range vi {
+		if hasVerbs(zh) && en[zh] == "" {
+			continue // a pattern for concatenated text, covered by its callers
+		}
+		english := en[zh]
+		if english == "" {
+			english = "x"
+		}
+		if got := Vietnamese.Text(zh, english); got != keepEdgeSpace(want, english) {
+			t.Errorf("Vietnamese.Text(%q) = %q, want %q", zh, got, want)
+		}
+		if got := Chinese.Text(zh, english); got != zh {
+			t.Errorf("Chinese.Text(%q) = %q", zh, got)
+		}
+	}
+}

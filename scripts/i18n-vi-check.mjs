@@ -2247,6 +2247,26 @@ export const CATALOG_ISSUE_ALLOWLIST = new Map([
   // Shell script of the baseline-align role: the ${branch:-…} default text is
   // translated, so the ${...} expression cannot match the Chinese key verbatim.
   ["vi/core.json\u0000" + 'fail=0\ntab="$(printf \'\\t\')"\nwhile IFS="$tab" read -r d work base; do\n', ["placeholder"]],
+  // Chat bot commands (/clarify next|end|status|resume|save, yes/no, Answer N:) are
+  // what the bot parses besides the Chinese aliases, which a Vietnamese reply cannot show.
+  ["vi/bots.json\u0000" + "\n还要补充，直接说补充内容再发「下一轮」；不保存就发「结束澄清」。", ["blacklist","english"]],
+  ["vi/bots.json\u0000" + "\n问题都答完、%s，或最后一条回答后 3 分钟没有新回答，会进入下一轮分析。发「结束澄清」退出。", ["english"]],
+  ["vi/bots.json\u0000" + " 待回答；发「下一轮」或 3 分钟没有新回答会进入下一轮。", ["blacklist"]],
+  ["vi/bots.json\u0000" + "AI 正在分析，问题出来后会发在这里，到时再回答即可。发「澄清进度」查看进度。", ["english"]],
+  ["vi/bots.json\u0000" + "。发「澄清进度」查看进度，或「结束澄清」退出。", ["english"]],
+  ["vi/bots.json\u0000" + "发「下一轮」", ["blacklist"]],
+  ["vi/bots.json\u0000" + "发「下一轮」让 AI 结合补充重新分析，或保存当前结论。", ["blacklist"]],
+  ["vi/bots.json\u0000" + "回复「是」记为 %s，回复「不是」忽略（只认你本人的回复）。", ["blacklist"]],
+  ["vi/bots.json\u0000" + "已恢复澄清。发「下一轮」重新分析。", ["blacklist"]],
+  ["vi/bots.json\u0000" + "点卡片上的「提交回答，进入下一轮」或发「下一轮」", ["blacklist"]],
+  ["vi/bots.json\u0000" + "第 %d 轮澄清分析没有完成：%s\n发「下一轮」重试，或发「结束澄清」退出。", ["blacklist","english"]],
+  ["vi/bots.json\u0000" + "请在「回答：」后写上答案。", ["english"]],
+  ["vi/bots.json\u0000" + "请点卡片上的按钮确认，或回复「是」「不是」。", ["blacklist"]],
+  ["vi/bots.json\u0000" + "这个会话有 %d 个待回答的节点问题，请发送「回答 序号：你的答案」：", ["english"]],
+  ["vi/bots.json\u0000" + "这个会话正在澄清另一个需求，请先发「结束澄清」。", ["english"]],
+  ["vi/bots.json\u0000" + "需求负责人、发起澄清的人或项目维护者可以发「保存澄清」写入需求（来自 TAPD、工蜂的需求同时写回原单），或发「保存并启动」同时启动 LOOP。", ["blacklist"]],
+  ["vi/bots.json\u0000" + "（已暂停，发「继续澄清」恢复）", ["english"]],
+  ["vi/bots.json\u0000" + "：30 分钟没有新回答，澄清已暂停。发「继续澄清」恢复，或发「结束澄清」退出。", ["english"]],
 ]);
 
 function catalogIssueAllowed(file, key, type) {

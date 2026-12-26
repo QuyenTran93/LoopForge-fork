@@ -148,21 +148,46 @@ func epicParentFinishedState(parent domain.Issue) (state, advice string) {
 	return "", ""
 }
 
-// middleEpicParentFinished refuses with 409 the dispatch of a middle epic
-// whose parent is finished, with advice that matches guardEpicReparent: once
-// the parent's work reached the default branch (its delivery MR and every
-// ancestor's are merged, see epicDeliveredToDefault) the epic may be detached
-// or moved as is; otherwise (done or closed without a merge, cancelled, or
-// merged only into an ancestor epic still open) its recorded epic branch still
-// holds the parent's work and has to be merged if needed and deleted before
-// the move.
-func middleEpicParentFinished(d *deps, parent domain.Issue) error {
+// middleEpicParentFinished refuses with 409 the dispatch of the middle epic
+// issue whose parent is finished, with advice that matches guardEpicReparent:
+// once the parent's work reached the default branch (its delivery MRs and
+// every ancestor's are merged, see epicDeliveredToDefault), or the epic keeps
+// only branches cut from the default branch, the epic may be detached or moved
+// as is; when the parent's work only reached the grandparent's epic branch
+// (see epicWorkReaches) it may move under the grandparent; otherwise (done or
+// closed without a merge, cancelled, or an MR still open) its recorded epic
+// branch still holds the parent's work and has to be merged if needed and
+// deleted before the move.
+func middleEpicParentFinished(d *deps, issue, parent domain.Issue, repositories []domain.Repository) error {
 	state, _ := epicParentFinishedState(parent)
 	if state == "" {
 		return nil
 	}
+	var repositoryIDs []string
+	fromParent := false
+	for _, repository := range repositories {
+		branch := issue.WorkBranchForRepository(repository.ID)
+		if branch == "" {
+			continue
+		}
+		repositoryIDs = append(repositoryIDs, repository.ID)
+		if from, known := issue.EpicBranchSourceFor(repository.ID, branch); !known || from != "" {
+			fromParent = true
+		}
+	}
+	// Without a recorded branch the advice stays the one for a branch cut
+	// from the parent: the run would record one from it.
+	if len(repositoryIDs) == 0 {
+		fromParent = true
+	}
 	advice := "Detach this issue from it, or move it under an open epic issue; its epic branch only adds work already delivered by the parent"
-	if !epicDeliveredToDefault(d.repo.Issue, parent) {
+	grandparentID := strings.TrimSpace(parent.ParentID)
+	grandparent, hasGrandparent := d.repo.Issue(grandparentID)
+	switch {
+	case !fromParent || epicDeliveredToDefault(d.repo.Issue, parent, repositoryIDs):
+	case grandparentID != "" && grandparentID != parent.ID && hasGrandparent && epicWorkReaches(d.repo.Issue, parent, grandparentID, repositoryIDs):
+		advice = fmt.Sprintf("Move this issue under issue #%d, the parent's parent, whose epic branch already holds the parent's merged work, or reopen parent issue #%d", grandparent.Number, parent.Number)
+	default:
 		advice = fmt.Sprintf("Reopen parent issue #%d. To detach or move this epic instead, merge its epic branch into parent issue #%d's epic branch if needed and delete it on the remote, then save it with the new parent and clearEpicBranches: true to cut a new one from the new base", parent.Number, parent.Number)
 	}
 	return HTTPError{http.StatusConflict, fmt.Sprintf("Parent issue #%d is %s; its epic branch no longer receives merge requests from this nested epic. %s", parent.Number, state, advice)}
@@ -189,9 +214,16 @@ func orphanedMiddleEpic(d *deps, issue domain.Issue, repositories []domain.Repos
 	for _, repository := range repositories {
 		// The issue has children, so any recorded work branch (an epic
 		// branch or a manually named one) is its epic branch.
-		if branch := issue.WorkBranchForRepository(repository.ID); branch != "" {
-			kept = append(kept, fmt.Sprintf("%s (repository %s)", branch, epicRepositoryName(repository)))
+		branch := issue.WorkBranchForRepository(repository.ID)
+		if branch == "" {
+			continue
 		}
+		// A branch the platform cut from the default branch holds no work
+		// of the former parent.
+		if from, known := issue.EpicBranchSourceFor(repository.ID, branch); known && from == "" {
+			continue
+		}
+		kept = append(kept, fmt.Sprintf("%s (repository %s)", branch, epicRepositoryName(repository)))
 	}
 	if len(kept) == 0 {
 		return nil

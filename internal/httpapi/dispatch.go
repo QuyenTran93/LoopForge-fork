@@ -203,7 +203,7 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 		}
 	}
 	if role == epicRoleMiddle {
-		if err := middleEpicParentFinished(d, parent); err != nil {
+		if err := middleEpicParentFinished(d, branchSelection, parent, boundRepositories); err != nil {
 			return issueDispatchPlan{}, err
 		}
 	}

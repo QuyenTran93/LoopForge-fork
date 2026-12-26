@@ -282,6 +282,13 @@ func (h issuesHandlers) issues(c *gin.Context) {
 		} else if !h.requireProjectWriter(c, v.ProjectID) {
 			return
 		}
+		// Epic branch sources are recorded by the server when it creates an
+		// epic branch; a client cannot set them (they relax the reparent
+		// guard and decide whether an existing remote branch is recorded).
+		v.EpicBranchSources = nil
+		if found {
+			v.EpicBranchSources = existing.EpicBranchSources
+		}
 		// A client may pick the id of a new requirement; only an existing one
 		// takes attachments through its own attachment endpoint.
 		if (len(imageFiles) > 0 || len(attachmentFiles) > 0) && (found || (req.SyncTarget != "" && !strings.EqualFold(req.SyncTarget, "local"))) {
@@ -367,7 +374,7 @@ func (h issuesHandlers) issues(c *gin.Context) {
 				respond(c, err)
 				return
 			}
-			reparentWarnings = append(reparentWarnings, h.nestedEpicsBelowWarning(existing, clearedEpicBranches)...)
+			reparentWarnings = append(reparentWarnings, h.nestedEpicsBelowWarning(existing, h.reparentReplacedBranches(v, existing))...)
 		}
 		// Epic branch names are validated here, before any other write; the
 		// branches are only pushed and recorded once the issue is stored.

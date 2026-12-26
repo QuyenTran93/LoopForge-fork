@@ -1177,7 +1177,7 @@ func TestEpicBranchReparentGuardScope(t *testing.T) {
 	t.Run("parent delivered", func(t *testing.T) {
 		st, h, _ := newEpicBranchTestHandler(t)
 		grand, middle, _ := putMovableMiddleEpic(t, st)
-		grand.Status, grand.DeliveryState = "in_review", "merged"
+		markEpicDelivered(&grand, "in_review")
 		if err := st.PutIssue(grand); err != nil {
 			t.Fatal(err)
 		}
@@ -1216,7 +1216,8 @@ func TestEpicBranchReparentGuardScope(t *testing.T) {
 		if err := st.PutIssue(top); err != nil {
 			t.Fatal(err)
 		}
-		grand.ParentID, grand.Status, grand.DeliveryState = top.ID, "done", "merged"
+		grand.ParentID = top.ID
+		markEpicDelivered(&grand, "done")
 		if err := st.PutIssue(grand); err != nil {
 			t.Fatal(err)
 		}
@@ -1224,7 +1225,7 @@ func TestEpicBranchReparentGuardScope(t *testing.T) {
 
 		// Once the top epic is merged too, the work is on the default branch.
 		top, _ = st.Issue(top.ID)
-		top.Status, top.DeliveryState = "done", "merged"
+		markEpicDelivered(&top, "done")
 		if err := st.PutIssue(top); err != nil {
 			t.Fatal(err)
 		}
@@ -1271,7 +1272,7 @@ func TestEpicBranchReparentNamesNestedEpicsBelow(t *testing.T) {
 	}
 	got := saveEpicIssue(t, h, map[string]any{"id": grand.ID, "title": "grand", "parentId": "epic-other", "clearEpicBranches": true}, http.StatusOK)
 	warnings := strings.Join(got.Warnings, "\n")
-	want := fmt.Sprintf("Nested epics below issue #%d still record epic branches cut from its old epic branch feature/epic-grand: #%d (%s)", grand.Number, middle.Number, middleBranch)
+	want := fmt.Sprintf("Nested epics below issue #%d still record epic branches cut from its old epic branch feature/epic-grand, which this move replaces: #%d (%s)", grand.Number, middle.Number, middleBranch)
 	if !strings.Contains(warnings, want) {
 		t.Fatalf("nested epic warning = %v; want %q", got.Warnings, want)
 	}
@@ -1345,5 +1346,174 @@ func TestEpicBranchNotRecordedWhenParentChangesDuringCreation(t *testing.T) {
 	}
 	if stored, _ := st2.Issue(middle2.ID); len(stored.RepositoryBranches) != 0 {
 		t.Fatalf("branch cut from the old source was recorded: %+v", stored)
+	}
+}
+
+// markEpicDelivered marks issue delivered with a merged delivery MR.
+func markEpicDelivered(issue *domain.Issue, status string) {
+	issue.Status, issue.DeliveryState = status, "merged"
+	issue.SetDeliveryMRs([]domain.DeliveryMR{{URL: "https://github.com/acme/" + issue.ID + "/pull/1", State: "merged"}})
+}
+
+// Review F16: a parent marked delivered counts only once its delivery MRs
+// really merged; an open (or missing) MR keeps the reparent guard.
+func TestEpicBranchReparentNeedsMergedParentMRs(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mrs    []domain.DeliveryMR
+		status int
+	}{
+		"no MR":          {nil, http.StatusConflict},
+		"open MR":        {[]domain.DeliveryMR{{URL: "https://github.com/acme/web/pull/1", State: "opened"}}, http.StatusConflict},
+		"one MR open":    {[]domain.DeliveryMR{{URL: "https://github.com/acme/web/pull/1", State: "merged"}, {URL: "https://github.com/acme/api/pull/2", State: "opened"}}, http.StatusConflict},
+		"integrated MR":  {[]domain.DeliveryMR{{URL: "https://github.com/acme/web/pull/1", State: "integrated"}}, http.StatusConflict},
+		"other repo MR":  {[]domain.DeliveryMR{{RepositoryID: "epic-api", URL: "https://github.com/acme/api/pull/1", State: "merged"}}, http.StatusConflict},
+		"merged MR":      {[]domain.DeliveryMR{{RepositoryID: "epic-web", URL: "https://github.com/acme/web/pull/1", State: "merged"}}, http.StatusOK},
+		"closed and one": {[]domain.DeliveryMR{{URL: "https://github.com/acme/web/pull/1", State: "closed"}, {URL: "https://github.com/acme/web/pull/2", State: "merged"}}, http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, h, _ := newEpicBranchTestHandler(t)
+			grand, middle, _ := putMovableMiddleEpic(t, st)
+			grand.Status, grand.DeliveryState = "in_review", "merged"
+			grand.SetDeliveryMRs(tc.mrs)
+			if err := st.PutIssue(grand); err != nil {
+				t.Fatal(err)
+			}
+			saveEpicIssue(t, h, map[string]any{"id": middle.ID, "title": "moved", "parentId": ""}, tc.status)
+		})
+	}
+}
+
+// Review F17: a nested epic may move to the ancestor whose epic branch already
+// holds its parent's merged work, but not while the parent is unmerged.
+func TestEpicBranchReparentToAncestorWithParentWork(t *testing.T) {
+	setup := func(t *testing.T, merged bool) (*repo.Store, http.Handler, domain.Issue) {
+		st, h, _ := newEpicBranchTestHandler(t)
+		grand, middle, _ := putMovableMiddleEpic(t, st)
+		top := domain.Issue{ID: "epic-top", Title: "top", ProjectID: "platform", Status: "in_progress", Priority: "medium", Kind: "requirement", Source: "local", RepositoryIDs: []string{"epic-web"}, RepositoryID: "epic-web", RepositoryBranches: map[string]string{"epic-web": "feature/epic-top"}}
+		if err := st.PutIssue(top); err != nil {
+			t.Fatal(err)
+		}
+		grand.ParentID = top.ID
+		if merged {
+			markEpicDelivered(&grand, "done")
+		}
+		if err := st.PutIssue(grand); err != nil {
+			t.Fatal(err)
+		}
+		return st, h, middle
+	}
+	t.Run("parent merged into the ancestor", func(t *testing.T) {
+		st, h, middle := setup(t, true)
+		saveEpicIssue(t, h, map[string]any{"id": middle.ID, "title": "moved", "parentId": "epic-top"}, http.StatusOK)
+		if stored, _ := st.Issue(middle.ID); stored.ParentID != "epic-top" {
+			t.Fatalf("move to the ancestor not stored: %+v", stored)
+		}
+		// The ancestor is still open: detaching or moving elsewhere is refused.
+	})
+	t.Run("parent merged, moved elsewhere", func(t *testing.T) {
+		_, h, middle := setup(t, true)
+		requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", map[string]any{"id": middle.ID, "title": "moved", "parentId": "epic-other"}, http.StatusConflict)
+		requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", map[string]any{"id": middle.ID, "title": "moved", "parentId": ""}, http.StatusConflict)
+	})
+	t.Run("parent not merged", func(t *testing.T) {
+		_, h, middle := setup(t, false)
+		requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", map[string]any{"id": middle.ID, "title": "moved", "parentId": "epic-top"}, http.StatusConflict)
+	})
+}
+
+// Review F18: a move that replaces the epic branch with another one names the
+// nested epics whose branches were cut from the old branch.
+func TestEpicBranchReparentReplacingBranchNamesNestedEpics(t *testing.T) {
+	st, h, _ := newEpicBranchTestHandler(t)
+	grand, middle, middleBranch := putMovableMiddleEpic(t, st)
+	top := domain.Issue{ID: "epic-top", Title: "top", ProjectID: "platform", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local", RepositoryIDs: []string{"epic-web"}, RepositoryID: "epic-web", RepositoryBranches: map[string]string{"epic-web": "feature/epic-top"}}
+	if err := st.PutIssue(top); err != nil {
+		t.Fatal(err)
+	}
+	grand.ParentID = top.ID
+	if err := st.PutIssue(grand); err != nil {
+		t.Fatal(err)
+	}
+	got := saveEpicIssue(t, h, map[string]any{"id": grand.ID, "title": "grand", "parentId": "epic-other", "repositoryIds": []string{"epic-web"}, "repositoryBranches": map[string]string{"epic-web": "feature/grand-v2"}}, http.StatusOK)
+	want := fmt.Sprintf("Nested epics below issue #%d still record epic branches cut from its old epic branch feature/epic-grand, which this move replaces: #%d (%s)", grand.Number, middle.Number, middleBranch)
+	if !strings.Contains(strings.Join(got.Warnings, "\n"), want) {
+		t.Fatalf("nested epic warning = %v; want %q", got.Warnings, want)
+	}
+	// A save that keeps the branch (no move) does not warn.
+	got = saveEpicIssue(t, h, map[string]any{"id": grand.ID, "title": "grand v2"}, http.StatusOK)
+	if strings.Contains(strings.Join(got.Warnings, "\n"), "Nested epics below") {
+		t.Fatalf("save without a move warned: %v", got.Warnings)
+	}
+}
+
+// Review F19: a middle epic branch found on the remote is not recorded unless
+// the platform created it for this issue from the same parent epic branch.
+func TestEpicBranchMiddleExistingRemoteBranchNotRecorded(t *testing.T) {
+	st, h, stub := newEpicBranchTestHandler(t)
+	_, middle := putNestedEpicFixture(t, st, []string{"epic-web"}, map[string]string{"epic-web": "feature/epic-grand"}, []string{"epic-web"})
+	branch := fmt.Sprintf("feature/epic-%d", middle.Number)
+	stub.existing = map[string]bool{"epic-web/" + branch: true}
+	got := saveEpicIssue(t, h, map[string]any{"id": middle.ID, "title": "middle v2"}, http.StatusOK)
+	if stored, _ := st.Issue(middle.ID); stored.RepositoryBranches["epic-web"] != "" {
+		t.Fatalf("existing middle epic branch was recorded: %+v", stored)
+	}
+	if !strings.Contains(strings.Join(got.Warnings, "\n"), fmt.Sprintf("epic branch %s already exists on the remote but was not created from feature/epic-grand for this issue", branch)) {
+		t.Fatalf("warnings = %v", got.Warnings)
+	}
+
+	// Created by the platform from the same parent branch, then cleared: the
+	// next save records it again.
+	stored, _ := st.Issue(middle.ID)
+	stored.EpicBranchSources = map[string]domain.EpicBranchSource{"epic-web": {Branch: branch, From: "feature/epic-grand"}}
+	if err := st.PutIssue(stored); err != nil {
+		t.Fatal(err)
+	}
+	saveEpicIssue(t, h, map[string]any{"id": middle.ID, "title": "middle v3"}, http.StatusOK)
+	if stored, _ := st.Issue(middle.ID); stored.RepositoryBranches["epic-web"] != branch {
+		t.Fatalf("branch created from the same source was not recorded: %+v", stored)
+	}
+
+	// Recorded from another source: refused again.
+	stored, _ = st.Issue(middle.ID)
+	stored.RepositoryBranches, stored.BaseBranch = nil, ""
+	stored.EpicBranchSources = map[string]domain.EpicBranchSource{"epic-web": {Branch: branch, From: "feature/epic-old"}}
+	if err := st.PutIssue(stored); err != nil {
+		t.Fatal(err)
+	}
+	saveEpicIssue(t, h, map[string]any{"id": middle.ID, "title": "middle v4"}, http.StatusOK)
+	if stored, _ := st.Issue(middle.ID); stored.RepositoryBranches["epic-web"] != "" {
+		t.Fatalf("branch cut from another source was recorded: %+v", stored)
+	}
+}
+
+// Review F20: a top-level epic whose branch the platform cut from the default
+// branch can be moved under an epic and moved back; a branch of unknown source
+// keeps the guard, and a client cannot claim a source.
+func TestEpicBranchTopLevelMoveCanBeUndone(t *testing.T) {
+	st, h, _ := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-web"}, nil)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic"}, http.StatusOK)
+	branch := fmt.Sprintf("feature/epic-%d", parent.Number)
+	stored, _ := st.Issue(parent.ID)
+	if from, known := stored.EpicBranchSourceFor("epic-web", branch); !known || from != "" {
+		t.Fatalf("epic branch source not recorded: %+v", stored)
+	}
+	other := domain.Issue{ID: "epic-other", Title: "other", ProjectID: "platform", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local", RepositoryIDs: []string{"epic-web"}, RepositoryID: "epic-web", RepositoryBranches: map[string]string{"epic-web": "feature/epic-other"}}
+	if err := st.PutIssue(other); err != nil {
+		t.Fatal(err)
+	}
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "parentId": other.ID}, http.StatusOK)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "parentId": ""}, http.StatusOK)
+	if stored, _ := st.Issue(parent.ID); stored.ParentID != "" || stored.RepositoryBranches["epic-web"] != branch {
+		t.Fatalf("undo of the move not stored: %+v", stored)
+	}
+
+	// A branch the platform did not cut (unknown source) stays guarded, even
+	// when a client sends a source.
+	st2, h2, _ := newEpicBranchTestHandler(t)
+	_, middle, middleBranch := putMovableMiddleEpic(t, st2)
+	requestJSON[map[string]string](t, h2, http.MethodPut, "/api/issues", map[string]any{"id": middle.ID, "title": "moved", "parentId": "", "epicBranchSources": map[string]any{"epic-web": map[string]string{"branch": middleBranch}}}, http.StatusConflict)
+	if stored, _ := st2.Issue(middle.ID); len(stored.EpicBranchSources) != 0 {
+		t.Fatalf("client set epic branch sources: %+v", stored.EpicBranchSources)
 	}
 }

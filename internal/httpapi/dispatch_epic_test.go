@@ -583,11 +583,24 @@ func TestEpicMiddleBlockedWhenParentFinishedAdvice(t *testing.T) {
 		}, "delete it on the remote", detach},
 		"done":      {func(_ *epicDispatchEnv, i *domain.Issue) { i.Status = "done" }, reopen, detach},
 		"closed":    {func(_ *epicDispatchEnv, i *domain.Issue) { i.Status = "closed" }, reopen, detach},
-		"delivered": {func(_ *epicDispatchEnv, i *domain.Issue) { i.Status = "in_review"; i.DeliveryState = "merged" }, detach, "Reopen"},
+		"delivered": {func(_ *epicDispatchEnv, i *domain.Issue) { markEpicDelivered(i, "in_review") }, detach, "Reopen"},
+		// Review F16: delivered without a merged MR (still open) is not
+		// delivered.
+		"delivered with an open MR": {func(_ *epicDispatchEnv, i *domain.Issue) {
+			i.Status, i.DeliveryState = "in_review", "merged"
+			i.SetDeliveryMRs([]domain.DeliveryMR{{URL: "https://github.com/acme/web/pull/7", State: "opened"}})
+		}, reopen, detach},
+		"delivered without an MR": {func(_ *epicDispatchEnv, i *domain.Issue) { i.Status, i.DeliveryState = "in_review", "merged" }, reopen, detach},
+		// Review F17: merged into an open grandparent epic: move under it.
 		"merged under an open epic": {func(env *epicDispatchEnv, i *domain.Issue) {
 			top := env.put(domain.Issue{ID: "top", ProjectID: i.ProjectID, Title: "top", Status: "in_progress", Number: 6})
-			i.ParentID, i.Status, i.DeliveryState = top.ID, "done", "merged"
-		}, reopen, detach},
+			i.ParentID = top.ID
+			markEpicDelivered(i, "done")
+		}, "Move this issue under issue #6, the parent's parent", detach},
+		"done under an open epic": {func(env *epicDispatchEnv, i *domain.Issue) {
+			top := env.put(domain.Issue{ID: "top", ProjectID: i.ProjectID, Title: "top", Status: "in_progress", Number: 6})
+			i.ParentID, i.Status = top.ID, "done"
+		}, reopen, "Move this issue under"},
 	} {
 		env := newEpicDispatchEnv(t)
 		middle := env.putMiddleEpic()

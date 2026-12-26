@@ -42,6 +42,11 @@ type Issue struct {
 	// RepositoryBranches selects existing work branches by repository ID. When
 	// provided, it replaces BaseBranch; an unlisted repository creates a new branch.
 	RepositoryBranches map[string]string `json:"repositoryBranches,omitempty"`
+	// EpicBranchSources records, by repository ID, the branch each epic
+	// branch the platform created for this issue was cut from. It is managed
+	// by the server only (clients cannot set it) and an entry only applies
+	// while the issue still records the same branch for that repository.
+	EpicBranchSources map[string]EpicBranchSource `json:"epicBranchSources,omitempty"`
 	// ExecutionRunnerID runs this requirement's LOOPs on a project-shared
 	// machine, ahead of step and role bindings. Empty follows them.
 	ExecutionRunnerID string `json:"executionRunnerId,omitempty"`
@@ -81,6 +86,27 @@ type Issue struct {
 	CompletedAt time.Time `json:"completedAt,omitempty"`
 	// Operations is the requirement's own audit trail: create, edit, close, reopen, dispatch.
 	Operations []IssueOperation `json:"operations,omitempty"`
+}
+
+// EpicBranchSource is the branch an epic branch was cut from: From is the
+// parent's epic branch for a middle epic, or "" for the repository's default
+// branch.
+type EpicBranchSource struct {
+	Branch string `json:"branch"`
+	From   string `json:"from,omitempty"`
+}
+
+// EpicBranchSourceFor returns the branch the epic branch named branch was cut
+// from on repositoryID ("" for the default branch), and whether that source is
+// known: it is only known when the platform created that same branch for this
+// issue.
+func (i Issue) EpicBranchSourceFor(repositoryID, branch string) (string, bool) {
+	branch = strings.TrimSpace(branch)
+	source, ok := i.EpicBranchSources[strings.TrimSpace(repositoryID)]
+	if !ok || branch == "" || strings.TrimSpace(source.Branch) != branch {
+		return "", false
+	}
+	return strings.TrimSpace(source.From), true
 }
 
 func (i Issue) Completed() bool {

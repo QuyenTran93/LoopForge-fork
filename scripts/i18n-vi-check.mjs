@@ -1595,8 +1595,9 @@ function canSegmentAll(word) {
   return false;
 }
 
+// `%[2]s` is a Go indexed verb: catalog translations reorder values with it.
 const PLACEHOLDER_RE =
-  /(\{\{[^{}]+\}\}|\$\{[^{}]+\}|\{[^{}]+\}|%[0-9]*[sdvwqx])/g;
+  /(\{\{[^{}]+\}\}|\$\{[^{}]+\}|\{[^{}]+\}|%(?:\[[0-9]+\])?[0-9]*[sdvwqx])/g;
 
 function extractPlaceholders(text) {
   if (typeof text !== "string") return [];
@@ -1651,7 +1652,7 @@ function placeholderSignature(text) {
     // Keep full ${expr} so translating identifiers (kind→loại) fails parity.
     if (p.raw.startsWith("${")) return p.raw;
     if (p.raw.startsWith("{")) return "{}";
-    return p.raw.replace(/[0-9]+/, ""); // %s / %d / %v / %w
+    return p.raw.replace(/\[[0-9]+\]/, "").replace(/[0-9]+/, ""); // %s / %d / %v / %w (%[n]s → %s)
   });
 }
 
@@ -1700,7 +1701,7 @@ function maskIgnored(value) {
   s = s.replace(/\$\{[^}]*\}/g, " ");
   s = s.replace(/\{\{[^}]*\}\}/g, " ");
   s = s.replace(/\{[^}]*\}/g, " ");
-  s = s.replace(/%[0-9]*[sdvwqx]/g, " ");
+  s = s.replace(/%(?:\[[0-9]+\])?[0-9]*[sdvwqx]/g, " ");
   s = s.replace(/`[^`]*`/g, " ");
   s = s.replace(/https?:\/\/\S*/gi, " ");
   s = s.replace(/\b(?:mailto|ssh|git):\/\/\S+/gi, " ");

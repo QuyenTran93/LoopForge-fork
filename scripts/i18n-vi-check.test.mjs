@@ -622,4 +622,17 @@ describe("Go message catalog", () => {
       rmSync(repo, { recursive: true, force: true });
     }
   });
+  it("accepts Go indexed verbs that reorder values", () => {
+    const repo = mkdtempSync(join(tmpdir(), "lf-vi-catalog-"));
+    try {
+      for (const lang of ["vi", "en"]) mkdirSync(join(repo, "internal/locale/catalog", lang), { recursive: true });
+      writeFileSync(join(repo, "internal/locale/catalog/vi/core.json"), JSON.stringify({ "需求 %s 的运行 %s": "Lần chạy %[2]s thuộc yêu cầu %[1]s", "需求 %s 的运行 %d": "Lần chạy %[2]s thuộc yêu cầu %[1]s" }));
+      writeFileSync(join(repo, "internal/locale/catalog/en/core.json"), JSON.stringify({}));
+      const found = checkCatalogs(repo).map((e) => `${e.key}|${e.type}`);
+      assert.ok(!found.includes("[catalog vi/core.json] 需求 %s 的运行 %s|placeholder"), found.join("\n"));
+      assert.ok(found.includes("[catalog vi/core.json] 需求 %s 的运行 %d|placeholder"), found.join("\n"));
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
 });

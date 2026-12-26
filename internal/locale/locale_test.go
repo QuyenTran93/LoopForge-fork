@@ -3,6 +3,7 @@ package locale
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -241,5 +242,66 @@ func TestEmbeddedCatalog(t *testing.T) {
 func TestPlaceholderSignature(t *testing.T) {
 	if got := PlaceholderSignature("%[2]s 和 %d%% 与 %q、%v"); !slices.Equal(got, []string{"%d", "%q", "%s", "%v"}) {
 		t.Fatalf("signature = %v", got)
+	}
+}
+
+// Indexed verbs let a translation reorder the values of its Chinese key.
+func TestVietnameseWorkspaceNoticesKeepIssueAndRunOrder(t *testing.T) {
+	for _, zh := range []string{
+		"已将本对话绑定到需求 %s 的 LOOP 运行 %s 的工作区。",
+		"继续使用本对话当前绑定的需求 %s 的 LOOP 运行 %s 的工作区。",
+	} {
+		got := fmt.Sprintf(Vietnamese.Text(zh, ""), "ISSUE-1", "run-9")
+		if !strings.Contains(got, "LOOP run-9 thuộc yêu cầu ISSUE-1") {
+			t.Fatalf("%q rendered %q", zh, got)
+		}
+		formatted := fmt.Sprintf(zh, "ISSUE-1", "run-9")
+		if got := Vietnamese.Message(formatted); !strings.Contains(got, "LOOP run-9 thuộc yêu cầu ISSUE-1") {
+			t.Fatalf("Message(%q) = %q", formatted, got)
+		}
+	}
+}
+
+// A format-string zh matches only its own key, and a broad Vietnamese pattern
+// never captures literal copy of a message English knows more precisely.
+func TestBroadVietnamesePatternsDoNotCaptureOtherMessages(t *testing.T) {
+	const zh, en = "子 LOOP %s 已完成，交接 %d 个产物", "Child LOOP %s completed and handed off %d artifacts."
+	if got := Vietnamese.Text(zh, en); got != en {
+		t.Fatalf("Text(format string) = %q, want English fallback", got)
+	}
+	if got := Vietnamese.Message("子 LOOP r1 已完成，交接 3 个产物"); got != "Child LOOP r1 completed and handed off 3 artifacts." {
+		t.Fatalf("Message = %q", got)
+	}
+	if got := Vietnamese.Message("子 LOOP r1 failed"); got != "LOOP con r1 đã kết thúc với trạng thái failed." {
+		t.Fatalf("broad pattern no longer matches its own message: %q", got)
+	}
+}
+
+// Every Text(zh, en) pair seeded into the English catalog renders without
+// Chinese for Vietnamese readers.
+func TestVietnameseTextNeverReturnsChinese(t *testing.T) {
+	for zh, en := range CatalogEntries(English) {
+		if got := Vietnamese.Text(zh, en); ContainsHan(got) && !ContainsHan(en) {
+			t.Errorf("Text(%q) = %q", zh, got)
+		}
+	}
+}
+
+// Callers concatenate labels with values, relying on the English spacing.
+func TestVietnameseTextKeepsLabelSpacing(t *testing.T) {
+	for zh, en := range map[string]string{"用户：": "User: ", "审查模型：": "Review model: ", "当前 LOOP 运行：": "Current LOOP run: ", "\n用户：\n": "\nUser:\n"} {
+		got := Vietnamese.Text(zh, en)
+		if strings.HasSuffix(en, " ") && !strings.HasSuffix(got, " ") {
+			t.Errorf("Text(%q) = %q lost the trailing space", zh, got)
+		}
+		if strings.HasPrefix(en, "\n") && !strings.HasPrefix(got, "\n") {
+			t.Errorf("Text(%q) = %q lost the leading newline", zh, got)
+		}
+	}
+	if got := keepEdgeSpace("Người dùng:", "User: "); got != "Người dùng: " {
+		t.Fatalf("keepEdgeSpace = %q", got)
+	}
+	if got := keepEdgeSpace("Người dùng: ", "User: "); got != "Người dùng: " {
+		t.Fatalf("keepEdgeSpace doubled the space: %q", got)
 	}
 }

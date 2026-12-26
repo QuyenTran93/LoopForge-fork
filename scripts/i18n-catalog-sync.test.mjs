@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { areaFor, extractGo, normalizeKey, placeholderSignature, readKeyList, run, translationStyleIssues } from "./i18n-catalog-sync.mjs";
+import { areaFor, droppedTrailingSpace, extractGo, normalizeKey, placeholderSignature, readKeyList, run, translationStyleIssues } from "./i18n-catalog-sync.mjs";
 
 function fixture(files) {
   const root = mkdtempSync(join(tmpdir(), "lf-catalog-sync-"));
@@ -165,6 +165,32 @@ func h() {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it("fails --check when a Vietnamese label drops the trailing space of its English Text argument", () => {
+    const files = base();
+    files["internal/httpapi/label.go"] = `package httpapi\nfunc l() { _ = lang.Text("用户：", "User: ") + name }`;
+    files["internal/locale/catalog/en/httpapi.json"] = { "用户：": "User:" };
+    files["internal/locale/catalog/vi/httpapi.json"] = { "用户：": "Người dùng:" };
+    const root = fixture(files);
+    try {
+      run(["--write", "--write-baseline"], root);
+      const check = run(["--check"], root);
+      assert.equal(check.status, 1, check.output);
+      assert.match(check.output, /vi\/httpapi\.json: drops the trailing space that the English Text\(\) argument has: 用户：/);
+      writeFileSync(join(root, "internal/locale/catalog/vi/httpapi.json"), `${JSON.stringify({ "用户：": "Người dùng: " })}\n`);
+      const fixed = run(["--check"], root);
+      assert.doesNotMatch(fixed.output, /trailing space/, fixed.output);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("flags a dropped trailing space only when the English argument has one", () => {
+    assert.equal(droppedTrailingSpace("Người dùng:", { enArgs: new Set(["User: "]) }), true);
+    assert.equal(droppedTrailingSpace("Người dùng: ", { enArgs: new Set(["User: "]) }), false);
+    assert.equal(droppedTrailingSpace("Đã lưu", { enArgs: new Set(["Saved"]) }), false);
+    assert.equal(droppedTrailingSpace("Đã lưu", undefined), false);
   });
 
   it("warns about stale baseline entries without failing", () => {

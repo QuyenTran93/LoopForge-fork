@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // The catalog holds platform-authored copy keyed by the Chinese source string
@@ -219,6 +220,13 @@ func (p catalogPattern) fill(values []string) string {
 // Lookup translates text into lang using the catalog: an exact key first, then
 // a fmt pattern key whose literal parts match. Unknown text reports false.
 func Lookup(lang Language, text string) (string, bool) {
+	if translated, ok := lookupExact(lang, text); ok {
+		return translated, true
+	}
+	return lookupPattern(lang, text)
+}
+
+func lookupExact(lang Language, text string) (string, bool) {
 	c := catalogs[lang]
 	if c == nil || text == "" {
 		return "", false
@@ -226,15 +234,87 @@ func Lookup(lang Language, text string) (string, bool) {
 	if translated, ok := c.exact[text]; ok && translated != "" {
 		return translated, true
 	}
+	return "", false
+}
+
+func lookupPattern(lang Language, text string) (string, bool) {
+	translated, _, ok := matchPattern(lang, text)
+	return translated, ok
+}
+
+// matchPattern returns the most specific matching pattern's translation and
+// the length of its literal text.
+func matchPattern(lang Language, text string) (string, int, bool) {
+	c := catalogs[lang]
+	if c == nil || text == "" {
+		return "", 0, false
+	}
 	for _, p := range c.patterns {
 		if p.translation == "" || len(text) < p.literal || !strings.HasPrefix(text, p.prefix) || !strings.HasSuffix(text, p.suffix) {
 			continue
 		}
 		if m := p.re.FindStringSubmatch(text); m != nil {
-			return p.fill(m[1:]), true
+			return p.fill(m[1:]), p.literal, true
 		}
 	}
+	return "", 0, false
+}
+
+// vietnamesePattern matches formatted text against the Vietnamese patterns,
+// unless an English pattern fits it more specifically: then a broad
+// Vietnamese key such as "子 LOOP %s %s" would swallow literal copy of
+// another message ("子 LOOP %s 已完成，交接 %d 个产物") as a value.
+// english reports that the English translation should be used instead.
+func vietnamesePattern(text string) (translated string, english bool, ok bool) {
+	vi, viLiteral, viOK := matchPattern(Vietnamese, text)
+	en, enLiteral, enOK := matchPattern(English, text)
+	switch {
+	case enOK && (!viOK || enLiteral > viLiteral):
+		return en, true, true
+	case viOK:
+		return vi, false, true
+	}
+	return "", false, false
+}
+
+// hasVerbs reports whether text is itself a fmt format string. Such text is
+// a catalog key or nothing: matching it against a broader pattern would
+// capture literal copy (and its verbs) as if they were values.
+func hasVerbs(text string) bool {
+	return len(PlaceholderSignature(text)) > 0
+}
+
+// lookupVietnameseText translates the Chinese argument of Text. An exact
+// Vietnamese key wins; text that English knows exactly, or that is a format
+// string, never falls through to a Vietnamese pattern, so the caller's
+// English copy is used instead of a partial translation.
+func lookupVietnameseText(zh string) (string, bool) {
+	if translated, ok := lookupExact(Vietnamese, zh); ok {
+		return translated, true
+	}
+	if hasVerbs(zh) {
+		return "", false
+	}
+	if _, ok := lookupExact(English, zh); ok {
+		return "", false
+	}
+	if translated, english, ok := vietnamesePattern(zh); ok && !english {
+		return translated, true
+	}
 	return "", false
+}
+
+// keepEdgeSpace gives a translation the leading and trailing whitespace of
+// the caller's English copy, which callers rely on when they concatenate a
+// label such as Text("用户：", "User: ") with a value.
+func keepEdgeSpace(translated, en string) string {
+	if lead := en[:len(en)-len(strings.TrimLeftFunc(en, unicode.IsSpace))]; lead != "" && strings.TrimLeftFunc(translated, unicode.IsSpace) == translated {
+		translated = lead + translated
+	}
+	if trail := en[len(strings.TrimRightFunc(en, unicode.IsSpace)):]; trail != "" && strings.TrimRightFunc(translated, unicode.IsSpace) == translated {
+		translated += trail
+	}
+	return translated
 }
 
 // EnglishMessage looks up a platform-authored message. Callers keep structured
@@ -244,14 +324,22 @@ func EnglishMessage(message string) (string, bool) {
 }
 
 // LocalizedMessage looks a message up for a display language: Vietnamese
-// falls back to English; Chinese (the source language) never matches.
+// falls back to English; Chinese (the source language) never matches. Exact
+// keys in either language win over patterns, so a message English knows
+// exactly is never replaced by a broader Vietnamese pattern.
 func LocalizedMessage(lang Language, message string) (string, bool) {
 	switch lang {
 	case Vietnamese:
-		if translated, ok := Lookup(Vietnamese, message); ok {
+		if translated, ok := lookupExact(Vietnamese, message); ok {
 			return translated, true
 		}
-		return Lookup(English, message)
+		if translated, ok := lookupExact(English, message); ok {
+			return translated, true
+		}
+		if translated, _, ok := vietnamesePattern(message); ok {
+			return translated, true
+		}
+		return "", false
 	case English:
 		return Lookup(English, message)
 	}

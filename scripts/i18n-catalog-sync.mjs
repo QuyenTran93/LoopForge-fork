@@ -246,12 +246,15 @@ export function extractRepo(root = repoRoot()) {
     for (const hit of extractGo(readFileSync(join(root, file), "utf8"))) {
       let entry = keys.get(hit.key);
       if (!entry) {
-        entry = { areas: new Set(), sites: [], en: undefined };
+        entry = { areas: new Set(), sites: [], en: undefined, enArgs: new Set() };
         keys.set(hit.key, entry);
       }
       entry.areas.add(area);
       entry.sites.push(`${file}:${hit.line}`);
-      if (hit.en !== undefined && entry.en === undefined && !HAN.test(hit.en)) entry.en = hit.en;
+      if (hit.en !== undefined && !HAN.test(hit.en)) {
+        if (entry.en === undefined) entry.en = hit.en;
+        entry.enArgs.add(hit.en);
+      }
     }
   }
   return keys;
@@ -453,9 +456,20 @@ export function computeReport({ keys, catalogs, baselines, allowlist, viFallback
     for (const [key, value] of Object.entries(catalogs.vi[area] || {})) {
       if (fallback.has(key)) style.push({ area, key, issue: `listed in ${VI_FALLBACK_FILE} (stays English)` });
       for (const issue of translationStyleIssues(key, value, en[key])) style.push({ area, key, issue });
+      if (droppedTrailingSpace(value, keys.get(key))) style.push({ area, key, issue: "drops the trailing space that the English Text() argument has" });
     }
   }
   return { missing, unlisted, stale, style };
+}
+
+/**
+ * A label such as Text("用户：", "User: ") is concatenated with a value, so a
+ * Vietnamese entry must keep the trailing space of the English argument.
+ */
+export function droppedTrailingSpace(value, entry) {
+  if (typeof value !== "string" || !value || /\s$/.test(value)) return false;
+  const args = entry?.enArgs ? [...entry.enArgs] : entry?.en !== undefined ? [entry.en] : [];
+  return args.some((en) => / $/.test(en));
 }
 
 function preview(key) {

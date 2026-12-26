@@ -286,7 +286,7 @@ func (h *assistantHandlers) approvalReviewPreferences(userID int64) domain.Assis
 }
 
 func (h *assistantHandlers) approvalReviewer(req assistantRequest, user domain.User, notify func(assistantStreamEvent)) assistantApprovalReviewer {
-	lang := req.language
+	lang := req.uiLanguage()
 	input := approvalReviewInput(req, user)
 	prefs := h.approvalReviewPreferences(user.ID)
 	hasRunnerLogin := func(model string) bool {

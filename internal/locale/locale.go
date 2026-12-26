@@ -118,8 +118,10 @@ func FromContext(ctx context.Context) Language {
 }
 
 // Text picks the copy for l; an unset language follows Default. Vietnamese
-// looks zh up in the vi catalog (exact, then %s/%d/%v/%q patterns) and falls
-// back to en, so it never returns the Chinese copy.
+// looks zh up in the vi catalog (exact, then %s/%d/%v/%q patterns for already
+// formatted text) and falls back to en, so it never returns the Chinese copy.
+// A format-string zh only matches its own key; the translation keeps the
+// leading/trailing whitespace of en so concatenated labels stay spaced.
 func (l Language) Text(zh, en string) string {
 	if l == "" {
 		l = Default()
@@ -128,8 +130,8 @@ func (l Language) Text(zh, en string) string {
 	case English:
 		return en
 	case Vietnamese:
-		if translated, ok := Lookup(Vietnamese, zh); ok {
-			return translated
+		if translated, ok := lookupVietnameseText(zh); ok {
+			return keepEdgeSpace(translated, en)
 		}
 		return en
 	}

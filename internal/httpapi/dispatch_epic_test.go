@@ -653,3 +653,39 @@ func TestEpicMiddleFinishedParentAdviceIgnoresDefaultBranch(t *testing.T) {
 		}
 	})
 }
+
+// Review F30: an epic branch the platform recorded as cut from the default
+// branch holds none of the parent's work, so, as in the reparent guard, its
+// repository is left out of the finished-parent delivery check: once the
+// parent merged its work for the other repositories, the advice lets the
+// epic move as is. A branch of unknown source keeps the reopen advice.
+func TestEpicMiddleFinishedParentAdviceSkipsBranchCutFromDefault(t *testing.T) {
+	detach := "Detach this issue from it, or move it under an open epic issue"
+	for name, tc := range map[string]struct {
+		sources map[string]domain.EpicBranchSource
+		want    string
+		reject  string
+	}{
+		"cut from default": {map[string]domain.EpicBranchSource{epicTestRepo: {Branch: "feature/epic-8"}}, detach, "Reopen"},
+		"unknown source":   {nil, "Reopen parent issue #7", detach},
+		"cut from parent":  {map[string]domain.EpicBranchSource{epicTestRepo: {Branch: "feature/epic-8", From: "feature/epic-7"}}, "Reopen parent issue #7", detach},
+	} {
+		env := newEpicDispatchEnv(t)
+		middle := env.putMiddleEpic()
+		middle.RepositoryIDs = []string{epicTestRepo, epicTestOther}
+		middle.RepositoryBranches = map[string]string{epicTestRepo: "feature/epic-8", epicTestOther: "feature/epic-8"}
+		middle.EpicBranchSources = tc.sources
+		middle = env.put(middle)
+		parent, _ := env.st.Issue("epic")
+		parent.Status, parent.DeliveryState = "done", "merged"
+		parent.SetDeliveryMRs([]domain.DeliveryMR{{RepositoryID: epicTestOther, URL: "https://github.com/acme/lib/pull/1", State: "merged"}})
+		parent = env.put(parent)
+		repository, _ := env.st.Repository(epicTestRepo)
+		other, _ := env.st.Repository(epicTestOther)
+		err := middleEpicParentFinished(env.d, middle, parent, []domain.Repository{repository, other})
+		wantHTTPError(t, err, http.StatusConflict, tc.want)
+		if strings.Contains(err.Error(), tc.reject) {
+			t.Fatalf("%s: advice %q must not contain %q", name, err, tc.reject)
+		}
+	}
+}

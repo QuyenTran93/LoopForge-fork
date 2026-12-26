@@ -170,22 +170,25 @@ func middleEpicParentFinished(d *deps, issue, parent domain.Issue, repositories 
 	h.normalizeLegacyIssueBaseBranch(&issue)
 	h.normalizeLegacyIssueBaseBranch(&parent)
 	var repositoryIDs []string
-	fromParent := false
+	recorded := false
 	for _, repository := range repositories {
 		branch := issue.WorkBranchForRepository(repository.ID)
 		if branch == "" || issueSharedBranch(branch, repository) {
 			continue
 		}
-		repositoryIDs = append(repositoryIDs, repository.ID)
-		if from, known := issue.EpicBranchSourceFor(repository.ID, branch); !known || from != "" {
-			fromParent = true
+		recorded = true
+		// Like guardEpicReparent, a branch the platform cut from the default
+		// branch holds none of the parent's work: that repository keeps no
+		// branch cut from the parent and is left out of the delivery check.
+		if from, known := issue.EpicBranchSourceFor(repository.ID, branch); known && from == "" {
+			continue
 		}
+		repositoryIDs = append(repositoryIDs, repository.ID)
 	}
 	// Without a recorded branch the advice stays the one for a branch cut
-	// from the parent: the run would record one from it.
-	if len(repositoryIDs) == 0 {
-		fromParent = true
-	}
+	// from the parent: the run would record one from it. When every recorded
+	// branch was cut from the default branch, the epic may move as is.
+	fromParent := len(repositoryIDs) > 0 || !recorded
 	advice := "Detach this issue from it, or move it under an open epic issue; its epic branch only adds work already delivered by the parent"
 	grandparentID := strings.TrimSpace(parent.ParentID)
 	grandparent, hasGrandparent := h.epicLookupIssue(grandparentID)

@@ -1386,7 +1386,9 @@ func (h *catalogHandlers) workflows(c *gin.Context) {
 					respondWorkflowSaveError(c, err)
 					return
 				}
-				c.JSON(200, stored)
+				// Answer with the same localized view the editor loaded, so a
+				// display-language reader does not see the zh source after saving.
+				c.JSON(200, stored.LocalizedTemplate(locale.Request(c.Request)))
 				return
 			}
 			if err := h.validateWorkflowAgentScopes(v); err != nil {
@@ -1433,7 +1435,9 @@ func (h *catalogHandlers) workflows(c *gin.Context) {
 				return
 			}
 			stored, _ := h.repo.Workflow(v.ID)
-			c.JSON(200, stored)
+			// LocalizedTemplate leaves project LOOPs untouched; only the built-in
+			// baseline-align LOOP is returned in the reader's language.
+			c.JSON(200, stored.LocalizedTemplate(locale.Request(c.Request)))
 		}
 	}
 }
@@ -1625,7 +1629,7 @@ func (h *catalogHandlers) workflow(c *gin.Context) {
 			respond(c, err)
 			return
 		}
-		c.JSON(200, saved)
+		c.JSON(200, saved.LocalizedTemplateRole(locale.Request(c.Request)))
 	case "/api/workflows/:id/publish":
 		lang := locale.Request(c.Request)
 		if v.Status == "archived" {
@@ -1651,7 +1655,7 @@ func (h *catalogHandlers) workflow(c *gin.Context) {
 				respond(c, err)
 				return
 			}
-			c.JSON(200, stored)
+			c.JSON(200, stored.LocalizedTemplate(lang))
 			return
 		}
 		stored, err := h.repo.PublishWorkflow(id)

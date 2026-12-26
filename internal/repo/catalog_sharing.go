@@ -2,6 +2,7 @@ package repo
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"agentflow/internal/domain"
@@ -20,10 +21,13 @@ func (r *CatalogRepo) PutAgentWithSharing(v domain.AgentDefinition) error {
 
 // ShareAgent shares a stored agent through the same boundary as catalog saves.
 // Already-shared agents are reused without replaying their dependency writes.
-// The row is read FOR UPDATE (MySQL), so inside a transaction the whole
-// payload written back cannot undo a concurrent save.
+// Locks follow the order of a role save and an import (rules and skills,
+// then the role), so two such transactions cannot deadlock on each other:
+// the rules and skills are shared (each read FOR UPDATE on MySQL) before the
+// role row is read FOR UPDATE and written back, so the payload written back
+// cannot undo a concurrent save.
 func (r *CatalogRepo) ShareAgent(id string) error {
-	v, ok, err := payloadOneErr[domain.AgentDefinition](r.locking(r.DB), "agents", id)
+	v, ok, err := payloadOneErr[domain.AgentDefinition](r.DB, "agents", id)
 	if err != nil {
 		return err
 	}
@@ -33,8 +37,28 @@ func (r *CatalogRepo) ShareAgent(id string) error {
 	if v.Shared {
 		return nil
 	}
-	v.Shared = true
-	return r.PutAgentWithSharing(v)
+	if err := r.ShareAgentAssets(v); err != nil {
+		return err
+	}
+	locked, ok, err := payloadOneErr[domain.AgentDefinition](r.locking(r.DB), "agents", id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("agent %q not found", id)
+	}
+	if locked.Shared {
+		return nil
+	}
+	if !slices.Equal(locked.Rules, v.Rules) || !slices.Equal(locked.Skills, v.Skills) || locked.ProjectID != v.ProjectID {
+		// A save changed the role between the two reads: share what it
+		// binds now. Only this rare case locks a rule or skill after the role.
+		if err := r.ShareAgentAssets(locked); err != nil {
+			return err
+		}
+	}
+	locked.Shared = true
+	return r.PutAgent(locked)
 }
 
 // ShareAgentAssets is the existing catalog policy for direct agent bindings.

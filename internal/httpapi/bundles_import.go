@@ -589,6 +589,13 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 		}
 		return out
 	}
+	// One runner check per import: its store lookups are cached across the
+	// LOOPs, the steps of all LOOPs share one budget, and it stops when the
+	// request ends.
+	var runnerCheck *engine.RunnerBindingCheck
+	if h.engine != nil {
+		runnerCheck = h.engine.NewRunnerBindingCheck(c.Request.Context(), lang, agents, planned)
+	}
 	for _, item := range w.Workflows {
 		if err := h.bundleWorkflowCheck(item.Def, agents, state.SandboxError == ""); err != nil {
 			invalid[item.Ref] = err.Error()
@@ -597,9 +604,17 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 		// The runner-binding check of a LOOP save, with the planned roles
 		// and LOOPs in place of the stored ones: the steps of the run graph
 		// must agree on one machine that offers their CLIs.
-		if h.engine != nil && !item.Def.Generic && item.Def.Status != "archived" {
-			if err := h.engine.ValidateWorkflowRunnerBindingWith(item.Def, agents, planned); err != nil {
-				invalid[item.Ref] = err.Error()
+		if runnerCheck != nil && !item.Def.Generic && item.Def.Status != "archived" {
+			if err := runnerCheck.Validate(item.Def); err != nil {
+				if errors.Is(err, engine.ErrRunnerCheckBudget) {
+					return nil, &domain.BundleError{Code: domain.BundleErrLimitExceeded, Message: lang.Text(
+						fmt.Sprintf("此资产包的 LOOP 嵌套过多，执行机器绑定检查超过 %d 步；请分批导入 LOOP", engine.RunnerCheckMaxSteps),
+						fmt.Sprintf("the LOOPs of this bundle nest too much: checking their machine bindings takes more than %d steps; import fewer LOOPs per bundle", engine.RunnerCheckMaxSteps))}
+				}
+				if ctxErr := c.Request.Context().Err(); ctxErr != nil {
+					return nil, ctxErr
+				}
+				invalid[item.Ref] = lang.Message(err.Error())
 				continue
 			}
 		}

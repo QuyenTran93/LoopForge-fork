@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
+	"sync"
 )
 
 // BundleShape counts the parts of an encoded bundle without building typed
@@ -22,12 +24,16 @@ type BundleShape struct {
 	InlineFiles int
 	// WorkflowParts counts the nodes and edges of all LOOPs
 	// (assets.workflows[].nodes and .edges).
-	WorkflowParts  int
-	Files          int // keys of Bundle.Files
-	ManifestAssets int
-	ManifestFiles  int
-	Secrets        int
-	Requirements   int
+	WorkflowParts int
+	// CollectionItems counts the elements of every array, and the entries of
+	// every object that decodes into a map, at any depth: each one is a value
+	// encoding/json allocates, however few bytes it takes in the body.
+	CollectionItems int
+	Files           int // keys of Bundle.Files
+	ManifestAssets  int
+	ManifestFiles   int
+	Secrets         int
+	Requirements    int
 }
 
 // AssetCount is the number of definitions in the bundle.
@@ -53,6 +59,8 @@ func (s BundleShape) LimitError() string {
 		return fmt.Sprintf("the bundle has more than %d files", BundleImportMaxFiles)
 	case s.WorkflowParts > BundleImportMaxWorkflowParts:
 		return bundleWorkflowPartsMessage
+	case s.CollectionItems > BundleImportMaxCollectionItems:
+		return bundleCollectionItemsMessage
 	case s.Secrets > BundleImportMaxEntries:
 		return fmt.Sprintf("the bundle declares more than %d secrets", BundleImportMaxEntries)
 	case s.Requirements > BundleImportMaxEntries:
@@ -75,7 +83,7 @@ func ScanBundleShape(raw []byte) (BundleShape, error) {
 	s := BundleShape{Assets: map[string]int{}}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
-	if err := scanBundleValue(dec, &s, nil, 0); err != nil {
+	if err := scanBundleValue(dec, &s, nil, bundleScanRootType, 0); err != nil {
 		return BundleShape{}, err
 	}
 	if _, err := dec.Token(); err != io.EOF {
@@ -85,8 +93,11 @@ func ScanBundleShape(raw []byte) (BundleShape, error) {
 }
 
 // scanBundleValue reads one value at path and counts the elements of the
-// arrays and objects the bundle limits apply to.
-func scanBundleValue(dec *json.Decoder, s *BundleShape, path []string, depth int) error {
+// arrays and objects the bundle limits apply to. typ is the Go type the value
+// decodes into; nil when it decodes into nothing known (an unknown key, or a
+// value of the wrong JSON kind), and then every array element and object
+// entry below it counts as a collection item.
+func scanBundleValue(dec *json.Decoder, s *BundleShape, path []string, typ reflect.Type, depth int) error {
 	if depth > bundleScanMaxDepth {
 		return errBundleScanDepth
 	}
@@ -98,15 +109,23 @@ func scanBundleValue(dec *json.Decoder, s *BundleShape, path []string, depth int
 	if !ok {
 		return nil // a scalar
 	}
+	for typ != nil && typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
 	switch delim {
 	case '{':
+		isStruct := typ != nil && typ.Kind() == reflect.Struct
+		var elem reflect.Type
+		if typ != nil && typ.Kind() == reflect.Map {
+			elem = typ.Elem()
+		}
 		for dec.More() {
 			key, err := dec.Token()
 			if err != nil {
 				return err
 			}
-			name, _ := key.(string)
-			name = bundleScanKey(name)
+			rawKey, _ := key.(string)
+			name := bundleScanKey(rawKey)
 			if len(path) == 1 && path[0] == "files" {
 				s.Files++
 			}
@@ -114,12 +133,23 @@ func scanBundleValue(dec *json.Decoder, s *BundleShape, path []string, depth int
 			if len(path) == 4 && path[0] == "assets" && path[1] == "skills" && path[3] == "files" {
 				s.InlineFiles++
 			}
-			if err := scanBundleValue(dec, s, bundleScanChild(path, name), depth+1); err != nil {
+			child := elem
+			if isStruct {
+				child = bundleScanFieldType(typ, rawKey)
+			} else {
+				s.CollectionItems++
+			}
+			if err := scanBundleValue(dec, s, bundleScanChild(path, name), child, depth+1); err != nil {
 				return err
 			}
 		}
 	case '[':
+		var elem reflect.Type
+		if typ != nil && (typ.Kind() == reflect.Slice || typ.Kind() == reflect.Array) {
+			elem = typ.Elem()
+		}
 		for dec.More() {
+			s.CollectionItems++
 			switch {
 			case len(path) == 2 && path[0] == "assets":
 				s.Assets[path[1]]++
@@ -137,7 +167,7 @@ func scanBundleValue(dec *json.Decoder, s *BundleShape, path []string, depth int
 					s.Requirements++
 				}
 			}
-			if err := scanBundleValue(dec, s, bundleScanChild(path, "[]"), depth+1); err != nil {
+			if err := scanBundleValue(dec, s, bundleScanChild(path, "[]"), elem, depth+1); err != nil {
 				return err
 			}
 		}
@@ -177,4 +207,100 @@ func bundleScanChild(path []string, name string) []string {
 	copy(out, path)
 	out[len(path)] = name
 	return out
+}
+
+// bundleScanRootType is the type an encoded bundle decodes into.
+var bundleScanRootType = reflect.TypeOf(Bundle{})
+
+type bundleJSONField struct {
+	name string
+	typ  reflect.Type
+	idx  []int
+}
+
+var bundleJSONFieldCache sync.Map // reflect.Type -> []bundleJSONField
+
+// bundleJSONFields lists the fields encoding/json decodes and encodes for a
+// struct type: exported, not tagged "-", under the tag name or else the Go
+// name. The bundle types have no embedded structs.
+func bundleJSONFields(t reflect.Type) []bundleJSONField {
+	if cached, ok := bundleJSONFieldCache.Load(t); ok {
+		return cached.([]bundleJSONField)
+	}
+	var fields []bundleJSONField
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		tag := f.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if name == "" {
+			name = f.Name
+		}
+		fields = append(fields, bundleJSONField{name: name, typ: f.Type, idx: f.Index})
+	}
+	bundleJSONFieldCache.Store(t, fields)
+	return fields
+}
+
+// bundleScanFieldType is the type of the field key decodes into, matched as
+// encoding/json does (exact name first, then Unicode case folding); nil for
+// an unknown key.
+func bundleScanFieldType(t reflect.Type, key string) reflect.Type {
+	fields := bundleJSONFields(t)
+	for _, f := range fields {
+		if f.name == key {
+			return f.typ
+		}
+	}
+	for _, f := range fields {
+		if strings.EqualFold(f.name, key) {
+			return f.typ
+		}
+	}
+	return nil
+}
+
+// bundleCollectionItems counts what ScanBundleShape counts as
+// CollectionItems in the encoding of b: the elements of every slice and the
+// entries of every map, at any depth ([]byte encodes as a string).
+func bundleCollectionItems(b Bundle) int {
+	return bundleCountItems(reflect.ValueOf(b))
+}
+
+func bundleCountItems(v reflect.Value) int {
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if v.IsNil() {
+			return 0
+		}
+		return bundleCountItems(v.Elem())
+	case reflect.Slice, reflect.Array:
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			return 0
+		}
+		n := v.Len()
+		for i := 0; i < v.Len(); i++ {
+			n += bundleCountItems(v.Index(i))
+		}
+		return n
+	case reflect.Map:
+		n := v.Len()
+		iter := v.MapRange()
+		for iter.Next() {
+			n += bundleCountItems(iter.Value())
+		}
+		return n
+	case reflect.Struct:
+		n := 0
+		for _, f := range bundleJSONFields(v.Type()) {
+			n += bundleCountItems(v.FieldByIndex(f.idx))
+		}
+		return n
+	}
+	return 0
 }

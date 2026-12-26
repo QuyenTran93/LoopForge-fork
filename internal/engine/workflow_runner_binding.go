@@ -2,11 +2,15 @@ package engine
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"agentflow/internal/apperr"
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 )
 
 type workflowRunnerBinding struct {
@@ -14,10 +18,20 @@ type workflowRunnerBinding struct {
 	step     string
 }
 
-// graphView resolves the roles and nested LOOPs of a run graph.
+// graphView resolves the roles and nested LOOPs of a run graph, and the
+// store lookups the runner-binding checks make for them.
 type graphView struct {
-	roles     func(wf domain.WorkflowDefinition, id string) (domain.AgentDefinition, bool)
-	workflows func(id string) (domain.WorkflowDefinition, bool)
+	roles      func(wf domain.WorkflowDefinition, id string) (domain.AgentDefinition, bool)
+	workflows  func(id string) (domain.WorkflowDefinition, bool)
+	sopRoleIDs func(wf domain.WorkflowDefinition) map[string]bool
+	executor   func(node domain.WorkflowNode, role domain.AgentDefinition) (domain.ExecutorDefinition, error)
+	runner     func(id string) (domain.Runner, bool)
+	// step is called once per visited node; a non-nil error stops the walk.
+	// Nil for the stored graph of a single save or run.
+	step func() error
+	// lang is the language of the errors; "" keeps the Chinese copy the
+	// save and run paths have always used.
+	lang locale.Language
 }
 
 func (e *Engine) storedGraph() graphView {
@@ -26,27 +40,167 @@ func (e *Engine) storedGraph() graphView {
 			return workflowAgent(e.repo, wf, id)
 		},
 		workflows: e.repo.Workflow,
+		sopRoleIDs: func(wf domain.WorkflowDefinition) map[string]bool {
+			return templateSOPRoleIDs(e.repo, wf)
+		},
+		executor: func(node domain.WorkflowNode, role domain.AgentDefinition) (domain.ExecutorDefinition, error) {
+			return resolveNodeExecutor(e.repo, node, role)
+		},
+		runner: e.repo.Runner,
 	}
+}
+
+// text picks the copy of an error for the view's language.
+func (v graphView) text(zh, en string) string {
+	if v.lang == "" {
+		return zh
+	}
+	return v.lang.Text(zh, en)
+}
+
+// ErrRunnerCheckBudget is returned by a RunnerBindingCheck whose LOOPs make
+// the runner-binding checks visit more than RunnerCheckMaxSteps steps.
+var ErrRunnerCheckBudget = errors.New("runner-binding check budget exceeded")
+
+// RunnerCheckMaxSteps caps the nodes all checks of one RunnerBindingCheck
+// visit together. Each LOOP's check walks its nested LOOPs again, so the
+// total grows with LOOPs times nesting, not with the bundle size; the cap is
+// ten times the nodes and edges a bundle may hold.
+const RunnerCheckMaxSteps = 200000
+
+// RunnerBindingCheck is the save-time runner-binding check for LOOPs saved
+// together with roles and LOOPs that are not stored yet (a bundle import):
+// those are used before the stored ones with the same IDs. All its checks
+// share one cache of store lookups and one step budget, and stop when ctx
+// ends.
+type RunnerBindingCheck struct {
+	e    *Engine
+	view graphView
+}
+
+// NewRunnerBindingCheck prepares the checks of one import. Errors are worded
+// in lang.
+func (e *Engine) NewRunnerBindingCheck(ctx context.Context, lang locale.Language, roles map[string]domain.AgentDefinition, workflows map[string]domain.WorkflowDefinition) *RunnerBindingCheck {
+	if lang == "" {
+		lang = locale.Default()
+	}
+	view := cachedGraph(e.overlayGraph(roles, workflows))
+	view.lang = lang
+	steps := 0
+	view.step = func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if steps++; steps > RunnerCheckMaxSteps {
+			return ErrRunnerCheckBudget
+		}
+		return nil
+	}
+	return &RunnerBindingCheck{e: e, view: view}
+}
+
+// Validate is ValidateWorkflowRunnerBinding for wf with the planned roles and
+// LOOPs in place. A context error or ErrRunnerCheckBudget means the check did
+// not finish; any other error is the reason wf cannot be saved.
+func (c *RunnerBindingCheck) Validate(wf domain.WorkflowDefinition) error {
+	return c.e.validateWorkflowRunnerBindingIn(wf, c.view)
 }
 
 // overlayGraph is storedGraph with roles and LOOPs that are about to be
 // written (a bundle import) used before the stored ones with the same IDs.
 func (e *Engine) overlayGraph(roles map[string]domain.AgentDefinition, workflows map[string]domain.WorkflowDefinition) graphView {
-	stored := e.storedGraph()
-	return graphView{
-		roles: func(wf domain.WorkflowDefinition, id string) (domain.AgentDefinition, bool) {
-			if role, ok := roles[id]; ok && !domain.IsPreviewBuildAgent(id) {
-				return role, true
-			}
-			return stored.roles(wf, id)
-		},
-		workflows: func(id string) (domain.WorkflowDefinition, bool) {
-			if wf, ok := workflows[id]; ok {
-				return wf, true
-			}
-			return stored.workflows(id)
-		},
+	view := e.storedGraph()
+	stored := view
+	view.roles = func(wf domain.WorkflowDefinition, id string) (domain.AgentDefinition, bool) {
+		if role, ok := roles[id]; ok && !domain.IsPreviewBuildAgent(id) {
+			return role, true
+		}
+		return stored.roles(wf, id)
 	}
+	view.workflows = func(id string) (domain.WorkflowDefinition, bool) {
+		if wf, ok := workflows[id]; ok {
+			return wf, true
+		}
+		return stored.workflows(id)
+	}
+	return view
+}
+
+type graphLookup[T any] struct {
+	value T
+	ok    bool
+}
+
+type graphExecutor struct {
+	ex  domain.ExecutorDefinition
+	err error
+}
+
+// cachedGraph answers each lookup of view once. It is meant for one batch of
+// checks over definitions that do not change meanwhile (one import request).
+func cachedGraph(view graphView) graphView {
+	roles := map[string]graphLookup[domain.AgentDefinition]{}
+	workflows := map[string]graphLookup[domain.WorkflowDefinition]{}
+	sopRoles := map[string]map[string]bool{}
+	executors := map[string]graphExecutor{}
+	runners := map[string]graphLookup[domain.Runner]{}
+	out := view
+	// A role lookup depends on the LOOP's ID, project and generic flag (a
+	// template's own roles, shadowed project roles), and on its nodes only
+	// for the baseline LOOP, which keeps the uncached lookup.
+	out.roles = func(wf domain.WorkflowDefinition, id string) (domain.AgentDefinition, bool) {
+		if wf.ID == BaselineAlignWorkflowID {
+			return view.roles(wf, id)
+		}
+		key := graphKey(wf.ID, wf.ProjectID, strconv.FormatBool(wf.Generic), id)
+		if hit, ok := roles[key]; ok {
+			return hit.value, hit.ok
+		}
+		role, ok := view.roles(wf, id)
+		roles[key] = graphLookup[domain.AgentDefinition]{role, ok}
+		return role, ok
+	}
+	out.workflows = func(id string) (domain.WorkflowDefinition, bool) {
+		if hit, ok := workflows[id]; ok {
+			return hit.value, hit.ok
+		}
+		wf, ok := view.workflows(id)
+		workflows[id] = graphLookup[domain.WorkflowDefinition]{wf, ok}
+		return wf, ok
+	}
+	out.sopRoleIDs = func(wf domain.WorkflowDefinition) map[string]bool {
+		key := graphKey(wf.ID, wf.ProjectID, strconv.FormatBool(wf.Generic), strings.Join(wf.Tags, "\x00"))
+		if ids, ok := sopRoles[key]; ok {
+			return ids
+		}
+		ids := view.sopRoleIDs(wf)
+		sopRoles[key] = ids
+		return ids
+	}
+	// resolveNodeExecutor reads the role's ID, executor, model and effort
+	// and the node's executor.
+	out.executor = func(node domain.WorkflowNode, role domain.AgentDefinition) (domain.ExecutorDefinition, error) {
+		key := graphKey(role.ID, role.ExecutorID, role.Model, role.Effort, node.ExecutorID)
+		if hit, ok := executors[key]; ok {
+			return hit.ex, hit.err
+		}
+		ex, err := view.executor(node, role)
+		executors[key] = graphExecutor{ex, err}
+		return ex, err
+	}
+	out.runner = func(id string) (domain.Runner, bool) {
+		if hit, ok := runners[id]; ok {
+			return hit.value, hit.ok
+		}
+		runner, ok := view.runner(id)
+		runners[id] = graphLookup[domain.Runner]{runner, ok}
+		return runner, ok
+	}
+	return out
+}
+
+func graphKey(parts ...string) string {
+	return strings.Join(parts, "\x00")
 }
 
 // nestedLOOPVisible follows the project catalog: a LOOP node may run its own
@@ -69,6 +223,11 @@ func (e *Engine) walkWorkflowGraph(wf domain.WorkflowDefinition, projectID strin
 			return err
 		}
 		for _, node := range wf.Nodes {
+			if view.step != nil {
+				if err := view.step(); err != nil {
+					return err
+				}
+			}
 			if err := visitNode(wf, node); err != nil {
 				return err
 			}
@@ -121,7 +280,7 @@ func (e *Engine) workflowRunnerBindingIn(wf domain.WorkflowDefinition, projectID
 		}
 		step := workflowStepLabel(wf, node)
 		if binding.runnerID != "" && binding.runnerID != runnerID {
-			return runnerConflictError(binding.step, step)
+			return runnerConflictError(view, binding.step, step)
 		}
 		binding = workflowRunnerBinding{runnerID: runnerID, step: step}
 		return nil
@@ -129,8 +288,9 @@ func (e *Engine) workflowRunnerBindingIn(wf domain.WorkflowDefinition, projectID
 	return binding, err
 }
 
-func runnerConflictError(first, second string) error {
-	return apperr.New(apperr.Conflict, fmt.Sprintf("「%s」与「%s」绑定了不同的执行机器。共享工作区的步骤必须使用同一台机器", first, second))
+func runnerConflictError(view graphView, first, second string) error {
+	return apperr.New(apperr.Conflict, fmt.Sprintf(view.text("「%s」与「%s」绑定了不同的执行机器。共享工作区的步骤必须使用同一台机器",
+		"\"%s\" and \"%s\" are bound to different machines. Steps that share a workspace must use the same machine"), first, second))
 }
 
 func workflowStepLabel(wf domain.WorkflowDefinition, node domain.WorkflowNode) string {
@@ -146,13 +306,6 @@ func (e *Engine) ValidateWorkflowRunnerBinding(wf domain.WorkflowDefinition) err
 	return e.validateWorkflowRunnerBindingIn(wf, e.storedGraph())
 }
 
-// ValidateWorkflowRunnerBindingWith is ValidateWorkflowRunnerBinding for a
-// LOOP saved together with roles and LOOPs that are not stored yet (a bundle
-// import): those are used before the stored ones with the same IDs.
-func (e *Engine) ValidateWorkflowRunnerBindingWith(wf domain.WorkflowDefinition, roles map[string]domain.AgentDefinition, workflows map[string]domain.WorkflowDefinition) error {
-	return e.validateWorkflowRunnerBindingIn(wf, e.overlayGraph(roles, workflows))
-}
-
 func (e *Engine) validateWorkflowRunnerBindingIn(wf domain.WorkflowDefinition, view graphView) error {
 	projectID := strings.TrimSpace(wf.ProjectID)
 	if projectID == "" {
@@ -166,7 +319,7 @@ func (e *Engine) validateWorkflowRunnerBindingIn(wf domain.WorkflowDefinition, v
 	if err != nil || binding.runnerID == "" {
 		return err
 	}
-	runner, ok := e.repo.Runner(binding.runnerID)
+	runner, ok := view.runner(binding.runnerID)
 	if !ok || len(runner.Runtimes) == 0 {
 		return nil
 	}
@@ -174,11 +327,11 @@ func (e *Engine) validateWorkflowRunnerBindingIn(wf domain.WorkflowDefinition, v
 	return e.walkRunnerAgentStepsIn(wf, projectID, view, func(step string, ex domain.ExecutorDefinition, followsDefault bool) error {
 		if followsDefault {
 			if noCLI {
-				return runnerWithoutCLIError(step, runner)
+				return runnerWithoutCLIErrorIn(view, step, runner)
 			}
 			return nil
 		}
-		return RunnerExecutorMismatch(runner, ex, step)
+		return runnerExecutorMismatchIn(view, runner, ex, step)
 	})
 }
 
@@ -200,7 +353,7 @@ func (e *Engine) walkRunnerAgentStepsIn(wf domain.WorkflowDefinition, projectID 
 			return nil
 		}
 		if roleIDs[current.ID] == nil {
-			roleIDs[current.ID] = templateSOPRoleIDs(e.repo, current)
+			roleIDs[current.ID] = view.sopRoleIDs(current)
 		}
 		step := cmp.Or(node.Name, node.ID)
 		if current.ID != wf.ID {
@@ -209,7 +362,7 @@ func (e *Engine) walkRunnerAgentStepsIn(wf domain.WorkflowDefinition, projectID 
 		if usesSOPExecutorDefault(roleIDs[current.ID], current, node, role) {
 			return visit(step, domain.ExecutorDefinition{}, true)
 		}
-		ex, err := resolveNodeExecutor(e.repo, node, role)
+		ex, err := view.executor(node, role)
 		if err != nil {
 			return nil
 		}

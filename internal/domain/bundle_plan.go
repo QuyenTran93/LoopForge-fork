@@ -70,6 +70,11 @@ const (
 	// BundleImportMaxWorkflowParts caps the nodes and edges of all LOOPs of a
 	// bundle together, so a small body cannot decode into millions of nodes.
 	BundleImportMaxWorkflowParts = 20000
+	// BundleImportMaxCollectionItems caps the array elements and map
+	// entries of a bundle at any depth together (LOOP nodes, role bindings,
+	// MCP arguments, headers...): each decodes into its own value, so a
+	// small body of empty items must not decode into millions of them.
+	BundleImportMaxCollectionItems = 100000
 	// BundleImportMaxWarnings caps the secret-scan warnings of a plan; the
 	// last one says how many more were found.
 	BundleImportMaxWarnings = 100
@@ -301,6 +306,8 @@ func BundleLimitError(b Bundle) string {
 		return fmt.Sprintf("the bundle has more than %d files", BundleImportMaxFiles)
 	case bundleWorkflowParts(a) > BundleImportMaxWorkflowParts:
 		return bundleWorkflowPartsMessage
+	case bundleCollectionItems(b) > BundleImportMaxCollectionItems:
+		return bundleCollectionItemsMessage
 	case len(b.Manifest.Secrets) > BundleImportMaxEntries:
 		return fmt.Sprintf("the bundle declares more than %d secrets", BundleImportMaxEntries)
 	case len(b.Manifest.Requirements) > BundleImportMaxEntries:
@@ -308,6 +315,8 @@ func BundleLimitError(b Bundle) string {
 	}
 	return ""
 }
+
+var bundleCollectionItemsMessage = fmt.Sprintf("the bundle has more than %d list items and map entries in total", BundleImportMaxCollectionItems)
 
 var bundleWorkflowPartsMessage = fmt.Sprintf("the LOOPs of the bundle have more than %d nodes and edges in total", BundleImportMaxWorkflowParts)
 
@@ -1480,8 +1489,12 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 		prev, overwrite := previous(ref)
 		old, _ := prev.(WorkflowDefinition)
 		p.noteUnshare(ref, overwrite, old.Shared)
+		// The platform template version belongs to the source instance; a
+		// new LOOP starts without one, as a LOOP save creates it.
+		v.SourceTemplateVersion = 0
 		if overwrite {
-			v.Owner = old.Owner // the target's maintainer stays in charge
+			v.Owner = old.Owner                                 // the target's maintainer stays in charge
+			v.SourceTemplateVersion = old.SourceTemplateVersion // as the store keeps it on overwrite
 			reqs = append(reqs, bundleWorkflowOverwriteDrops(p.targets[ref], old)...)
 		}
 		w.Workflows = append(w.Workflows, BundleImportWrite[WorkflowDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old})

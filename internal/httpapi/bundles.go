@@ -281,7 +281,7 @@ func (h *bundleHandlers) respondBundleError(c *gin.Context, err error) {
 		status = http.StatusForbidden
 	case domain.BundleErrSecretDetected, domain.BundleErrImportInvalid:
 		status = http.StatusUnprocessableEntity
-	case domain.BundleErrTooLarge:
+	case domain.BundleErrTooLarge, domain.BundleErrLimitExceeded:
 		status = http.StatusRequestEntityTooLarge
 	case domain.BundleErrConflict:
 		status = http.StatusConflict

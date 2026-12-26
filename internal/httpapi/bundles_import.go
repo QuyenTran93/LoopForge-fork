@@ -596,6 +596,9 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 	// LOOPs, the steps of all LOOPs share one budget, and it stops when the
 	// request ends.
 	var runnerCheck *engine.RunnerBindingCheck
+	// One routing check per import too: each role's artifact contracts are
+	// indexed once for every step and LOOP that uses it.
+	routingCheck := engine.NewRoutingArtifactCheck(h.repo, agents)
 	if h.engine != nil {
 		runnerCheck = h.engine.NewRunnerBindingCheck(c.Request.Context(), lang, agents, planned)
 	}
@@ -605,7 +608,7 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 		if err := c.Request.Context().Err(); err != nil {
 			return nil, err
 		}
-		if err := h.bundleWorkflowCheck(item.Def, agents, state.SandboxError == ""); err != nil {
+		if err := h.bundleWorkflowCheck(item.Def, agents, routingCheck, state.SandboxError == ""); err != nil {
 			invalid[item.Ref] = err.Error()
 			continue
 		}
@@ -697,7 +700,7 @@ func bundlePlannedWorkflows(w domain.BundleImportWrites) []domain.WorkflowDefini
 	return out
 }
 
-func (h *bundleHandlers) bundleWorkflowCheck(def domain.WorkflowDefinition, agents map[string]domain.AgentDefinition, sandboxChosen bool) error {
+func (h *bundleHandlers) bundleWorkflowCheck(def domain.WorkflowDefinition, agents map[string]domain.AgentDefinition, routing *engine.RoutingArtifactCheck, sandboxChosen bool) error {
 	def.Nodes = slices.Clone(def.Nodes)
 	def.Edges = slices.Clone(def.Edges)
 	// The preview checks of a LOOP save: a built-in CLI, and a contract
@@ -719,7 +722,7 @@ func (h *bundleHandlers) bundleWorkflowCheck(def domain.WorkflowDefinition, agen
 		}
 	}
 	engine.NormalizeWorkflowRoutingEdgeIDs(&def)
-	if err := engine.ValidateWorkflowRoutingWithAgents(h.repo, def, agents); err != nil {
+	if err := routing.Validate(def); err != nil {
 		return err
 	}
 	if def.ID != engine.BaselineAlignWorkflowID {

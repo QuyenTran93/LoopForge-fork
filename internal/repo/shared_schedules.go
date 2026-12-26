@@ -61,7 +61,7 @@ func (r *CatalogRepo) PublishSharedSchedule(jobID, projectID string, v domain.Sh
 	// several tables, so a MySQL deadlock victim is rolled back whole and
 	// rerun from the caller's version, as a shared LOOP save.
 	input := v
-	err := RetryDeadlock(func() error {
+	err := retryDeadlockOutsideTx(r.DB, func() error {
 		v = input
 		return r.publishSharedScheduleTx(jobID, projectID, &v, baseVersion)
 	})

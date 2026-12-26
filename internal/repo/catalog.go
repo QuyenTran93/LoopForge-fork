@@ -699,8 +699,9 @@ func (r *CatalogRepo) PutWorkflow(v domain.WorkflowDefinition) error {
 	}
 	// Commit the shared LOOP, its direct roles and their assets together. The
 	// transaction locks rows of several tables (rules, skills, roles, the
-	// LOOP), so a MySQL deadlock victim is rolled back whole and rerun.
-	return RetryDeadlock(func() error {
+	// LOOP), so a MySQL deadlock victim is rolled back whole and rerun
+	// (by the caller's retry when this save runs in its transaction).
+	return retryDeadlockOutsideTx(r.DB, func() error {
 		return r.DB.Transaction(func(tx *gorm.DB) error {
 			catalog := *r
 			catalog.deps = &deps{DB: tx}
@@ -739,7 +740,7 @@ func (r *CatalogRepo) PublishWorkflow(id string) (domain.WorkflowDefinition, err
 	var published domain.WorkflowDefinition
 	// Publishing a shared LOOP also shares its roles' rules and skills, so a
 	// MySQL deadlock victim is rolled back whole and rerun, as a shared save.
-	err := RetryDeadlock(func() error {
+	err := retryDeadlockOutsideTx(r.DB, func() error {
 		return r.DB.Transaction(func(tx *gorm.DB) error {
 			var row struct{ ID string }
 			if err := r.locking(tx.Table("workflows")).Select("id").Where("id = ?", id).Take(&row).Error; err != nil {

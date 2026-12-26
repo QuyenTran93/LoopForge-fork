@@ -297,6 +297,9 @@ func BundleImportCheck(b Bundle) (msg string, tooLarge bool) {
 	if msg := BundleFieldSizeError(b); msg != "" {
 		return msg, true
 	}
+	if msg := BundleReferenceCountError(b); msg != "" {
+		return msg, true
+	}
 	if msg := BundleIDError(b); msg != "" {
 		return msg, false
 	}
@@ -307,6 +310,18 @@ func BundleImportCheck(b Bundle) (msg string, tooLarge bool) {
 		return msg, true
 	}
 	return "", false
+}
+
+// BundleReferenceCountError refuses a bundle whose assets and the catalog
+// assets they reference outside it number more than
+// BundleImportMaxReferences: an import looks each of them up in the target.
+// Export runs it too, so an exported bundle never fails this bound on import
+// (an import's rename decisions add their new IDs, checked by the handler).
+func BundleReferenceCountError(b Bundle) string {
+	if n := len(BundleImportCandidates(b, nil)); n > BundleImportMaxReferences {
+		return fmt.Sprintf("the bundle references more than %d assets (%d, counting its assets and the ones they use outside it)", BundleImportMaxReferences, n)
+	}
+	return ""
 }
 
 // bundleExpandedSize is the length of value after its ${bundle-secret:<ref>}

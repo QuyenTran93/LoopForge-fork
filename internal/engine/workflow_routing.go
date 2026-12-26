@@ -389,11 +389,117 @@ func validateRouting(wf domain.WorkflowDefinition) error {
 	return validateRoutingWithArtifacts(wf, nil)
 }
 
+// roleArtifactResolver returns the role whose artifact contracts an agent step
+// inherits. key identifies the resolved role: steps (and LOOPs, when the
+// resolver is shared) with the same key share one index of its contracts, and
+// load (which may read the store) runs only for the first of them.
+type roleArtifactResolver func(wf domain.WorkflowDefinition, node domain.WorkflowNode) (key string, load func() ([]domain.ArtifactContract, bool))
+
+// artifactIndex is the outcome of mergeArtifactContracts over one contract
+// list: the final contract name per merge key, and the keys per name.
+type artifactIndex struct {
+	final  map[string]string
+	byName map[string][]string
+}
+
+func newArtifactIndex(contracts []domain.ArtifactContract) *artifactIndex {
+	idx := &artifactIndex{final: make(map[string]string, len(contracts)), byName: map[string][]string{}}
+	for _, contract := range contracts {
+		key := artifactMergeKey(contract)
+		if _, exists := idx.final[key]; !exists {
+			idx.byName[contract.Name] = append(idx.byName[contract.Name], key)
+		} else if prev := idx.final[key]; prev != contract.Name {
+			idx.byName[prev] = slices.DeleteFunc(idx.byName[prev], func(k string) bool { return k == key })
+			if len(idx.byName[prev]) == 0 {
+				delete(idx.byName, prev)
+			}
+			idx.byName[contract.Name] = append(idx.byName[contract.Name], key)
+		}
+		idx.final[key] = contract.Name
+	}
+	return idx
+}
+
+// artifactMergeKey is the key mergeArtifactContracts merges contracts by.
+func artifactMergeKey(contract domain.ArtifactContract) string {
+	if key := strings.TrimSpace(contract.Name); key != "" {
+		return key
+	}
+	return strings.TrimSpace(contract.Path)
+}
+
+// artifactDeclared reports whether mergeArtifactContracts(role, node) holds a
+// contract named name, without building the merged list.
+func artifactDeclared(role, node *artifactIndex, name string) bool {
+	if len(node.byName[name]) > 0 {
+		return true
+	}
+	if role == nil {
+		return false
+	}
+	for _, key := range role.byName[name] {
+		if _, refined := node.final[key]; !refined {
+			return true
+		}
+	}
+	return false
+}
+
+// artifactAvailable lists the trimmed names of the merged contracts, sorted
+// and without duplicates, for the error message.
+func artifactAvailable(role, node *artifactIndex) []string {
+	set := map[string]bool{}
+	for _, name := range node.final {
+		set[strings.TrimSpace(name)] = true
+	}
+	if role != nil {
+		for key, name := range role.final {
+			if _, refined := node.final[key]; !refined {
+				set[strings.TrimSpace(name)] = true
+			}
+		}
+	}
+	delete(set, "")
+	out := make([]string, 0, len(set))
+	for name := range set {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// routingArtifactIndex caches the role artifact indexes of a routing check.
+// One instance may serve the LOOPs of a bundle import so that a role used by
+// many steps or LOOPs is resolved and indexed once.
+type routingArtifactIndex struct {
+	resolve roleArtifactResolver
+	roles   map[string]*artifactIndex
+}
+
+func (r *routingArtifactIndex) role(wf domain.WorkflowDefinition, node domain.WorkflowNode) *artifactIndex {
+	if r == nil || r.resolve == nil || node.Type != "agent" {
+		return nil
+	}
+	key, load := r.resolve(wf, node)
+	if idx, cached := r.roles[key]; cached {
+		return idx // nil when the role was not found
+	}
+	var idx *artifactIndex
+	if contracts, ok := load(); ok {
+		idx = newArtifactIndex(contracts)
+	}
+	if r.roles == nil {
+		r.roles = map[string]*artifactIndex{}
+	}
+	r.roles[key] = idx
+	return idx
+}
+
 // validateRoutingWithArtifacts validates edge conditions against the same
 // effective artifact contract used during execution. The resolver is supplied
 // by save-time callers so role contracts (including shared/generic roles) can
 // be resolved without coupling the static workflow validator to a Store.
-func validateRoutingWithArtifacts(wf domain.WorkflowDefinition, resolve func(domain.WorkflowDefinition, domain.WorkflowNode) []domain.ArtifactContract) error {
+func validateRoutingWithArtifacts(wf domain.WorkflowDefinition, idx *routingArtifactIndex) error {
 	nodes := map[string]domain.WorkflowNode{}
 	for _, node := range wf.Nodes {
 		nodes[node.ID] = node
@@ -424,7 +530,7 @@ func validateRoutingWithArtifacts(wf domain.WorkflowDefinition, resolve func(dom
 	labels := map[string]map[string]bool{}
 	conditions := map[string]bool{}
 	defaults := map[string]bool{}
-	artifactNames := map[string]map[string]bool{}
+	nodeArtifacts := map[string]*artifactIndex{}
 	for _, edge := range wf.Edges {
 		source := nodes[edge.Source]
 		if source.DefaultTarget != "" && source.DefaultTarget == edge.Target {
@@ -465,29 +571,18 @@ func validateRoutingWithArtifacts(wf domain.WorkflowDefinition, resolve func(dom
 				labels[edge.Source][label] = true
 			}
 		case "artifact":
-			// Resolve and index the source's contracts once per source step,
-			// not once per edge: a step may have many artifact edges.
-			declared, seen := artifactNames[source.ID]
+			// The source's own contracts are indexed once per source step and
+			// its role's contracts once per role (shared across the LOOPs of
+			// one check), never once per edge or per step: a role may declare
+			// many artifacts and many steps may use it.
+			nodeIdx, seen := nodeArtifacts[source.ID]
 			if !seen {
-				contracts := source.ArtifactOutputs
-				if resolve != nil {
-					contracts = resolve(wf, source)
-				}
-				declared = make(map[string]bool, len(contracts))
-				for _, contract := range contracts {
-					declared[contract.Name] = true
-				}
-				artifactNames[source.ID] = declared
+				nodeIdx = newArtifactIndex(source.ArtifactOutputs)
+				nodeArtifacts[source.ID] = nodeIdx
 			}
-			if !declared[c.Artifact] {
-				available := make([]string, 0, len(declared))
-				for name := range declared {
-					if name = strings.TrimSpace(name); name != "" {
-						available = append(available, name)
-					}
-				}
-				sort.Strings(available)
-				available = slices.Compact(available)
+			roleIdx := idx.role(wf, source)
+			if !artifactDeclared(roleIdx, nodeIdx, c.Artifact) {
+				available := artifactAvailable(roleIdx, nodeIdx)
 				if len(available) == 0 {
 					return fmt.Errorf("edge %s references undeclared artifact %q (node %s declares no artifacts)", edge.ID, c.Artifact, source.ID)
 				}
@@ -569,37 +664,47 @@ func ValidateWorkflowRouting(wf domain.WorkflowDefinition) error { return valida
 // ValidateWorkflowRoutingWithStore resolves agent roles before checking
 // artifact conditions. This is the save-time validator used by HTTP handlers.
 func ValidateWorkflowRoutingWithStore(st *repo.Store, wf domain.WorkflowDefinition) error {
-	return validateRoutingWithArtifacts(wf, func(wf domain.WorkflowDefinition, node domain.WorkflowNode) []domain.ArtifactContract {
-		contracts := append([]domain.ArtifactContract(nil), node.ArtifactOutputs...)
-		if node.Type == "agent" {
-			if role, ok := workflowAgent(st, wf, node.AgentID); ok {
-				// Keep the same precedence as mergeArtifactContracts: node
-				// contracts refine role contracts with the same name.
-				contracts = mergeArtifactContracts(role.ArtifactOutputs, node.ArtifactOutputs)
-			}
-		}
-		return contracts
-	})
+	return NewRoutingArtifactCheck(st, nil).Validate(wf)
 }
 
 // ValidateWorkflowRoutingWithAgents is ValidateWorkflowRoutingWithStore for a
 // LOOP whose roles may not be stored yet (a bundle import): roles in pending
 // are used before the stored ones.
 func ValidateWorkflowRoutingWithAgents(st *repo.Store, wf domain.WorkflowDefinition, pending map[string]domain.AgentDefinition) error {
-	return validateRoutingWithArtifacts(wf, func(wf domain.WorkflowDefinition, node domain.WorkflowNode) []domain.ArtifactContract {
-		contracts := append([]domain.ArtifactContract(nil), node.ArtifactOutputs...)
-		if node.Type != "agent" {
-			return contracts
+	return NewRoutingArtifactCheck(st, pending).Validate(wf)
+}
+
+// RoutingArtifactCheck is the routing check of ValidateWorkflowRoutingWithAgents
+// for many LOOPs at once (a bundle import): each role's artifact contracts are
+// resolved and indexed once for all the LOOPs and steps that use it, so time
+// and memory grow with the size of the bundle, not with steps times artifacts.
+type RoutingArtifactCheck struct {
+	idx routingArtifactIndex
+}
+
+// NewRoutingArtifactCheck prepares a routing check that uses the roles in
+// pending before the stored ones. pending must not change while it is used.
+func NewRoutingArtifactCheck(st *repo.Store, pending map[string]domain.AgentDefinition) *RoutingArtifactCheck {
+	return &RoutingArtifactCheck{idx: routingArtifactIndex{resolve: func(wf domain.WorkflowDefinition, node domain.WorkflowNode) (string, func() ([]domain.ArtifactContract, bool)) {
+		if role, ok := pending[node.AgentID]; ok {
+			return "pending\x00" + node.AgentID, func() ([]domain.ArtifactContract, bool) { return role.ArtifactOutputs, true }
 		}
-		role, ok := pending[node.AgentID]
-		if !ok {
-			role, ok = workflowAgent(st, wf, node.AgentID)
+		// workflowAgent depends on the LOOP only for generic and baseline
+		// LOOPs and preview-build roles; otherwise on the project.
+		key := "project\x00" + wf.ProjectID + "\x00" + node.AgentID
+		if wf.Generic || wf.ID == BaselineAlignWorkflowID || domain.IsPreviewBuildAgent(node.AgentID) {
+			key = "workflow\x00" + wf.ID + "\x00" + node.AgentID
 		}
-		if ok {
-			contracts = mergeArtifactContracts(role.ArtifactOutputs, node.ArtifactOutputs)
+		return key, func() ([]domain.ArtifactContract, bool) {
+			role, ok := workflowAgent(st, wf, node.AgentID)
+			return role.ArtifactOutputs, ok
 		}
-		return contracts
-	})
+	}}}
+}
+
+// Validate checks the routing of one LOOP.
+func (c *RoutingArtifactCheck) Validate(wf domain.WorkflowDefinition) error {
+	return validateRoutingWithArtifacts(wf, &c.idx)
 }
 
 // NormalizeWorkflowRoutingEdgeIDs assigns deterministic IDs to legacy edges

@@ -302,7 +302,7 @@ func (r *CatalogRepo) ImportBundle(w domain.BundleImportWrites) (domain.BundleIm
 	// The transaction locks every target row it writes, so two imports (or
 	// an import and a save) can deadlock on MySQL; the victim was rolled
 	// back whole and is rerun (RetryDeadlock retries only error 1213).
-	err := RetryDeadlock(func() error {
+	err := retryDeadlockOutsideTx(r.DB, func() error {
 		return r.importBundleTx(w, &result)
 	})
 	if err != nil {

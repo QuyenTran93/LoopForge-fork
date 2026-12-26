@@ -3366,8 +3366,10 @@ paths:
             checked from the file manifest before file contents are read),
             or over another bound an import enforces (code
             bundle_limit_exceeded, the message names the bound): more than
-            1000 assets or 2000 files, more than 20000 LOOP nodes and
-            edges in total, more than 100000 list items and map entries at
+            1000 assets or 2000 files, more than 5000 referenced assets
+            (the bundle's assets plus the catalog assets they use outside
+            it), more than 20000 LOOP nodes and edges in total, more than
+            100000 list items and map entries at
             any depth in total, more than 1000000 object keys at any depth
             in total, more than 1000 secrets or requirements, an ID
             (including a role, LOOP node or LOOP preview executor ID, a LOOP
@@ -3444,7 +3446,10 @@ paths:
         export (project credentials, approvers, notifications, runner
         bindings are dropped and listed in requirements). A bundle has at
         most 1000 assets and 2000 files (binary and skill inline files),
-        20000 LOOP nodes and edges in total, at most 100000 list items and map entries at any depth in total,
+        at most 5000 referenced assets (its assets, the catalog assets they
+        use outside it and the new IDs of rename decisions; export applies
+        the same bound without decisions, 400 bundle_invalid_request beyond
+        it on import), 20000 LOOP nodes and edges in total, at most 100000 list items and map entries at any depth in total,
         at most 1000000 object keys at any depth in total (repeated and
         unknown keys count too; the scan stops at the first bound passed),
         and declares at most 1000 secrets and 1000 requirements; decisions and

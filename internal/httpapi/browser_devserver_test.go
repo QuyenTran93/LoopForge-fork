@@ -61,6 +61,8 @@ func TestDevServerPreviewProxiesTheSandboxPort(t *testing.T) {
 			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "1", Path: "/", Domain: "localhost"})
 			w.Header().Set("X-Frame-Options", "DENY")
 			w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+			w.Header().Set("Cross-Origin-Embedder-Policy", "require-corp")
+			w.Header().Set("Cross-Origin-Embedder-Policy-Report-Only", "require-corp")
 			w.Header().Set("Content-Type", "text/html")
 			_, _ = w.Write([]byte(`<!doctype html><html><head><title>app</title></head><body><script type="module" src="/src/main.ts"></script></body></html>`))
 		case "/login":
@@ -130,7 +132,8 @@ func TestDevServerPreviewProxiesTheSandboxPort(t *testing.T) {
 	if !strings.Contains(body, `src="`+prefix+`/src/main.ts"`) || strings.Contains(body, "<base") {
 		t.Fatalf("module references must move under the prefix: %s", body)
 	}
-	if rec.Header().Get("X-Frame-Options") != "" || rec.Header().Get("Referrer-Policy") != "same-origin" || rec.Header().Get("Cross-Origin-Resource-Policy") != "" {
+	if rec.Header().Get("X-Frame-Options") != "" || rec.Header().Get("Referrer-Policy") != "same-origin" || rec.Header().Get("Cross-Origin-Resource-Policy") != "" ||
+		rec.Header().Get("Cross-Origin-Embedder-Policy") != "" || rec.Header().Get("Cross-Origin-Embedder-Policy-Report-Only") != "" {
 		t.Fatalf("headers: %v", rec.Header())
 	}
 	// The dev server page runs workspace code: it must be sandboxed into an

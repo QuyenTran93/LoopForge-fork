@@ -450,14 +450,6 @@ func attachPreviewStore(e *engine.Engine, s *repo.Store) {
 	} else {
 		log.Printf("preview gateway path=/preview/{token}/")
 	}
-	switch {
-	case !cfg.DedicatedHostEnabled:
-		log.Printf("preview isolation: previews are sandboxed into an opaque origin (AGENTFLOW_PREVIEW_DEDICATED_HOST not set)")
-	case cfg.PublicHost == "":
-		log.Printf("preview isolation: AGENTFLOW_PREVIEW_DEDICATED_HOST is set but AGENTFLOW_PREVIEW_PUBLIC_URL is not; previews stay opaque")
-	case e.Preview().DedicatedHost():
-		log.Printf("preview isolation: %s is a dedicated preview host; previews there keep their origin and platform routes on it return 404", cfg.PublicHost)
-	default:
-		log.Printf("preview isolation: %s shares cookies or a site with the platform (AGENTFLOW_PUBLIC_URL, saved address or AGENTFLOW_APP_DOMAIN) or the platform address is unknown; previews stay opaque", cfg.PublicHost)
-	}
+	// The isolation mode is logged by the HTTP server once the saved platform
+	// address is known (preview.Service.LogIsolation).
 }

@@ -175,3 +175,39 @@ test("root candidates of srcset move under the prefix", () => {
 test("the intercept exposes its URL fix to the worker shim", () => {
   expect(window.__AGENTFLOW_DEV_SERVER__.fix("/w.js")).toBe(`${location.origin}${prefix}/w.js`);
 });
+
+test("root url() in CSS set from script moves under the prefix", () => {
+  const moved = `url(${location.origin}${prefix}/bg.png)`;
+  const el = document.createElement("div");
+  el.setAttribute("style", "background-image: url(/bg.png)");
+  expect(el.getAttribute("style")).toContain(moved);
+  el.style.cssText = "background: url('/bg.png')";
+  expect(el.style.cssText).toContain(`${prefix}/bg.png`);
+  el.style.setProperty("background-image", 'url("/bg.png")');
+  expect(el.style.getPropertyValue("background-image")).toContain(`${prefix}/bg.png`);
+  // Protocol-relative and other origins are untouched.
+  el.setAttribute("style", "background-image: url(//cdn.test/x.png)");
+  expect(el.getAttribute("style")).toContain("url(//cdn.test/x.png)");
+  const style = document.createElement("style");
+  style.textContent = '@import "/theme.css"; .a { background: url(/bg.png) }';
+  expect(style.textContent).toBe(`@import "${location.origin}${prefix}/theme.css"; .a { background: ${moved} }`);
+  const loader = document.createElement("style");
+  loader.appendChild(document.createTextNode(".b { background: url(/bg.png) }"));
+  expect(loader.textContent).toBe(`.b { background: ${moved} }`);
+  const holder = document.createElement("div");
+  holder.innerHTML = '<style>.c{background:url(/bg.png)}</style><p style="background:url(/bg.png)"></p>';
+  expect(holder.querySelector("style").textContent).toBe(`.c{background:${moved}}`);
+  expect(holder.querySelector("p").getAttribute("style")).toContain(`${prefix}/bg.png`);
+  // Text elsewhere is left alone.
+  const p = document.createElement("p");
+  p.textContent = "url(/bg.png)";
+  expect(p.textContent).toBe("url(/bg.png)");
+});
+
+test("rules inserted into a stylesheet move root url() under the prefix", () => {
+  const style = document.createElement("style");
+  document.head.appendChild(style);
+  style.sheet.insertRule(".d { background-image: url(/bg.png) }", 0);
+  expect(style.sheet.cssRules[0].cssText).toContain(`${prefix}/bg.png`);
+  style.remove();
+});

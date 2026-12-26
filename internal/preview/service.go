@@ -44,7 +44,7 @@ type Service struct {
 	routed    map[string]bool
 	// extraPlatformURLs returns platform addresses that can change at run
 	// time (see SetPlatformURLs).
-	extraPlatformURLs func() []string
+	extraPlatformURLs func() ([]string, bool)
 }
 
 func NewService(st Repository, store Store, cfg Config) *Service {

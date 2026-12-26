@@ -458,8 +458,12 @@ var devServerDroppedResponseHeaders = map[string]bool{
 	"Alt-Svc": true, "Access-Control-Allow-Origin": true, "Access-Control-Allow-Credentials": true,
 	"Access-Control-Expose-Headers": true,
 	// The sandboxed page is cross-origin to its own assets; a same-origin
-	// or same-site policy written for localhost would block them.
-	"Cross-Origin-Resource-Policy": true,
+	// or same-site policy written for localhost would block them, and so
+	// would COEP require-corp (or credentialless) on the page, which asks
+	// every asset of the opaque origin for a CORP or CORS opt-in. A framed,
+	// sandboxed page can't be cross-origin isolated anyway.
+	"Cross-Origin-Resource-Policy": true, "Cross-Origin-Embedder-Policy": true,
+	"Cross-Origin-Embedder-Policy-Report-Only": true,
 }
 
 // upstreamPath is the escaped path the dev server was asked for.

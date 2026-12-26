@@ -255,11 +255,29 @@
     if (name === "srcset" || name === "imagesrcset") return fixSrcset(value);
     return value.charAt(0) === "/" ? fix(value) : value;
   }
+  // CSS written from script (style attributes, element.style, <style>
+  // text, constructed and inserted rules) resolves url(/…) and
+  // @import "/…" against the bare origin as well, with no Referer that
+  // would bring the request back, so its root paths move too. The server
+  // does the same for CSS files and <style> in HTML (rewriteCSSURLs).
+  var cssRootRe = /(url\(\s*)(["']?)(\/[^"')\s]*)(\2\s*\))|(@import\s+)(["'])(\/[^"']*)(\6)/gi;
+  function fixCSS(text) {
+    if (typeof text !== "string" || text.indexOf("/") < 0) return text;
+    try {
+      return text.replace(cssRootRe, function (m, a, q, u, z, ia, iq, iu, iz) {
+        if (a !== undefined) return u.charAt(1) === "/" ? m : a + q + fix(u) + z;
+        return iu.charAt(1) === "/" ? m : ia + iq + fix(iu) + iz;
+      });
+    } catch (e) {
+      return text;
+    }
+  }
   var osetAttribute = Element.prototype.setAttribute;
   Element.prototype.setAttribute = function (name, value) {
     try {
       var lower = String(name).toLowerCase();
       if (resource(this, lower)) value = fixAttr(lower, value);
+      else if (lower === "style") value = fixCSS(value);
     } catch (e) {}
     return osetAttribute.call(this, name, value);
   };
@@ -325,6 +343,26 @@
           }
         }
       }
+      var styled = t.content.querySelectorAll("style,[style]");
+      for (var si = 0; si < styled.length; si++) {
+        var el = styled[si];
+        var inline = el.getAttribute("style");
+        if (inline != null) {
+          var nextInline = fixCSS(inline);
+          if (nextInline !== inline) {
+            osetAttribute.call(el, "style", nextInline);
+            changed = true;
+          }
+        }
+        if (el.tagName === "STYLE") {
+          var text = el.textContent;
+          var nextText = fixCSS(text);
+          if (nextText !== text) {
+            el.textContent = nextText;
+            changed = true;
+          }
+        }
+      }
       return changed ? innerHTML.get.call(t) : markup;
     } catch (e) {
       return markup;
@@ -338,7 +376,8 @@
       enumerable: desc.enumerable,
       get: desc.get,
       set: function (value) {
-        return desc.set.call(this, fixMarkup(value));
+        var style = prop === "innerHTML" && this && this.tagName === "STYLE";
+        return desc.set.call(this, style ? fixCSS(value) : fixMarkup(value));
       },
     });
   }
@@ -351,6 +390,76 @@
       return oinsertHTML.call(this, where, fixMarkup(markup));
     };
   }
+  // CSSOM and <style> text set from script.
+  function patchCSSMethod(proto, name, index) {
+    var orig = proto && proto[name];
+    if (typeof orig !== "function") return;
+    proto[name] = function () {
+      if (arguments.length > index) arguments[index] = fixCSS(arguments[index]);
+      return orig.apply(this, arguments);
+    };
+  }
+  if (window.CSSStyleDeclaration) {
+    var declProto = CSSStyleDeclaration.prototype;
+    patchCSSMethod(declProto, "setProperty", 1);
+    patchProperty(window.CSSStyleDeclaration, "cssText", fixCSS);
+    [
+      "background",
+      "backgroundImage",
+      "borderImage",
+      "borderImageSource",
+      "listStyle",
+      "listStyleImage",
+      "mask",
+      "maskImage",
+      "webkitMaskImage",
+      "content",
+      "cursor",
+      "shapeOutside",
+      "filter",
+    ].forEach(function (prop) {
+      patchProperty(window.CSSStyleDeclaration, prop, fixCSS);
+    });
+  }
+  if (window.CSSStyleSheet) {
+    patchCSSMethod(CSSStyleSheet.prototype, "insertRule", 0);
+    patchCSSMethod(CSSStyleSheet.prototype, "replace", 0);
+    patchCSSMethod(CSSStyleSheet.prototype, "replaceSync", 0);
+  }
+  if (window.CSSGroupingRule) patchCSSMethod(CSSGroupingRule.prototype, "insertRule", 0);
+  function inStyle(node) {
+    return node && node.tagName === "STYLE";
+  }
+  var textContent = Object.getOwnPropertyDescriptor(Node.prototype, "textContent");
+  if (textContent && textContent.set && textContent.configurable !== false) {
+    Object.defineProperty(Node.prototype, "textContent", {
+      configurable: true,
+      enumerable: textContent.enumerable,
+      get: textContent.get,
+      set: function (value) {
+        return textContent.set.call(this, inStyle(this) ? fixCSS(value) : value);
+      },
+    });
+  }
+  // style.appendChild(document.createTextNode(css)), as style loaders do.
+  function fixStyleText(parent, node) {
+    try {
+      if (inStyle(parent) && node && node.nodeType === 3) {
+        var next = fixCSS(node.data);
+        if (next !== node.data) node.data = next;
+      }
+    } catch (e) {}
+  }
+  var oappendChild = Node.prototype.appendChild;
+  Node.prototype.appendChild = function (node) {
+    fixStyleText(this, node);
+    return oappendChild.call(this, node);
+  };
+  var oinsertBefore = Node.prototype.insertBefore;
+  Node.prototype.insertBefore = function (node, ref) {
+    fixStyleText(this, node);
+    return oinsertBefore.call(this, node, ref);
+  };
   // Forms submit to their action; a root one would leave the preview the
   // same way. The browser reads the action only after the submit event has
   // run, so the rewrite happens last: in the window's bubble phase, after

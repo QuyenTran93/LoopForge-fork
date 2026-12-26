@@ -232,6 +232,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 		// The saved external address wins over AGENTFLOW_PUBLIC_URL, so the
 		// preview host must differ from it too.
 		svc.SetPlatformURLs(cachedPlatformURL(s))
+		svc.LogIsolation()
 	}
 	g := gin.New()
 	g.HandleMethodNotAllowed = true

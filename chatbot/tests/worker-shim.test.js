@@ -11,10 +11,13 @@ const blobs = [];
 function load({ origin = "null", fix } = {}) {
   delete window.__AGENTFLOW_WORKER_SHIM__;
   delete window.__AGENTFLOW_DEV_SERVER__;
-  if (fix) window.__AGENTFLOW_DEV_SERVER__ = { fix };
+  if (fix) window.__AGENTFLOW_DEV_SERVER__ = { fix, prefix: "/devpreview/r~t/3000", port: 3000 };
   const created = [];
   window.Worker = function (url, options) {
     created.push({ url: String(url), options });
+  };
+  window.SharedWorker = function SharedWorker(url) {
+    created.push({ url: String(url), shared: true });
   };
   Object.defineProperty(window, "origin", { configurable: true, value: origin });
   // jsdom's Blob cannot be read back; keep the parts.
@@ -68,4 +71,79 @@ test("pages that kept their origin and non-http scripts are left alone", () => {
   created = load();
   new window.Worker("data:text/javascript,1");
   expect(created[0].url).toBe("data:text/javascript,1");
+});
+
+// Runs a bootstrap in a fake worker scope; import() is replaced by load.
+function runBootstrap(code, load) {
+  const listeners = [];
+  const scope = {
+    importScripts: vi.fn(),
+    fetch: vi.fn(),
+    addEventListener: (type, fn) => listeners.push(fn),
+    removeEventListener: (type, fn) => listeners.splice(listeners.indexOf(fn), 1),
+    dispatchEvent(event) {
+      for (const fn of [...listeners]) {
+        fn.call(scope, event);
+        if (event.__stopped) break;
+      }
+    },
+  };
+  function post(data) {
+    const event = new MessageEvent("message", { data });
+    event.stopImmediatePropagation = () => {
+      event.__stopped = true;
+    };
+    scope.dispatchEvent(event);
+  }
+  const original = { fetch: scope.fetch, importScripts: scope.importScripts };
+  new Function("self", "__load", "XMLHttpRequest", "importScripts", code.replace(/import\(/g, "__load("))(
+    scope,
+    load,
+    undefined,
+    (...urls) => scope.importScripts(...urls),
+  );
+  return { scope, post, listeners, original };
+}
+
+test("a module worker gets the messages posted before its module loaded", async () => {
+  load();
+  new window.Worker("/preview/t/m.js", { type: "module" });
+  const code = await blobs[0].text();
+  let resolveModule;
+  const { scope, post } = runBootstrap(code, () => new Promise((r) => (resolveModule = r)));
+  post("early-1");
+  post("early-2");
+  const got = [];
+  // The module registers its listener when it runs.
+  scope.addEventListener("message", (e) => got.push(e.data));
+  resolveModule();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(got).toEqual(["early-1", "early-2"]);
+  post("late");
+  expect(got).toEqual(["early-1", "early-2", "late"]);
+});
+
+test("worker requests of a dev server preview keep root paths under the prefix", async () => {
+  load({ fix: (u) => (u === "/w.js" ? `${location.origin}/devpreview/r~t/3000/w.js` : u) });
+  new window.Worker("/w.js");
+  const { scope, original } = runBootstrap(await blobs[0].text(), () => Promise.resolve());
+  const fetched = original.fetch;
+  expect(original.importScripts).toHaveBeenCalledWith(`${location.origin}/devpreview/r~t/3000/w.js`);
+  scope.fetch("/api/x");
+  scope.fetch("http://localhost:3000/api/y?q=1");
+  scope.fetch("rel.json");
+  scope.fetch("https://other.test/z");
+  expect(fetched.mock.calls.map((c) => c[0])).toEqual([
+    `${location.origin}/devpreview/r~t/3000/api/x`,
+    `${location.origin}/devpreview/r~t/3000/api/y?q=1`,
+    `${location.origin}/devpreview/r~t/3000/rel.json`,
+    "https://other.test/z",
+  ]);
+});
+
+test("SharedWorker is not wrapped: browsers refuse it in an opaque origin", () => {
+  const created = load();
+  new window.SharedWorker("/preview/t/s.js");
+  expect(created).toEqual([{ url: "/preview/t/s.js", shared: true }]);
 });

@@ -1,6 +1,7 @@
 package preview
 
 import (
+	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -19,8 +20,12 @@ import (
 
 // sandboxTokens are what preview pages may do. allow-same-origin is never
 // listed here: it is only added when the page is served from an origin that
-// is not the platform's (see SandboxCSP).
-const sandboxTokens = "allow-scripts allow-forms allow-modals allow-downloads"
+// is not the platform's (see SandboxCSP). Popups (target=_blank links,
+// window.open) may leave the sandbox: an external site opened from a preview
+// must work, and every workspace-authored page the platform serves carries
+// this sandbox in its own response, so a popup showing one is sandboxed
+// again.
+const sandboxTokens = "allow-scripts allow-forms allow-modals allow-downloads allow-popups allow-popups-to-escape-sandbox"
 
 const isolationPermissionsPolicy = "camera=(), microphone=(), geolocation=(), clipboard-read=(), clipboard-write=()"
 
@@ -76,26 +81,52 @@ func (s *Service) separateOrigin(r *http.Request) bool {
 //     sibling still gets SameSite cookies and can set cookies for the
 //     parent domain.
 //
-// Unknown platform hosts count as shared.
+// Unknown platform hosts count as shared, and so does a saved address that
+// could not be read yet.
 func (s *Service) DedicatedHost() bool {
 	if s == nil {
 		return false
 	}
-	return s.cfg.dedicatedHost(s.platformHosts()...)
+	hosts, known := s.platformHosts()
+	if !known {
+		return false
+	}
+	return s.cfg.dedicatedHost(hosts...)
 }
 
 // SetPlatformURLs supplies platform addresses that can change at run time
 // (the external address an administrator saved), in addition to
-// Config.PlatformHost.
-func (s *Service) SetPlatformURLs(urls func() []string) {
+// Config.PlatformHost. urls reports false while those addresses are unknown
+// (they could not be read yet).
+func (s *Service) SetPlatformURLs(urls func() ([]string, bool)) {
 	if s != nil {
 		s.extraPlatformURLs = urls
 	}
 }
 
+// LogIsolation logs how previews are isolated. Call it after
+// SetPlatformURLs: the saved platform address takes part in the decision.
+func (s *Service) LogIsolation() {
+	if s == nil {
+		return
+	}
+	cfg := s.cfg
+	switch {
+	case !cfg.DedicatedHostEnabled:
+		log.Printf("preview isolation: previews are sandboxed into an opaque origin (AGENTFLOW_PREVIEW_DEDICATED_HOST not set)")
+	case cfg.PublicHost == "":
+		log.Printf("preview isolation: AGENTFLOW_PREVIEW_DEDICATED_HOST is set but AGENTFLOW_PREVIEW_PUBLIC_URL is not; previews stay opaque")
+	case s.DedicatedHost():
+		log.Printf("preview isolation: %s is a dedicated preview host; previews there keep their origin and platform routes on it return 404", cfg.PublicHost)
+	default:
+		log.Printf("preview isolation: %s shares cookies or a site with the platform (AGENTFLOW_PUBLIC_URL, saved address or AGENTFLOW_APP_DOMAIN) or the platform address is unknown; previews stay opaque", cfg.PublicHost)
+	}
+}
+
 type platformAddr struct{ scheme, host string }
 
-func (s *Service) platformAddrs() []platformAddr {
+// platformAddrs reports false when the run-time addresses are unknown.
+func (s *Service) platformAddrs() ([]platformAddr, bool) {
 	var out []platformAddr
 	if s.cfg.PlatformHost != "" {
 		scheme := s.cfg.PlatformScheme
@@ -104,22 +135,26 @@ func (s *Service) platformAddrs() []platformAddr {
 		}
 		out = append(out, platformAddr{scheme, s.cfg.PlatformHost})
 	}
+	known := true
 	if s.extraPlatformURLs != nil {
-		for _, raw := range s.extraPlatformURLs() {
+		var urls []string
+		urls, known = s.extraPlatformURLs()
+		for _, raw := range urls {
 			if scheme, host, ok := SplitPublicURL(raw); ok {
 				out = append(out, platformAddr{scheme, host})
 			}
 		}
 	}
-	return out
+	return out, known
 }
 
-func (s *Service) platformHosts() []string {
+func (s *Service) platformHosts() ([]string, bool) {
+	addrs, known := s.platformAddrs()
 	var out []string
-	for _, a := range s.platformAddrs() {
+	for _, a := range addrs {
 		out = append(out, a.host)
 	}
-	return out
+	return out, known
 }
 
 // platformOrigins are the origins of the platform's own addresses, which may
@@ -127,7 +162,8 @@ func (s *Service) platformHosts() []string {
 func (s *Service) platformOrigins() []string {
 	var out []string
 	seen := map[string]bool{}
-	for _, a := range s.platformAddrs() {
+	addrs, _ := s.platformAddrs()
+	for _, a := range addrs {
 		origin := a.scheme + "://" + strings.ToLower(a.host)
 		if !seen[origin] {
 			seen[origin] = true

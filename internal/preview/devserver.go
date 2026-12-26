@@ -82,13 +82,7 @@ func injectWorkerShim(html string) string {
 	if out, ok := insertAfterHeadOpen(html, tag); ok {
 		return out
 	}
-	if i := strings.Index(strings.ToLower(html), "<html"); i >= 0 {
-		if end := strings.Index(html[i:], ">"); end >= 0 {
-			at := i + end + 1
-			return html[:at] + tag + html[at:]
-		}
-	}
-	return tag + html
+	return prependToDocument(html, tag)
 }
 
 func injectPreviewBridge(html, prefix string) string {
@@ -185,13 +179,7 @@ func injectDevServerIntercept(html, prefix string, port int) string {
 	if out, ok := insertAfterHeadOpen(html, tag); ok {
 		return out
 	}
-	if i := strings.Index(strings.ToLower(html), "<html"); i >= 0 {
-		if end := strings.Index(html[i:], ">"); end >= 0 {
-			at := i + end + 1
-			return html[:at] + tag + html[at:]
-		}
-	}
-	return tag + html
+	return prependToDocument(html, tag)
 }
 
 // RewriteDevServerLocation maps a redirect target of the dev server back

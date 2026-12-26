@@ -349,7 +349,7 @@ func injectBaseTag(doc, prefix string) string {
 	if out, ok := insertAfterHeadOpen(doc, tag); ok {
 		return out
 	}
-	return tag + doc
+	return prependToDocument(doc, tag)
 }
 
 // insertAfterHeadOpen places tag right after the first <head> or <head ...>
@@ -367,6 +367,64 @@ func insertAfterHeadOpen(html, tag string) (string, bool) {
 		}
 	}
 	return html, false
+}
+
+// prependToDocument places tag at the start of a document that has no
+// <head>: after the <html> opening tag, or else after a leading doctype
+// (and any BOM, whitespace and comments before it). Anything put in front
+// of the doctype would render the page in quirks mode.
+func prependToDocument(html, tag string) string {
+	lower := strings.ToLower(html)
+	for from := 0; ; {
+		i := strings.Index(lower[from:], "<html")
+		if i < 0 {
+			break
+		}
+		i += from
+		next := i + len("<html")
+		if next < len(lower) && strings.IndexByte("> \t\r\n\f/", lower[next]) >= 0 {
+			if end := strings.Index(html[i:], ">"); end >= 0 {
+				at := i + end + 1
+				return html[:at] + tag + html[at:]
+			}
+			break
+		}
+		from = next
+	}
+	if at := afterDoctype(lower); at > 0 {
+		return html[:at] + tag + html[at:]
+	}
+	return tag + html
+}
+
+// afterDoctype returns the offset right after a doctype that only a BOM,
+// whitespace and comments precede, or 0 when there is none.
+func afterDoctype(lower string) int {
+	i := 0
+	if strings.HasPrefix(lower, "\ufeff") {
+		i = len("\ufeff")
+	}
+	for {
+		for i < len(lower) && strings.ContainsRune(" \t\r\n\f", rune(lower[i])) {
+			i++
+		}
+		if !strings.HasPrefix(lower[i:], "<!--") {
+			break
+		}
+		end := strings.Index(lower[i+4:], "-->")
+		if end < 0 {
+			return 0
+		}
+		i += 4 + end + 3
+	}
+	if !strings.HasPrefix(lower[i:], "<!doctype") {
+		return 0
+	}
+	end := strings.Index(lower[i:], ">")
+	if end < 0 {
+		return 0
+	}
+	return i + end + 1
 }
 
 // insertBeforeHeadClose places tag right before the first </head>
@@ -392,7 +450,7 @@ func injectPreviewViewport(html string) string {
 	if out, ok := insertBeforeHeadClose(html, tag); ok {
 		return out
 	}
-	return tag + html
+	return prependToDocument(html, tag)
 }
 
 func injectPreviewBackend(html, prefix, backend string) string {
@@ -421,7 +479,7 @@ func injectPreviewBackend(html, prefix, backend string) string {
 	if out, ok := insertAfterHeadOpen(html, tag); ok {
 		return out
 	}
-	return tag + html
+	return prependToDocument(html, tag)
 }
 
 func injectPreviewHistory(html, prefix string, routed bool) string {
@@ -444,7 +502,7 @@ func injectPreviewHistory(html, prefix string, routed bool) string {
 	if out, ok := insertBeforeHeadClose(html, tag); ok {
 		return out
 	}
-	return tag + html
+	return prependToDocument(html, tag)
 }
 
 func rewriteRootRelativeRefs(html, prefix string) string {

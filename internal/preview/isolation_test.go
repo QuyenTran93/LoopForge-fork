@@ -8,7 +8,7 @@ import (
 )
 
 func TestSandboxCSP(t *testing.T) {
-	if got := SandboxCSP(false, "frame-ancestors 'self'", " ", "base-uri 'self'"); got != "sandbox allow-scripts allow-forms allow-modals allow-downloads; frame-ancestors 'self'; base-uri 'self'" {
+	if got := SandboxCSP(false, "frame-ancestors 'self'", " ", "base-uri 'self'"); got != "sandbox allow-scripts allow-forms allow-modals allow-downloads allow-popups allow-popups-to-escape-sandbox; frame-ancestors 'self'; base-uri 'self'" {
 		t.Fatalf("opaque = %q", got)
 	}
 	if got := SandboxCSP(true); !strings.HasSuffix(got, " allow-same-origin") {
@@ -81,17 +81,17 @@ func TestDedicatedHostComparesTheSavedPlatformAddress(t *testing.T) {
 	if !s.OnDedicatedHost(r) {
 		t.Fatal("without a saved address the environment decides")
 	}
-	s.SetPlatformURLs(func() []string { return []string{"https://loopforge.example/"} })
+	s.SetPlatformURLs(func() ([]string, bool) { return []string{"https://loopforge.example/"}, true })
 	if s.OnDedicatedHost(r) || s.DedicatedHost() || s.PreviewFrameSource() != "" {
 		t.Fatal("the platform's saved address must not count as a preview host")
 	}
-	s.SetPlatformURLs(func() []string { return []string{"https://app.other.example"} })
+	s.SetPlatformURLs(func() ([]string, bool) { return []string{"https://app.other.example"}, true })
 	if !s.DedicatedHost() {
 		t.Fatal("an unrelated saved address keeps the dedicated host")
 	}
 	// Without the environment value the saved address alone is enough.
 	s = &Service{cfg: Config{PublicHost: "preview.example", DedicatedHostEnabled: true}}
-	s.SetPlatformURLs(func() []string { return []string{"http://app.example:8080"} })
+	s.SetPlatformURLs(func() ([]string, bool) { return []string{"http://app.example:8080"}, true })
 	if !s.DedicatedHost() {
 		t.Fatal("saved address alone")
 	}
@@ -100,7 +100,7 @@ func TestDedicatedHostComparesTheSavedPlatformAddress(t *testing.T) {
 // The run preview pane frames the dedicated host from the platform's pages.
 func TestDedicatedHostFraming(t *testing.T) {
 	s := &Service{cfg: Config{PublicHost: "preview.example", PublicScheme: "https", PlatformHost: "app.example", PlatformScheme: "https", DedicatedHostEnabled: true}}
-	s.SetPlatformURLs(func() []string { return []string{"http://app2.example:8080"} })
+	s.SetPlatformURLs(func() ([]string, bool) { return []string{"http://app2.example:8080"}, true })
 	if got := s.PreviewFrameSource(); got != "preview.example" {
 		t.Fatalf("frame source = %q", got)
 	}

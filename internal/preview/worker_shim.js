@@ -13,15 +13,34 @@
   if (window.__AGENTFLOW_WORKER_SHIM__) return;
   window.__AGENTFLOW_WORKER_SHIM__ = true;
   if (String(window.origin) !== "null" || typeof Blob !== "function" || !window.URL || !URL.createObjectURL) return;
-  function bootstrap(src, module) {
+  // dev: the dev server preview's { prefix, port }, so that root paths and
+  // http://localhost:PORT addresses used inside the worker stay under the
+  // preview prefix, as they do in the page (devserver_intercept.js).
+  function bootstrap(src, module, dev) {
     var s = JSON.stringify(src);
     var code =
-      "(function(){var b=" + s + ";function r(u){try{return new URL(String(u instanceof URL?u.href:u),b).href}catch(e){return u}}" +
+      "(function(){var b=" + s + ",d=" + JSON.stringify(dev || null) + ",o=new URL(b).origin;" +
+      "var L={localhost:1,'127.0.0.1':1,'0.0.0.0':1,'[::1]':1};" +
+      "function r(u){try{var x=new URL(String(u instanceof URL?u.href:u),b);" +
+      "if(d&&(x.protocol==='http:'||x.protocol==='https:')){" +
+      "if(L[x.hostname]&&(x.port||(x.protocol==='http:'?'80':'443'))===String(d.port))x=new URL(x.pathname+x.search+x.hash,o);" +
+      "if(x.origin===o&&x.pathname!==d.prefix&&x.pathname.indexOf(d.prefix+'/')!==0)x.pathname=d.prefix+x.pathname}" +
+      "return x.href}catch(e){return u}}" +
       "if(self.importScripts){var i=self.importScripts;self.importScripts=function(){return i.apply(self,Array.prototype.map.call(arguments,r))}}" +
-      "if(self.fetch){var f=self.fetch;self.fetch=function(x,o){if(typeof x==='string'||x instanceof URL)x=r(x);return f.call(self,x,o)}}" +
+      "if(self.fetch){var f=self.fetch;self.fetch=function(x,p){if(typeof x==='string'||x instanceof URL)x=r(x);return f.call(self,x,p)}}" +
       "if(self.XMLHttpRequest){var p=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){if(arguments.length>1)arguments[1]=r(u);return p.apply(this,arguments)}}" +
       "})();" +
-      (module ? "import(" + s + ").catch(function(e){setTimeout(function(){throw e})});" : "importScripts(" + s + ");");
+      (module
+        ? // The page may post to the worker before import() has run the
+          // module and it has registered its listeners. Those messages are
+          // held back (this listener is the first one) and dispatched again,
+          // in order, once the module has loaded.
+          "(function(){var q=[],done=false;function h(e){if(done)return;e.stopImmediatePropagation();q.push(e)}" +
+          "self.addEventListener('message',h);" +
+          "function flush(){done=true;self.removeEventListener('message',h);var l=q;q=[];for(var k=0;k<l.length;k++){var e=l[k];" +
+          "self.dispatchEvent(new MessageEvent('message',{data:e.data,origin:e.origin,lastEventId:e.lastEventId,source:e.source,ports:e.ports?Array.prototype.slice.call(e.ports):[]}))}}" +
+          "import(" + s + ").then(flush,function(e){flush();setTimeout(function(){throw e})})})();"
+        : "importScripts(" + s + ");");
     return URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
   }
   function wrap(name) {
@@ -31,12 +50,14 @@
       var target = url;
       try {
         var raw = String(url instanceof URL ? url.href : url);
-        var fix = window.__AGENTFLOW_DEV_SERVER__ && window.__AGENTFLOW_DEV_SERVER__.fix;
+        var info = window.__AGENTFLOW_DEV_SERVER__;
+        var fix = info && info.fix;
         if (typeof fix === "function") raw = fix(raw);
         var u = new URL(raw, document.baseURI);
         if (u.protocol === "http:" || u.protocol === "https:") {
           var module = !!(options && typeof options === "object" && options.type === "module");
-          target = bootstrap(u.href, module);
+          var dev = info && typeof info.prefix === "string" && info.prefix ? { prefix: info.prefix, port: info.port } : null;
+          target = bootstrap(u.href, module, dev);
           if (module) {
             var copy = {};
             for (var k in options) if (k !== "type") copy[k] = options[k];
@@ -51,6 +72,7 @@
     Patched.prototype = Ctor.prototype;
     window[name] = Patched;
   }
+  // SharedWorker is left alone: browsers refuse to start one from an opaque
+  // origin, whatever its script URL, and throw SecurityError.
   wrap("Worker");
-  wrap("SharedWorker");
 })();

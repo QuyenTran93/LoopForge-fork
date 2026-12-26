@@ -6,6 +6,7 @@ import (
 	"log"
 	"maps"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1906,6 +1907,12 @@ func applyExistingIssue(dst *domain.Issue, existing domain.Issue) {
 	}
 	dst.RepositoryBranches = maps.Clone(existing.RepositoryBranches)
 	dst.ExecutionRunnerID = existing.ExecutionRunnerID
+	// Trackers know nothing of the platform's requirement breakdown: keep
+	// the parent (a nested epic would otherwise turn top-level and lose its
+	// epic-branch guards), dependencies and auto-dispatch choice.
+	dst.ParentID = existing.ParentID
+	dst.DependsOn = slices.Clone(existing.DependsOn)
+	dst.AutoDispatch = existing.AutoDispatch
 }
 
 func pruneDuplicateExternalIssues(store IssueStoreAdapter) {

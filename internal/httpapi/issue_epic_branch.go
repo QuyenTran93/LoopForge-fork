@@ -280,8 +280,10 @@ func (h issuesHandlers) setEpicBranchSources(targets []epicBranchTarget, number 
 // delivery MR merges into its parent's (into) epic branch, which the delivery
 // tracker records as "integrated": that counts too, unless the MR names a
 // target branch other than one of into's epic branches. When the MRs name
-// their repositories, each of repositoryIDs needs a merged MR of its own: the
-// epic branch of a repository without one never delivered its work.
+// their repositories, or the epic (or the check) spans more than one
+// repository, each of repositoryIDs needs a merged MR naming it: the epic
+// branch of a repository without one never delivered its work, and an MR that
+// names no repository only counts for an epic bound to a single repository.
 func epicDeliveryMerged(issue domain.Issue, into *domain.Issue, repositoryIDs []string) bool {
 	if !issue.DeliveryLocked() {
 		return false
@@ -311,7 +313,7 @@ func epicDeliveryMerged(issue domain.Issue, into *domain.Issue, repositoryIDs []
 	if live == 0 || merged != live {
 		return false
 	}
-	if named {
+	if named || epicSpansRepositories(issue, repositoryIDs) {
 		for _, id := range repositoryIDs {
 			if !mergedRepositories[strings.TrimSpace(id)] {
 				return false
@@ -319,6 +321,22 @@ func epicDeliveryMerged(issue domain.Issue, into *domain.Issue, repositoryIDs []
 		}
 	}
 	return true
+}
+
+// epicSpansRepositories reports an epic bound to, or checked for, more than
+// one repository: an MR that names no repository cannot tell which of them it
+// delivered.
+func epicSpansRepositories(issue domain.Issue, repositoryIDs []string) bool {
+	if len(issue.EffectiveRepositoryIDs()) > 1 {
+		return true
+	}
+	distinct := map[string]bool{}
+	for _, id := range repositoryIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			distinct[id] = true
+		}
+	}
+	return len(distinct) > 1
 }
 
 // mergedIntoEpicBranch reports whether the delivery MR mr may have merged into
@@ -950,7 +968,7 @@ func (h issuesHandlers) ensureEpicBranchTargets(ctx context.Context, userID int6
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			h.storePendingEpicBranchSource(ctx, userID, target)
+			replaced := h.storePendingEpicBranchSource(ctx, userID, target)
 			created, err := h.ensureRemoteBranch(ctx, userID, repository, target.branch, target.source())
 			if err != nil {
 				log.Printf("ensure epic branch %s on repository %s: %v", target.branch, repository.ID, err)
@@ -965,7 +983,10 @@ func (h issuesHandlers) ensureEpicBranchTargets(ctx context.Context, userID int6
 				return
 			}
 			ownSource := false
-			if !created && !target.fresh && !target.existingBranchUsable() {
+			if !created && !target.fresh && !target.existingBranchUsable() && !replaced {
+				// A save that replaced another save's pending source never
+				// claims an existing branch: that save may have pushed it
+				// from its own source meanwhile.
 				// Another save may have created and recorded the branch
 				// meanwhile, or this issue's earlier save created it but
 				// failed to record it: the stored issue then records the
@@ -1044,18 +1065,22 @@ func (h issuesHandlers) epicBranchAlreadyOwn(target epicBranchTarget) epicBranch
 // would otherwise be refused when found on the remote (see
 // existingBranchUsable) and that the remote reports missing: a branch that
 // already exists may have been cut from another base. Failures are logged and
-// leave the earlier behaviour (the branch is refused if found later).
-func (h issuesHandlers) storePendingEpicBranchSource(ctx context.Context, userID int64, target epicBranchTarget) {
+// leave the earlier behaviour (the branch is refused if found later). It
+// reports whether it replaced a pending source with a different one: another
+// save may be pushing the branch from that source, so this save must not
+// claim the branch when it finds it on the remote.
+func (h issuesHandlers) storePendingEpicBranchSource(ctx context.Context, userID int64, target epicBranchTarget) bool {
 	if h.remoteBranchExists == nil || strings.TrimSpace(target.issueID) == "" || target.fresh || target.existingBranchUsable() {
-		return
+		return false
 	}
 	exists, err := h.remoteBranchExists(ctx, userID, target.repository, target.branch)
 	if err != nil || exists {
 		if err != nil {
 			log.Printf("check epic branch %s on repository %s: %v", target.branch, target.repository.ID, err)
 		}
-		return
+		return false
 	}
+	replaced := false
 	from := strings.TrimSpace(target.from)
 	id := target.repository.ID
 	_, err = h.repo.PatchIssue(target.issueID, func(issue *domain.Issue) error {
@@ -1064,8 +1089,14 @@ func (h issuesHandlers) storePendingEpicBranchSource(ctx context.Context, userID
 		if recorded.WorkBranchForRepository(id) != "" || strings.TrimSpace(issue.ParentID) != target.parentID {
 			return errEpicBranchesUnchanged
 		}
-		if current, known := issue.EpicBranchIntentFor(id, target.branch); known && current == from {
-			return errEpicBranchesUnchanged
+		replaced = false
+		if current, known := issue.EpicBranchIntentFor(id, target.branch); known {
+			if current == from {
+				return errEpicBranchesUnchanged
+			}
+			if source := issue.EpicBranchSources[id]; source.Pending && strings.TrimSpace(source.Branch) == target.branch {
+				replaced = true
+			}
 		}
 		sources := make(map[string]domain.EpicBranchSource, len(issue.EpicBranchSources)+1)
 		for key, value := range issue.EpicBranchSources {
@@ -1077,7 +1108,9 @@ func (h issuesHandlers) storePendingEpicBranchSource(ctx context.Context, userID
 	})
 	if err != nil && !errors.Is(err, errEpicBranchesUnchanged) {
 		log.Printf("store pending epic branch source %s on issue %s: %v", target.branch, target.issueID, err)
+		return false
 	}
+	return replaced && err == nil
 }
 
 func epicTargetList(added map[string]epicBranchTarget) string {

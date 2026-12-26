@@ -1894,3 +1894,63 @@ func TestEpicBranchLeaveDeliveredParentResetsPerRepository(t *testing.T) {
 		t.Fatalf("detach must stay guarded on api only: %q", out["error"])
 	}
 }
+
+// Review F31: a merged delivery MR that names no repository does not count as
+// delivery of every repository of a multi-repository epic.
+func TestEpicDeliveryMergedUnnamedMRMultiRepository(t *testing.T) {
+	single := domain.Issue{ID: "single", Status: "done", DeliveryState: "merged", RepositoryID: "epic-web"}
+	single.SetDeliveryMRs([]domain.DeliveryMR{{URL: "https://github.com/acme/web/pull/1", State: "merged"}})
+	if !single.DeliveryLocked() {
+		t.Fatalf("fixture not delivery-locked: %+v", single)
+	}
+	if !epicDeliveryMerged(single, nil, []string{"epic-web"}) {
+		t.Fatal("unnamed merged MR of a single-repository epic must count")
+	}
+	multi := domain.Issue{ID: "multi", Status: "done", DeliveryState: "merged", RepositoryIDs: []string{"epic-web", "epic-api"}, RepositoryID: "epic-web"}
+	multi.SetDeliveryMRs([]domain.DeliveryMR{{URL: "https://github.com/acme/web/pull/1", State: "merged"}})
+	for _, ids := range [][]string{{"epic-web", "epic-api"}, {"epic-web"}, {"epic-api"}} {
+		if epicDeliveryMerged(multi, nil, ids) {
+			t.Fatalf("unnamed merged MR counted as delivery of %v of a multi-repository epic", ids)
+		}
+	}
+	if epicDeliveryMerged(single, nil, []string{"epic-web", "epic-api"}) {
+		t.Fatal("unnamed merged MR counted for two repositories")
+	}
+	multi.SetDeliveryMRs([]domain.DeliveryMR{
+		{RepositoryID: "epic-web", URL: "https://github.com/acme/web/pull/1", State: "merged"},
+		{RepositoryID: "epic-api", URL: "https://github.com/acme/api/pull/2", State: "merged"},
+	})
+	if !epicDeliveryMerged(multi, nil, []string{"epic-web", "epic-api"}) {
+		t.Fatal("named merged MRs of every repository must count")
+	}
+}
+
+// Review F33: a save that replaced another save's pending source does not
+// claim the branch it then finds on the remote: the other save may have
+// pushed it from its own source.
+func TestEpicBranchReplacedPendingSourceNotClaimed(t *testing.T) {
+	st, _, stub, d := newEpicBranchTestHandlerDeps(t)
+	_, middle := putNestedEpicFixture(t, st, []string{"epic-web"}, map[string]string{"epic-web": "feature/epic-grand"}, []string{"epic-web"})
+	branch := fmt.Sprintf("feature/epic-%d", middle.Number)
+	middle, _ = st.Issue(middle.ID)
+	middle.EpicBranchSources = map[string]domain.EpicBranchSource{"epic-web": {Branch: branch, From: "feature/epic-old", Pending: true}}
+	if err := st.PutIssue(middle); err != nil {
+		t.Fatal(err)
+	}
+	web, _ := st.Repository("epic-web")
+	stub.during = func(string) {
+		// The other save pushes the branch from its own source first.
+		stub.mu.Lock()
+		stub.existing = map[string]bool{"epic-web/" + branch: true}
+		stub.mu.Unlock()
+	}
+	h := issuesHandlers{deps: d}
+	target := epicBranchTarget{repository: web, branch: branch, from: "feature/epic-grand", parentID: middle.ParentID, issueID: middle.ID}
+	results := h.ensureEpicBranchTargets(context.Background(), 0, []epicBranchTarget{target})
+	if len(results) != 1 || results[0].ok || results[0].ownSource {
+		t.Fatalf("branch pushed by another save from another source was claimed: %+v", results)
+	}
+	if joined := strings.Join(results[0].warnings, "\n"); !strings.Contains(joined, "already exists on the remote") {
+		t.Fatalf("expected the foreign-branch warning: %v", results[0].warnings)
+	}
+}

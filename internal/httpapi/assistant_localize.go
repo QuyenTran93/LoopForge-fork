@@ -399,23 +399,27 @@ func assistantSessionForViewer(r *http.Request, s domain.AssistantSession, viewe
 // note of each message the client sends again, whatever its role. Both are
 // server-owned and reach the client in its display language
 // (assistantSessionForViewer), so the copy a client echoes can differ from
-// the stored one; restoring it keeps the transcript comparisons byte-exact
-// and never persists a translated or client-edited copy. User messages the
-// client appends carry no failure of their own.
+// the stored one. The stored copy always wins, including when it is empty:
+// a CLI install rewrites stored failures into a notice on the server
+// (rewriteCLIFailureMessages) while an open client may still echo the old
+// failure, or clear it locally before the server does. Restoring both
+// fields keeps the transcript comparisons byte-exact and never persists a
+// translated, stale or client-edited copy. User messages the client appends
+// carry no failure or unfinished note of their own.
 func restoreAssistantFailures(messages, stored []domain.AssistantMessage) {
 	for i := range messages {
 		if i >= len(stored) {
 			if messages[i].Role == "user" {
 				messages[i].Failure = nil
+				messages[i].Unfinished = ""
 			}
 			continue
 		}
-		if messages[i].Failure != nil && stored[i].Failure != nil {
+		messages[i].Failure = nil
+		if stored[i].Failure != nil {
 			failure := *stored[i].Failure
 			messages[i].Failure = &failure
 		}
-		if messages[i].Unfinished != "" && stored[i].Unfinished != "" {
-			messages[i].Unfinished = stored[i].Unfinished
-		}
+		messages[i].Unfinished = stored[i].Unfinished
 	}
 }

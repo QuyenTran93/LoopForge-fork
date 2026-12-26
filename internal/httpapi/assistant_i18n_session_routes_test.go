@@ -159,3 +159,55 @@ func TestRestoreAssistantFailuresEveryRole(t *testing.T) {
 		t.Fatalf("restore: %+v", sent)
 	}
 }
+
+// lf69-7: a CLI install rewrites the stored failure into a notice on the
+// server, while an open client may still echo the old failure or have
+// cleared it locally first. Either way the restored transcript matches the
+// stored one byte for byte, so the first send after the install is accepted.
+func TestRestoreAssistantFailuresAfterCLIInstall(t *testing.T) {
+	failure := domain.AssistantFailure{Code: "CLI_NOT_INSTALLED", Message: "Kimi CLI（kimi）没有安装在当前服务器上。安装后即可在对话里使用。"}
+	notice := assistantCLIInstalledNotice("kimi")
+	cases := []struct {
+		name   string
+		stored domain.AssistantMessage
+		sent   domain.AssistantMessage
+	}{
+		{"server cleared, client echoes old failure",
+			domain.AssistantMessage{Role: "assistant", Content: "a", Unfinished: notice},
+			domain.AssistantMessage{Role: "assistant", Content: "a", Failure: &failure, Unfinished: failure.Message}},
+		{"client cleared before the server",
+			domain.AssistantMessage{Role: "assistant", Content: "a", Failure: &failure, Unfinished: failure.Message},
+			domain.AssistantMessage{Role: "assistant", Content: "a", Unfinished: "Kimi CLI is installed. Send your message again."}},
+		{"client cleared, stored note empty",
+			domain.AssistantMessage{Role: "assistant", Content: "a", Failure: &failure},
+			domain.AssistantMessage{Role: "assistant", Content: "a", Unfinished: "Kimi CLI is installed. Send your message again."}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stored := []domain.AssistantMessage{{Role: "user", Content: "q"}, tc.stored}
+			sent := []domain.AssistantMessage{{Role: "user", Content: "q"}, tc.sent, {Role: "user", Content: "again"}}
+			restoreAssistantFailures(sent, stored)
+			if !sharedTranscriptPrefix(stored, sent) {
+				t.Fatalf("restored transcript differs from stored: %+v vs %+v", sent[1], stored[1])
+			}
+			if stored[1].Failure != nil && sent[1].Failure == stored[1].Failure {
+				t.Fatal("restored failure aliases the stored one")
+			}
+		})
+	}
+}
+
+// lf69-8: user messages the client appends carry neither a failure nor an
+// unfinished note; both are server-owned.
+func TestRestoreAssistantFailuresClearsAppendedUserFields(t *testing.T) {
+	stored := []domain.AssistantMessage{{Role: "user", Content: "q"}, {Role: "assistant", Content: "a"}}
+	sent := []domain.AssistantMessage{
+		{Role: "user", Content: "q"},
+		{Role: "assistant", Content: "a"},
+		{Role: "user", Content: "next", Unfinished: "forged note", Failure: &domain.AssistantFailure{Code: "FAKE", Message: "forged"}},
+	}
+	restoreAssistantFailures(sent, stored)
+	if sent[2].Failure != nil || sent[2].Unfinished != "" {
+		t.Fatalf("appended user message kept client fields: %+v", sent[2])
+	}
+}

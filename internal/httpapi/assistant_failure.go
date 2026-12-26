@@ -157,7 +157,7 @@ func classifyAssistantFailure(ctx context.Context, err error) domain.AssistantFa
 	// sandbox notices) cannot outrank the real cause; stderr is the fallback.
 	f, _ = classifyAssistantFailureParts(f, err, lang)
 	var credential assistantCredentialError
-	if lang == locale.English && errors.As(err, &credential) && (f.Code == "AUTHENTICATION_FAILED" || f.Code == "PERMISSION_DENIED") {
+	if lang.IsEnglish() && errors.As(err, &credential) && (f.Code == "AUTHENTICATION_FAILED" || f.Code == "PERMISSION_DENIED") {
 		f.Message = credential.english()
 		f.Suggestion = "Check the CLI's authentication settings and provider access."
 	}

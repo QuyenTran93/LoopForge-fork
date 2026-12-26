@@ -4,6 +4,7 @@ import { api } from "./api";
 import { uiText } from "./display-copy.js";
 import { devServerAddress, devServerLabel, devServerOrigin, devServerTarget, devServerURL } from "./agent-browser-links.js";
 import { elementLabel, elementReference, inspectionReference } from "./element-context.js";
+import { bridgeMessage } from "./preview-bridge.js";
 import "./agent-browser.css";
 
 const modifiers = (e) =>
@@ -85,7 +86,17 @@ function DevServerFrame({ runId, port, path, onOpen, onScreencast, onAddElement 
   const [src] = useState(() => devServerURL(runId, port, path));
   const [loading, setLoading] = useState(true);
   const [loads, setLoads] = useState(0);
-  const pick = useElementPicker(frameRef, loads);
+  // The page is sandboxed into an opaque origin, so its location, history
+  // and DOM are out of reach; the bridge script the platform injects
+  // (internal/preview/preview_bridge.js) reports and drives them instead.
+  const bridge = usePreviewBridge(frameRef);
+  const nativePick = useElementPicker(frameRef, loads);
+  const bridgePick = useBridgePicker(bridge, loads);
+  const pick = bridge.ready ? bridgePick : nativePick;
+  // pathRef is the page's path on the dev server (or file path), as last
+  // reported; reload and new windows reopen it through the plain address,
+  // whose navigation carries the session and gets a fresh path token.
+  const pathRef = useRef(path);
   const targetLabel = port === "file" ? uiText("工作区文件", "Workspace file") : devServerLabel(port);
   const current = () => {
     try {
@@ -94,16 +105,28 @@ function DevServerFrame({ runId, port, path, onOpen, onScreencast, onAddElement 
       return null;
     }
   };
+  const showAddress = (next) => {
+    const at = next.indexOf("/", next.indexOf("//") + 2);
+    pathRef.current = port === "file" ? next.slice("file://".length) : at >= 0 ? next.slice(at) : "/";
+    if (document.activeElement !== addressRef.current) setAddress(next);
+  };
+  useEffect(() => {
+    if (bridge.path != null) showAddress(`${devServerOrigin(port)}${bridge.path}`);
+  }, [bridge.path, port]);
   // Client-side routing changes the address without a load event.
   useEffect(() => {
     const timer = setInterval(() => {
       const location = current();
-      if (!location || location.href === "about:blank" || document.activeElement === addressRef.current) return;
-      setAddress(devServerAddress(runId, port, location));
+      if (!location || location.href === "about:blank") return;
+      showAddress(devServerAddress(runId, port, location));
     }, 800);
     return () => clearInterval(timer);
   }, [runId, port]);
   const history = (step) => {
+    if (bridge.ready) {
+      bridge.post({ type: "history", step });
+      return;
+    }
     try {
       frameRef.current?.contentWindow?.history.go(step);
     } catch {
@@ -112,16 +135,10 @@ function DevServerFrame({ runId, port, path, onOpen, onScreencast, onAddElement 
   };
   const reload = () => {
     setLoading(true);
-    try {
-      frameRef.current.contentWindow.location.reload();
-    } catch {
-      frameRef.current.src = src;
-    }
+    frameRef.current.src = devServerURL(runId, port, pathRef.current);
   };
   const openWindow = () => {
-    const location = current();
-    const href = location && location.href !== "about:blank" ? location.href : src;
-    window.open(href, "_blank", "noopener");
+    window.open(devServerURL(runId, port, pathRef.current), "_blank", "noopener");
   };
   const button = (icon, label, onClick, extra = "") => (
     <button type="button" className={`agent-browser-btn${extra}`} title={label} aria-label={label} onClick={onClick}>
@@ -143,6 +160,7 @@ function DevServerFrame({ runId, port, path, onOpen, onScreencast, onAddElement 
             const next = devServerTarget(/^[a-z][a-z0-9+.-]*:/i.test(target) ? target : `http://${target}`);
             if (next && next.port === port) {
               setLoading(true);
+              pathRef.current = next.path;
               frameRef.current.src = devServerURL(runId, port, next.path);
               addressRef.current?.blur();
             } else onOpen(target);
@@ -172,8 +190,11 @@ function DevServerFrame({ runId, port, path, onOpen, onScreencast, onAddElement 
             setLoading(false);
             setLoads((n) => n + 1);
             const location = current();
-            if (location && document.activeElement !== addressRef.current)
-              setAddress(devServerAddress(runId, port, location));
+            if (location) showAddress(devServerAddress(runId, port, location));
+            // A new document may have no bridge (an error page, a non-HTML
+            // file); only its answer to hello counts.
+            bridge.reset();
+            bridge.post({ type: "hello" });
           }}
         />
         {loading ? (
@@ -185,8 +206,12 @@ function DevServerFrame({ runId, port, path, onOpen, onScreencast, onAddElement 
           pick={pick}
           frameRef={frameRef}
           onAdd={(el) => {
-            const location = current();
-            onAddElement?.(elementReference(el, location ? devServerAddress(runId, port, location) : address));
+            if (pick.bridged) {
+              onAddElement?.(inspectionReference({ label: el.label, element: { ...el.element, url: address } }));
+            } else {
+              const location = current();
+              onAddElement?.(elementReference(el, location ? devServerAddress(runId, port, location) : address));
+            }
             pick.clear();
           }}
         />
@@ -201,6 +226,119 @@ function DevServerFrame({ runId, port, path, onOpen, onScreencast, onAddElement 
       </div>
     </div>
   );
+}
+
+// usePreviewBridge listens to the bridge script of a sandboxed preview frame.
+// Messages count only when they come from that frame's window and pass
+// bridgeMessage (the frame runs workspace code); the frame's origin is opaque
+// ("null"), so commands go out with target "*" and carry nothing secret.
+// reset forgets the bridge when the frame loads another document.
+function usePreviewBridge(frameRef) {
+  const [ready, setReady] = useState(false);
+  const [path, setPath] = useState(null);
+  const listeners = useRef(new Set());
+  useEffect(() => {
+    const onMessage = (event) => {
+      const frame = frameRef.current;
+      if (!frame || event.source !== frame.contentWindow) return;
+      if (event.origin !== "null" && event.origin !== window.location.origin) return;
+      const data = bridgeMessage(event.data);
+      if (!data) return;
+      setReady(true);
+      if (data.type === "location" && typeof data.path === "string") setPath(data.path);
+      listeners.current.forEach((listener) => listener(data));
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [frameRef]);
+  const post = useCallback(
+    (message) => {
+      try {
+        frameRef.current?.contentWindow?.postMessage({ ...message, __afDevPreview: 1 }, "*");
+      } catch {
+        /* frame gone */
+      }
+    },
+    [frameRef],
+  );
+  const subscribe = useCallback((listener) => {
+    listeners.current.add(listener);
+    return () => listeners.current.delete(listener);
+  }, []);
+  const reset = useCallback(() => {
+    setReady(false);
+    setPath(null);
+  }, []);
+  return { ready, path, post, subscribe, reset };
+}
+
+// useBridgePicker selects elements of a sandboxed preview through its
+// bridge: the frame outlines nothing itself, it reports boxes (frame CSS px)
+// and the description of the clicked element.
+function useBridgePicker(bridge, loads) {
+  const [picking, setPicking] = useState(false);
+  const [hover, setHover] = useState(null);
+  const [picked, setPicked] = useState(null);
+  const { post, subscribe } = bridge;
+  // The page may send hover and picked at any time; they only count while
+  // the user is picking.
+  const pickingRef = useRef(false);
+  pickingRef.current = picking;
+  useEffect(
+    () =>
+      subscribe((data) => {
+        if ((data.type === "hover" || data.type === "picked") && !pickingRef.current) return;
+        if (data.type === "hover") setHover(data.box ? { box: data.box, label: data.label || "" } : null);
+        else if (data.type === "picked") {
+          pickingRef.current = false;
+          setPicked({ box: data.box, label: data.label || "", element: data.element || {} });
+          setHover(null);
+          setPicking(false);
+        } else if (data.type === "box") setPicked((current) => (current ? { ...current, box: data.box } : current));
+        else if (data.type === "pickEnd") {
+          setPicking(false);
+          setPicked(null);
+          setHover(null);
+        }
+      }),
+    [subscribe],
+  );
+  useEffect(() => {
+    setPicked(null);
+    setPicking(false);
+    setHover(null);
+  }, [loads]);
+  useEffect(() => {
+    if (!picking && !picked) return undefined;
+    const key = (event) => {
+      if (event.key !== "Escape") return;
+      setPicking(false);
+      setPicked(null);
+      post({ type: "pick", on: false });
+    };
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, [picking, picked, post]);
+  const start = (on) => {
+    setPicked(null);
+    setHover(null);
+    setPicking(on);
+    pickingRef.current = on;
+    post({ type: "pick", on });
+  };
+  return {
+    bridged: true,
+    picking,
+    hover: picking ? hover : null,
+    picked,
+    error: "",
+    toggle: () => start(!picking),
+    repick: () => start(true),
+    clear: () => {
+      setPicked(null);
+      post({ type: "pick", on: false });
+    },
+  };
 }
 
 // useElementPicker drives element selection inside a same-origin preview
@@ -358,6 +496,31 @@ function ElementPickLayer({ pick, frameRef, onAdd }) {
   const frame = frameRef.current;
   const stage = frame?.parentElement;
   if (!frame || !stage) return null;
+  if (pick.bridged) {
+    // Boxes reported by the frame's bridge, in frame CSS px.
+    const place = (found) =>
+      found?.box
+        ? {
+            left: frame.offsetLeft + found.box.x,
+            top: frame.offsetTop + found.box.y,
+            width: found.box.width,
+            height: found.box.height,
+            label: found.label,
+          }
+        : null;
+    return (
+      <PickOverlay
+        stage={stage}
+        hover={place(pick.hover)}
+        picked={place(pick.picked)}
+        picking={pick.picking}
+        error={pick.error}
+        onAdd={() => onAdd(pick.picked)}
+        onRepick={pick.repick}
+        onCancel={pick.clear}
+      />
+    );
+  }
   const hover = pick.picking && pick.hover?.el?.isConnected ? pick.hover.el : null;
   const picked = pick.picked?.el || null;
   const box = (el) => (el ? { ...outlineOf(el, frame), label: elementLabel(el) } : null);

@@ -48,6 +48,21 @@ test("API requests and gateway errors use the workbench language", async () => {
   }
 });
 
+test("Vietnamese pages send the vi language header", async () => {
+  const fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({}) }));
+  vi.stubGlobal("fetch", fetch);
+  document.documentElement.dataset.lang = "vi";
+  try {
+    await api("/api/health");
+    expect(fetch).toHaveBeenCalledWith("/api/health", expect.objectContaining({
+      headers: expect.objectContaining({ "X-LoopForge-Language": "vi" }),
+    }));
+  } finally {
+    document.documentElement.dataset.lang = "en";
+    vi.unstubAllGlobals();
+  }
+});
+
 test("English approvals keep configured names in the card, trace and tooltip", async () => {
   const startedAt = "2026-01-01T00:00:00Z";
   const item = {

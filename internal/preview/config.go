@@ -25,9 +25,23 @@ const (
 // Config is the control-plane preview policy. Defaults are conservative and
 // every field is overridable; the UI must not hard-code TTLs or size caps.
 type Config struct {
-	PublicHost          string
-	PublicScheme        string
-	PublicURL           string
+	PublicHost   string
+	PublicScheme string
+	PublicURL    string
+	// PlatformHost is the platform's own host (AGENTFLOW_PUBLIC_URL). A
+	// preview keeps its origin only on a PublicHost different from it.
+	PlatformHost string
+	// PlatformScheme is the scheme of AGENTFLOW_PUBLIC_URL.
+	PlatformScheme string
+	// DedicatedHostEnabled (AGENTFLOW_PREVIEW_DEDICATED_HOST) declares that
+	// PublicHost is a host of its own, shared with nothing of the platform.
+	// Without it every preview stays opaque and no host is reserved for
+	// previews.
+	DedicatedHostEnabled bool
+	// CookieDomain is the Domain the platform session cookie is set for
+	// (AGENTFLOW_APP_DOMAIN): every host equal to or under it receives the
+	// session, so a preview host there shares it with the platform.
+	CookieDomain        string
 	FrameAncestors      string
 	MaxFiles            int
 	MaxCompressed       int64
@@ -71,7 +85,27 @@ func LoadConfig() Config {
 		cfg.PublicScheme = scheme
 		cfg.PublicHost = host
 	}
+	if scheme, host, ok := SplitPublicURL(os.Getenv("AGENTFLOW_PUBLIC_URL")); ok {
+		cfg.PlatformScheme = scheme
+		cfg.PlatformHost = host
+	}
+	cfg.DedicatedHostEnabled = boolFromEnv("AGENTFLOW_PREVIEW_DEDICATED_HOST")
+	cfg.CookieDomain = firstEnv("AGENTFLOW_APP_DOMAIN", "APP_DOMAIN")
 	return cfg
+}
+
+func firstEnv(keys ...string) string {
+	for _, key := range keys {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func boolFromEnv(key string) bool {
+	v, err := strconv.ParseBool(strings.TrimSpace(os.Getenv(key)))
+	return err == nil && v
 }
 
 func intFromEnv(key string, fallback int) int {

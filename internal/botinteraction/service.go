@@ -345,7 +345,11 @@ func (s *Service) process(ctx context.Context, bot domain.NotificationBot, lease
 			}
 		}
 		err = s.deliver(ctx, item.ID, lease, policy, func(ctx context.Context, sending domain.BotInteraction) SendResult {
-			if sending.Action == ActionChatPost || sending.Action == "notification_details" {
+			if sending.Action == ActionGateFollowUp && !current.GateFollowUp {
+				// Turned off after it was queued: never post it.
+				return SendResult{Outcome: Rejected, Code: domain.BotTerminalNotificationExpired, SafeDetail: "gate follow-up messages are off for this bot"}
+			}
+			if sending.Action == ActionChatPost || sending.Action == ActionGateFollowUp || sending.Action == "notification_details" {
 				if rejection := s.notificationSendRejection(current, sending, conv); rejection != nil {
 					return *rejection
 				}
@@ -421,7 +425,7 @@ func (s *Service) process(ctx context.Context, bot domain.NotificationBot, lease
 func (s *Service) runTurn(ctx context.Context, bot domain.NotificationBot, item *domain.BotInteraction, lease repo.BotLease, conn Conn, conv domain.BotConversation) error {
 	reply, detail := "", ""
 	var err error
-	if item.Action == "notification_details" || item.Action == ActionClarifyPost || item.Action == ActionChatPost {
+	if item.Action == "notification_details" || item.Action == ActionClarifyPost || item.Action == ActionChatPost || item.Action == ActionGateFollowUp {
 		// Prepared by the platform; sent as is.
 		reply = item.Content
 	} else if time.Since(item.CreatedAt) > 10*time.Minute {

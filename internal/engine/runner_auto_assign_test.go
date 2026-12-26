@@ -688,3 +688,27 @@ func TestAutoAssignOfflineCloudPoolGracePublishesFailureAndRetries(t *testing.T)
 		t.Fatalf("retried auto-assign run did not bind to recovered pool runner: %+v", got)
 	}
 }
+
+// A scheduled run of an epic child has no integration branch (dispatch clears
+// it): it settles right after its graph and needs no runner integrate support.
+func TestScheduledEpicChildNeedsNoIntegration(t *testing.T) {
+	child := domain.RepositoryContext{RepositoryID: "app", WorkBranch: "feature/child-8", BaseBranch: "feature/epic-7", DefaultBranch: "main"}
+	ec := domain.TelemetryContext{ScheduleJobID: "job-1"}
+	run := domain.Run{ExecutionContext: ec, Repositories: []domain.RepositoryContext{child}}
+	if scheduledIntegratePending(run) {
+		t.Fatal("a scheduled epic child waits for a platform integration merge")
+	}
+	old := domain.Runner{ID: "old", RunnerVersion: "0.0.1"}
+	if err := autoAssignRunnerCapabilities(old, domain.WorkflowDefinition{}, ec, run.Repositories); err != nil {
+		t.Fatalf("a scheduled epic child demanded integrate support: %v", err)
+	}
+	// Control: a non-epic scheduled run with an integration branch still does.
+	integrated := child
+	integrated.BaseBranch, integrated.IntegrateBranch = "agentflow/integration", "agentflow/integration"
+	if !scheduledIntegratePending(domain.Run{ExecutionContext: ec, Repositories: []domain.RepositoryContext{integrated}}) {
+		t.Fatal("a scheduled non-epic run skipped its integration merge")
+	}
+	if err := autoAssignRunnerCapabilities(old, domain.WorkflowDefinition{}, ec, []domain.RepositoryContext{integrated}); err == nil {
+		t.Fatal("a scheduled non-epic run did not demand integrate support")
+	}
+}

@@ -40,7 +40,7 @@ Generally allow low and medium risk unless the action violates rules or presents
 Return only one JSON object. Include outcome (allow or deny), risk_level (low, medium, high or critical), user_authorization (high, medium, low or unknown), and rationale (one short English sentence).`
 
 func approvalPolicy(ctx context.Context) string {
-	return locale.FromContext(ctx).Text(assistantApprovalReviewPolicy, assistantEnglishApprovalReviewPolicy)
+	return locale.FromContext(ctx).Content().Text(assistantApprovalReviewPolicy, assistantEnglishApprovalReviewPolicy)
 }
 
 type assistantApprovalReview struct {
@@ -286,7 +286,7 @@ func (h *assistantHandlers) approvalReviewPreferences(userID int64) domain.Assis
 }
 
 func (h *assistantHandlers) approvalReviewer(req assistantRequest, user domain.User, notify func(assistantStreamEvent)) assistantApprovalReviewer {
-	lang := req.language
+	lang := req.uiLanguage()
 	input := approvalReviewInput(req, user)
 	prefs := h.approvalReviewPreferences(user.ID)
 	hasRunnerLogin := func(model string) bool {

@@ -773,7 +773,10 @@ function scheduleDependencyRowHTML(projectId,b){
   const issue=scheduleDependencyIssue(projectId,b.issueId,b.issueNumber,b.issueTitle,'');
   const prereqs=[...(Array.isArray(b.prerequisites)?b.prerequisites:[]).filter(p=>p&&p.id),...scheduleDependencyExtraPrereqs(b)];
   const rerun=b.rerun?`<span class="schedule-dependency-tag is-rerun">${lfT('完成后自动重跑','Reruns automatically once they finish')}</span>`:'';
-  return `<div class="schedule-dependency-row"><div class="schedule-dependency-head"><b data-i18n-skip>${escapeHTML(`${issueKeyLabel(issue)} ${issue.title||''}`.trim())}</b><span aria-hidden="true">→</span>${rerun}</div><ul class="schedule-dependency-prereqs">${prereqs.map(p=>scheduleDependencyPrereqHTML(projectId,b,p)).join('')}</ul></div>`;
+  // A requirement skipped for its own reason (e.g. an epic child without a
+  // responsible user) has no prerequisite rows; show the reason instead.
+  const detail=prereqs.length||!b.reason?`<ul class="schedule-dependency-prereqs">${prereqs.map(p=>scheduleDependencyPrereqHTML(projectId,b,p)).join('')}</ul>`:`<small class="schedule-dependency-reason"><span class="schedule-dependency-tag is-stuck">${lfT('已跳过：','Skipped: ','Đã bỏ qua: ')}<span data-i18n-data>${escapeHTML(b.reason)}</span></span></small>`;
+  return `<div class="schedule-dependency-row"><div class="schedule-dependency-head"><b data-i18n-skip>${escapeHTML(`${issueKeyLabel(issue)} ${issue.title||''}`.trim())}</b><span aria-hidden="true">→</span>${rerun}</div>${detail}</div>`;
 }
 function scheduleDependencyHTML(blockers,total,projectId){
   const deps=scheduleDependencyBlockers(blockers);

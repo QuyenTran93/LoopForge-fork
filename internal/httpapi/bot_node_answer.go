@@ -211,7 +211,7 @@ func (h *assistantHandlers) submitBotNodeAnswer(ctx context.Context, bot domain.
 	lang := locale.FromContext(ctx)
 	user, err := h.botExecutionUser(bot, item.SenderID)
 	if err != nil {
-		if lang == locale.English {
+		if lang.IsEnglish() {
 			return "The linked platform account cannot submit the answer. Check its identity and project access."
 		}
 		return "答案未提交：" + err.Error() + "。"

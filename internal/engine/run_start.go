@@ -109,7 +109,8 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 			return domain.Run{}, err
 		}
 	}
-	if executionContext.Language == "" && locale.FromContext(ctx) == locale.English {
+	// Runs store the content language: a Vietnamese reader gets English prompts.
+	if executionContext.Language == string(locale.Vietnamese) || (executionContext.Language == "" && locale.FromContext(ctx).IsEnglish()) {
 		executionContext.Language = string(locale.English)
 	}
 	if wf.ID == BaselineAlignWorkflowID {

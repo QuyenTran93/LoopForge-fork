@@ -1,0 +1,18 @@
+# Chinese keys that deliberately have no Vietnamese catalog entry, so Vietnamese
+# users see the English text. Use this for fragments that the caller splices
+# into a sentence whose other parts are English; a Vietnamese fragment there
+# reads as broken text. --write never seeds these keys, and --check fails when
+# internal/locale/catalog/vi/*.json contains one. One JSON string per line,
+# optionally followed by "# reason".
+"项目「" # error prefix concatenated with a project name; matched as one message only
+"用户" # " by a user" actor suffix of an English card sentence
+"节点" # "node" inside an English card sentence
+"补充说明" # "Recorded the additional details" composed from fragments
+"运行已暂停" # lowercase clause of an English card sentence
+"任务说明" # agent prompt section heading
+"工作区" # "workspace" label inside an English sentence
+"本次 Issue" # agent prompt subject fragment
+"本次任务" # agent prompt subject fragment
+"本次需求" # agent prompt subject fragment
+"：在工作区创建 `" # agent prompt fragment
+"对话工作区 %s（运行环境 %s%s，%s）" # its %s suffix is an English-only fragment (", checked-out repositories …")

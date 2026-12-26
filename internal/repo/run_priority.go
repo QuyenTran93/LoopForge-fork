@@ -116,8 +116,11 @@ func yieldVictimEligible(row runRow, preemptorRank int) bool {
 }
 
 // withFullVictimBucket runs fn under the victim's bucket lock, after checking
-// the preemptor is still queued and the bucket is still full. Bucket lock
-// first, then row locks, as run_admission.go requires.
+// the preemptor is still queued and the bucket is exactly full, so that the
+// one slot the victim gives up admits the preemptor. An over-full bucket
+// (slots pinned by rows no candidate can free, or a release racing the
+// count) would only waste the yield. Bucket lock first, then row locks, as
+// run_admission.go requires.
 func (r *RunsRepo) withFullVictimBucket(victimID, byRunID string, fn func(tx *gorm.DB, victim runRow, rank int) error) error {
 	var probe runRow
 	if err := r.DB.Select("id", "quota_bucket").Where("id = ?", victimID).Take(&probe).Error; err != nil {
@@ -157,7 +160,7 @@ func (r *RunsRepo) withFullVictimBucket(victimID, byRunID string, fn func(tx *go
 		if err != nil {
 			return err
 		}
-		if occupied < limit {
+		if occupied != limit {
 			return ErrYieldNotAllowed
 		}
 		return fn(tx, victim, by.PriorityRank)

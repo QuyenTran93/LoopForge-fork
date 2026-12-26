@@ -113,3 +113,35 @@ test('records do not poll for settled sent cards', async (t) => {
   app.evaluate('botUI.watchCount=0;botWatchDeliveries();');
   assert.equal(app.evaluate('botUI.watchTimer'), 0);
 });
+
+// WeCom cannot edit a sent card (plan D5, Q4): its sync states describe the
+// gate follow-up message instead of a card edit (review F7).
+for (const [lang, labels] of Object.entries({
+  en: { open: 'Card awaiting action', sync_pending: 'Follow-up message queued', syncing: 'Sending follow-up message', synced: 'Follow-up message posted', sync_failed: 'Follow-up message failed', unsupported: 'Channel cannot update cards' },
+  vi: { open: 'Thẻ đang chờ xử lý', sync_pending: 'Tin nhắn bổ sung chờ gửi', syncing: 'Đang gửi tin nhắn bổ sung', synced: 'Đã gửi tin nhắn bổ sung', sync_failed: 'Gửi tin nhắn bổ sung thất bại', unsupported: 'Kênh không hỗ trợ cập nhật thẻ' },
+})) {
+  test(`WeCom card states name the gate follow-up message (${lang})`, async (t) => {
+    const app = await loadApp({ lang });
+    t.after(app.close);
+    app.router.get('/api/notification-deliveries', []);
+    const items = Object.keys(labels).map(state => delivery('w-' + state, { botId: 'bot-w', cardState: state }));
+    items.push(delivery('f-synced', { cardState: 'synced' }));
+    app.evaluate(`
+      botUI.projectId=state.projectFilter;botUI.loading=false;
+      botUI.items=[{id:'bot-1',projectId:state.projectFilter,name:'Gate Bot',channel:'feishu',enabled:true},{id:'bot-w',projectId:state.projectFilter,name:'WeCom Bot',channel:'wecom',enabled:true,gateFollowUp:true}];
+      botUI.tab='records';botUI.recordsTab='deliveries';
+      botUI.deliveries=${JSON.stringify(items)};
+      renderBots();
+    `);
+    await settle();
+    const host = app.document.querySelector('#botsContent');
+    for (const [state, want] of Object.entries(labels)) {
+      const badge = host.querySelector(`[data-delivery-row="w-${state}"] [data-card-state="${state}"] .hui-badge`);
+      assert.ok(badge, `badge ${state}`);
+      assert.equal(badge.dataset.tone, STATES[state].tone, state);
+      assert.equal(badge.querySelector('.hui-badge-label').textContent, want, state);
+    }
+    // Other channels keep the card edit wording.
+    assert.equal(host.querySelector('[data-delivery-row="f-synced"] .bot-card-state .hui-badge-label').textContent, STATES.synced[lang]);
+  });
+}

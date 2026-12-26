@@ -518,7 +518,7 @@ func (h *runsHandlers) executeRunEval(ctx context.Context, rec domain.RunEvalRec
 	facts := runeval.BuildFacts(run, catalog)
 	rec.Facts = facts
 	_ = h.repo.PutRunEval(rec)
-	system, prompt := runeval.BuildPrompt(rec.Policy, facts, locale.FromContext(ctx))
+	system, prompt := runeval.BuildPrompt(rec.Policy, facts, locale.FromContext(ctx).Content())
 	lang := locale.FromContext(ctx)
 	emitRunEvalStage(emit, "evaluating", lang.Text("正在用 "+rec.Model+" 分析并评分", "Evaluating the run with "+rec.Model))
 	raw, _, err := runAssistantCLI(ctx, assistantCLIRequest{Prompt: prompt, Model: rec.Model, SystemPrompt: system, UserID: user.ID, ReviewOnly: true}, user, nil)

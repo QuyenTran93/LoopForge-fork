@@ -28,8 +28,13 @@ func TestReleasedOutcomesFreeSlotsAndRejoinTheQueue(t *testing.T) {
 		if err := s.PutRun(run); err != nil {
 			t.Fatal(err)
 		}
-		if released, err := s.ReleaseCleanedRunAdmission(run.ID, ""); err != nil || !released {
+		// A cancelled run gives its slot back at the cancel write; the others
+		// hold it until their workspace is reclaimed.
+		if released, err := s.ReleaseCleanedRunAdmission(run.ID, ""); err != nil || released != (status != "cancelled") {
 			t.Fatalf("release %s: %v, %v", status, released, err)
+		}
+		if got, _ := s.RunState(run.ID); got.AdmissionState != "released" {
+			t.Fatalf("%s admission = %s", status, got.AdmissionState)
 		}
 	}
 	if occupied, err := newAdmissionScope(s.DB).occupied(PlatformAdmissionBucketKey, ""); err != nil || occupied != 0 {
@@ -194,7 +199,7 @@ func TestProjectRunAdmissionRetainsAllStartedOutcomes(t *testing.T) {
 			t.Fatal(err)
 		}
 		r, _ = s.RunState(r.ID)
-		r.Status = []string{"failed", "waiting", "cancelled"}[i%3]
+		r.Status = []string{"failed", "waiting"}[i%2]
 		if err := s.PutRun(r); err != nil {
 			t.Fatal(err)
 		}
@@ -236,6 +241,69 @@ func TestProjectRunAdmissionRetainsAllStartedOutcomes(t *testing.T) {
 	r, _ = s.RunState(r.ID)
 	if r.Status != "queued" {
 		t.Fatal("cancelled unstarted replay bypassed quota")
+	}
+}
+
+// A cancelled run frees its slot at once, before any workspace cleanup, so a
+// machine whose cleanup never settles cannot fill up with cancelled runs.
+func TestCancelledRunReleasesItsSlotBeforeCleanup(t *testing.T) {
+	s, _ := OpenTest()
+	defer s.Close()
+	for i := 0; i < ProjectRunLimit; i++ {
+		if err := s.PutRun(admissionRun(fmt.Sprintf("held-%d", i), "p")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.PutRun(admissionRun("waiter", "p")); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.RunState("waiter"); got.Status != "queued" {
+		t.Fatalf("waiter status = %s", got.Status)
+	}
+	held, _ := s.RunState("held-0")
+	held.Status = "cancelled"
+	if err := s.PutRun(held); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.RunState("held-0")
+	if got.AdmissionState != "released" || !got.WorkspaceCleanedAt.IsZero() {
+		t.Fatalf("cancelled run: admission=%s cleaned=%v", got.AdmissionState, got.WorkspaceCleanedAt)
+	}
+	if occupied, err := newAdmissionScope(s.DB).occupied(PlatformAdmissionBucketKey, ""); err != nil || occupied != ProjectRunLimit-1 {
+		t.Fatalf("occupied after cancel = %d, %v", occupied, err)
+	}
+	if promoted, err := s.PromoteQueuedRuns(); err != nil || len(promoted) != 1 || promoted[0] != "waiter" {
+		t.Fatalf("promotion after cancel = %v, %v", promoted, err)
+	}
+	// The later cleanup finds nothing left to release.
+	got.WorkspaceCleanedAt = time.Now().UTC()
+	if err := s.PutRun(got); err != nil {
+		t.Fatal(err)
+	}
+	if released, err := s.ReleaseCleanedRunAdmission("held-0", ""); err != nil || released {
+		t.Fatalf("second release = %v, %v", released, err)
+	}
+	// Retrying the cancelled run goes through admission again and queues
+	// while the bucket is full.
+	got, _ = s.RunState("held-0")
+	got.Status = "running"
+	if err := s.PutRun(got); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = s.RunState("held-0"); got.Status != "queued" || got.AdmissionState != "queued" {
+		t.Fatalf("retried cancelled run: status=%s admission=%s", got.Status, got.AdmissionState)
+	}
+	// Cancelling a run that never obtained a slot stays "unstarted".
+	if err := s.PutRun(admissionRun("never-ran", "p")); err != nil {
+		t.Fatal(err)
+	}
+	never, _ := s.RunState("never-ran")
+	never.Status = "cancelled"
+	if err := s.PutRun(never); err != nil {
+		t.Fatal(err)
+	}
+	if never, _ = s.RunState("never-ran"); never.AdmissionState != "unstarted" {
+		t.Fatalf("never-started cancel admission = %s", never.AdmissionState)
 	}
 }
 

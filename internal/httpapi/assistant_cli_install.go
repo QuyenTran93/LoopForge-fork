@@ -52,7 +52,7 @@ var englishCLIInstallDetails = strings.NewReplacer(
 
 // The same server install may be viewed by clients using different languages.
 func (state cliInstallResponse) localized(lang locale.Language) cliInstallResponse {
-	if lang != locale.English || !locale.ContainsHan(state.Error) {
+	if !lang.IsEnglish() || !locale.ContainsHan(state.Error) {
 		return state
 	}
 	message := state.Error

@@ -303,7 +303,15 @@ func bundleTooLarge() *domain.BundleError {
 	return &domain.BundleError{Code: domain.BundleErrTooLarge, Message: "bundle exceeds the 64 MiB limit"}
 }
 
+// bundleError writes be. A message that repeats a value from the request
+// (a decode error quoting a field, a rejected kind) is shortened to the
+// length of a plan reason, so a large bundle is never echoed back whole.
 func bundleError(c *gin.Context, status int, be *domain.BundleError) {
+	if len(be.Message) > domain.BundleImportMaxMessageBytes {
+		short := *be
+		short.Message = domain.BundleImportReason(be.Message)
+		be = &short
+	}
 	c.JSON(status, be)
 }
 

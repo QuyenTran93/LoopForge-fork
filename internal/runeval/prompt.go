@@ -11,7 +11,7 @@ import (
 
 func BuildPrompt(policy domain.RunEvalPolicy, facts domain.RunEvalFacts, languages ...locale.Language) (system, user string) {
 	policy = domain.EffectiveRunEvalPolicy(policy)
-	if len(languages) > 0 && languages[0] == locale.English {
+	if len(languages) > 0 && languages[0].IsEnglish() {
 		return englishPrompt(policy, facts)
 	}
 	var b strings.Builder

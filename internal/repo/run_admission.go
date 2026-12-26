@@ -347,6 +347,16 @@ func (r *RunsRepo) RunWouldQueueOnAdmission(run domain.Run) (bool, error) {
 	return s.wouldQueue(key, run.ID, limit, row.PriorityRank)
 }
 
+// QueuedRunWaitingReason explains what a queued run waits for, for run
+// control payloads.
+func QueuedRunWaitingReason(run domain.Run) string {
+	reason := queuedMessage(runAdmissionBucketKey(run))
+	if run.YieldCount > 0 {
+		reason = "Yielded its run slot to a higher-priority run and is " + strings.ToLower(reason[:1]) + reason[1:]
+	}
+	return reason
+}
+
 func queuedMessage(key string) string {
 	if strings.HasPrefix(key, runnerBucketPrefix) {
 		return "Waiting for a runner run slot"
@@ -414,18 +424,21 @@ func (r *RunsRepo) prepareRunAdmission(tx *gorm.DB, run *domain.Run, current run
 		}
 		run.ConcurrencyExempt = exempt
 	}
-	if run.Status == "succeeded" {
+	if run.Status == "succeeded" || run.Status == "cancelled" {
+		// A settled or cancelled run holds no slot. The cleanup sweep removes
+		// its workspace later, but admission never waits for that: a Runner
+		// whose checkpoint export or cleanup does not settle would otherwise
+		// pin the slot until cancelled runs alone fill the machine's limit.
 		run.AdmissionState = "released"
+		if run.Status == "cancelled" && exists && (current.AdmissionState == "unstarted" || current.Status == "queued" && current.YieldCount == 0) {
+			// Cancelled before it ever ran a node (CancelQueuedRun agrees).
+			run.AdmissionState = "unstarted"
+		}
 		return nil
 	}
 	if run.Status != "running" {
-		if exists && current.Status == "queued" {
-			if run.Status != "cancelled" && run.Status != "queued" {
-				return fmt.Errorf("run is queued")
-			}
-			if run.Status == "cancelled" {
-				run.AdmissionState = "unstarted"
-			}
+		if exists && current.Status == "queued" && run.Status != "queued" {
+			return fmt.Errorf("run is queued")
 		}
 		return nil
 	}

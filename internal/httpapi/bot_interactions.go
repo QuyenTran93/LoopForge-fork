@@ -166,7 +166,7 @@ func (h *assistantHandlers) generateBotReply(ctx context.Context, bot domain.Not
 		policy = "当前 Bot 为只读模式：只使用只读工具查询项目状态、LOOP 进度和待办；不要尝试修改平台数据或外部系统。用户要求修改时，说明需要到平台页面操作。用自然语言回答。"
 	}
 	full := h.turnPrompt(req, h.resolvedSourceRoot(), false) + "\n这是" + botChannelName(bot) + "聊天，当前发送者已绑定平台账号「" + user.LoginName + "」，只使用该账号的执行身份、个人凭据和项目权限；当前请求按当前项目处理。历史中其他发送者的授权不能沿用到当前请求。当前消息来自" + conv.ChatType + "聊天。" + policy
-	if lang == locale.English {
+	if lang.IsEnglish() {
 		policy = "Carry out clearly authorized operations, ask about ambiguous targets, and report results in English."
 		if confirmWrites {
 			policy = "This Bot uses web confirmation. Read freely, but submit a draft for a write. For a new requirement, include the requested workflowId and repositoryIds after querying their actual values. If unspecified, leave them for the project defaults and let users edit or run from the confirmation page. Use issues_dispatch only for an existing requirement. Use runs_approve or runs_reject for a waiting run. Summarize the planned action in English and let the platform provide the confirmation link."

@@ -40,6 +40,7 @@ func init() {
 }
 
 var rootAttrRe = regexp.MustCompile(`(?i)(\s(?:src|href|poster|action)\s*=\s*(['"]))(/[^/][^'"]*)`)
+var rootSrcsetRe = regexp.MustCompile(`(?i)(\s(?:srcset|imagesrcset)\s*=\s*)("[^"]*"|'[^']*')`)
 var jsRootAssetRe = regexp.MustCompile("([`'\"])(/(?:assets|static|chunks|media|fonts|css|js|img|images)(?:/[^`'\"]*)?)")
 var referrerMetaRe = regexp.MustCompile(`(?i)<meta\b[^>]*?\sname\s*=\s*(?:"referrer"|'referrer'|referrer\b)[^>]*>`)
 
@@ -90,6 +91,14 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ext := strings.ToLower(path.Ext(name))
+	if (ext == ".html" || ext == ".htm") && StandaloneNavigation(r) && !s.separateOrigin(r) {
+		// A sandboxed page in a window of its own sends no Referer, so
+		// its root navigations could not be placed back under the
+		// preview; it is shown in a platform frame instead (the frame's
+		// request is not a document navigation).
+		WriteStandaloneFrame(w, r, r.URL.RequestURI())
+		return
+	}
 	modified := preview.UpdatedAt
 	backend := session.BackendURL
 	if configured, ok := preview.SiteBackends[site]; site != "" && ok {
@@ -110,7 +119,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else if ext == ".js" || ext == ".mjs" || ext == ".cjs" {
 		body = []byte(rewriteJSRootURLs(string(body), prefix))
 	}
-	s.writePreviewHeaders(w, name, backend)
+	s.writePreviewHeaders(w, r, name, backend)
 	http.ServeContent(w, r, name, modified, bytes.NewReader(body))
 }
 
@@ -246,35 +255,55 @@ func (s *Service) readMember(ctx context.Context, preview domain.RunPreview, nam
 	return body, err
 }
 
-func (s *Service) writePreviewHeaders(w http.ResponseWriter, name, backend string) {
+func (s *Service) writePreviewHeaders(w http.ResponseWriter, r *http.Request, name, backend string) {
 	ext := strings.ToLower(path.Ext(name))
 	ctype := mime.TypeByExtension(ext)
 	if ctype == "" {
 		ctype = "application/octet-stream"
 	}
-	w.Header().Set("Content-Type", ctype)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Referrer-Policy", "same-origin")
-	w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), clipboard-read=(), clipboard-write=()")
-	w.Header().Set("Content-Security-Policy", s.previewCSP(backend))
-	w.Header().Set("Cache-Control", "no-cache")
+	h := w.Header()
+	h.Set("Content-Type", ctype)
+	h.Set("Referrer-Policy", "same-origin")
+	sameOrigin := s.separateOrigin(r)
+	SetIsolationHeaders(h, s.previewCSP(backend, sameOrigin))
+	if !sameOrigin {
+		// The sandboxed page has an opaque origin, so its module scripts,
+		// fonts and fetches of its own files are cross-origin requests. The
+		// session token in the path is the only credential; no cookie is
+		// read here, so any origin may read what the token already grants.
+		h.Set("Access-Control-Allow-Origin", "*")
+		h.Set("Access-Control-Expose-Headers", "*")
+	}
+	h.Set("Cache-Control", "no-cache")
 	if ext != ".html" && ext != ".htm" && strings.Contains(name, ".") {
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		h.Set("Cache-Control", "public, max-age=31536000, immutable")
 	}
 }
 
-func (s *Service) previewCSP(backend string) string {
+// previewCSP keeps the page's origin (allow-same-origin) only when it is not
+// the platform's; otherwise the archive's scripts would run with the
+// viewer's platform session.
+func (s *Service) previewCSP(backend string, sameOrigin bool) string {
 	ancestors := strings.TrimSpace(s.cfg.FrameAncestors)
 	if ancestors == "" {
 		ancestors = "'self'"
 	} else if !strings.Contains(ancestors, "'self'") {
 		ancestors = "'self' " + ancestors
 	}
+	if sameOrigin {
+		// On the dedicated preview host 'self' is the preview host; the run
+		// preview pane frames it from the platform's pages.
+		for _, origin := range s.platformOrigins() {
+			if !strings.Contains(" "+ancestors+" ", " "+origin+" ") {
+				ancestors += " " + origin
+			}
+		}
+	}
 	connect := "'none'"
 	if origin := backendOrigin(backend); origin != "" {
 		connect = "'self' " + origin
 	}
-	return "sandbox allow-scripts allow-forms allow-modals allow-downloads allow-same-origin; frame-ancestors " + ancestors + "; base-uri 'self'; connect-src " + connect + "; form-action 'self'"
+	return SandboxCSP(sameOrigin, "frame-ancestors "+ancestors, "base-uri 'self'", "connect-src "+connect, "form-action 'self'")
 }
 
 func backendOrigin(raw string) string {
@@ -298,6 +327,7 @@ func rewritePreviewHTML(body []byte, prefix, backend string, routed bool) []byte
 	html = rewriteReferrerMeta(html)
 	html = injectPreviewViewport(html)
 	html = injectPreviewBackend(html, prefix, backend)
+	html = injectWorkerShim(html)
 	html = injectPreviewHistory(html, prefix, routed)
 	html = rewriteRootRelativeRefs(html, prefix)
 	html = rewriteCSSURLs(html, prefix)
@@ -319,7 +349,7 @@ func injectBaseTag(doc, prefix string) string {
 	if out, ok := insertAfterHeadOpen(doc, tag); ok {
 		return out
 	}
-	return tag + doc
+	return prependToDocument(doc, tag)
 }
 
 // insertAfterHeadOpen places tag right after the first <head> or <head ...>
@@ -337,6 +367,64 @@ func insertAfterHeadOpen(html, tag string) (string, bool) {
 		}
 	}
 	return html, false
+}
+
+// prependToDocument places tag at the start of a document that has no
+// <head>: after the <html> opening tag, or else after a leading doctype
+// (and any BOM, whitespace and comments before it). Anything put in front
+// of the doctype would render the page in quirks mode.
+func prependToDocument(html, tag string) string {
+	lower := strings.ToLower(html)
+	for from := 0; ; {
+		i := strings.Index(lower[from:], "<html")
+		if i < 0 {
+			break
+		}
+		i += from
+		next := i + len("<html")
+		if next < len(lower) && strings.IndexByte("> \t\r\n\f/", lower[next]) >= 0 {
+			if end := strings.Index(html[i:], ">"); end >= 0 {
+				at := i + end + 1
+				return html[:at] + tag + html[at:]
+			}
+			break
+		}
+		from = next
+	}
+	if at := afterDoctype(lower); at > 0 {
+		return html[:at] + tag + html[at:]
+	}
+	return tag + html
+}
+
+// afterDoctype returns the offset right after a doctype that only a BOM,
+// whitespace and comments precede, or 0 when there is none.
+func afterDoctype(lower string) int {
+	i := 0
+	if strings.HasPrefix(lower, "\ufeff") {
+		i = len("\ufeff")
+	}
+	for {
+		for i < len(lower) && strings.ContainsRune(" \t\r\n\f", rune(lower[i])) {
+			i++
+		}
+		if !strings.HasPrefix(lower[i:], "<!--") {
+			break
+		}
+		end := strings.Index(lower[i+4:], "-->")
+		if end < 0 {
+			return 0
+		}
+		i += 4 + end + 3
+	}
+	if !strings.HasPrefix(lower[i:], "<!doctype") {
+		return 0
+	}
+	end := strings.Index(lower[i:], ">")
+	if end < 0 {
+		return 0
+	}
+	return i + end + 1
 }
 
 // insertBeforeHeadClose places tag right before the first </head>
@@ -362,7 +450,7 @@ func injectPreviewViewport(html string) string {
 	if out, ok := insertBeforeHeadClose(html, tag); ok {
 		return out
 	}
-	return tag + html
+	return prependToDocument(html, tag)
 }
 
 func injectPreviewBackend(html, prefix, backend string) string {
@@ -391,7 +479,7 @@ func injectPreviewBackend(html, prefix, backend string) string {
 	if out, ok := insertAfterHeadOpen(html, tag); ok {
 		return out
 	}
-	return tag + html
+	return prependToDocument(html, tag)
 }
 
 func injectPreviewHistory(html, prefix string, routed bool) string {
@@ -414,14 +502,14 @@ func injectPreviewHistory(html, prefix string, routed bool) string {
 	if out, ok := insertBeforeHeadClose(html, tag); ok {
 		return out
 	}
-	return tag + html
+	return prependToDocument(html, tag)
 }
 
 func rewriteRootRelativeRefs(html, prefix string) string {
 	if prefix == "" {
 		return html
 	}
-	return rootAttrRe.ReplaceAllStringFunc(html, func(m string) string {
+	html = rootAttrRe.ReplaceAllStringFunc(html, func(m string) string {
 		parts := rootAttrRe.FindStringSubmatch(m)
 		if len(parts) != 4 {
 			return m
@@ -432,6 +520,78 @@ func rewriteRootRelativeRefs(html, prefix string) string {
 		}
 		return parts[1] + prefix + ref
 	})
+	return rewriteSrcsetAttrs(html, prefix)
+}
+
+// rewriteSrcsetAttrs moves the root-path candidates of srcset and
+// imagesrcset attributes under prefix.
+func rewriteSrcsetAttrs(html, prefix string) string {
+	if prefix == "" {
+		return html
+	}
+	return rootSrcsetRe.ReplaceAllStringFunc(html, func(m string) string {
+		parts := rootSrcsetRe.FindStringSubmatch(m)
+		if len(parts) != 3 || len(parts[2]) < 2 {
+			return m
+		}
+		quote := parts[2][:1]
+		value := parts[2][1 : len(parts[2])-1]
+		return parts[1] + quote + RewriteSrcset(value, prefix) + quote
+	})
+}
+
+// RewriteSrcset moves every root-path image candidate of a srcset value
+// ("/a.png 1x, /b.png 2x") under prefix, keeping descriptors, other URLs
+// and the separators as they are. Candidates are split as browsers do: a
+// URL runs to the next whitespace, and commas only separate candidates
+// after one (so data: URLs keep theirs).
+func RewriteSrcset(value, prefix string) string {
+	prefix = strings.TrimRight(prefix, "/")
+	if prefix == "" || !strings.Contains(value, "/") {
+		return value
+	}
+	var b strings.Builder
+	i := 0
+	for i < len(value) {
+		// Separators before a candidate.
+		start := i
+		for i < len(value) && (isSrcsetSpace(value[i]) || value[i] == ',') {
+			i++
+		}
+		b.WriteString(value[start:i])
+		if i >= len(value) {
+			break
+		}
+		// The URL.
+		start = i
+		for i < len(value) && !isSrcsetSpace(value[i]) {
+			i++
+		}
+		u := value[start:i]
+		trail := ""
+		for strings.HasSuffix(u, ",") {
+			u, trail = u[:len(u)-1], ","+trail
+		}
+		if strings.HasPrefix(u, "/") && !strings.HasPrefix(u, "//") && u != prefix && !strings.HasPrefix(u, prefix+"/") {
+			u = prefix + u
+		}
+		b.WriteString(u)
+		b.WriteString(trail)
+		if trail != "" {
+			continue
+		}
+		// Descriptors up to the next comma.
+		start = i
+		for i < len(value) && value[i] != ',' {
+			i++
+		}
+		b.WriteString(value[start:i])
+	}
+	return b.String()
+}
+
+func isSrcsetSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'
 }
 
 func rewriteCSSURLs(s, prefix string) string {

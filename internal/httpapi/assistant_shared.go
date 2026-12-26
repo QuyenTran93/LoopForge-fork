@@ -125,7 +125,7 @@ func assistantSystemPromptForRequest(req assistantRequest, mode string) string {
 	if req.sopDesigner() {
 		return req.language.Text(assistantSOPDesignerSystemPrompt, assistantEnglishDesignerSystem)
 	}
-	if req.language == "en" {
+	if req.language.IsEnglish() {
 		return withSpaceDeliverable(req, assistantEnglishSystemPrompt(mode))
 	}
 	return withSpaceDeliverable(req, assistantSystemPromptForMode(mode))

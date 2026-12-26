@@ -87,3 +87,34 @@ func TestSafeGitRefSegment(t *testing.T) {
 		})
 	}
 }
+
+func TestEpicBranchName(t *testing.T) {
+	tests := []struct {
+		name    string
+		repo    Repository
+		number  int
+		want    string
+		wantErr bool
+	}{
+		{name: "default prefix", repo: Repository{}, number: 71, want: "feature/epic-71"},
+		{name: "custom prefix", repo: Repository{WorkBranchNaming: &WorkBranchNaming{Mode: WorkBranchNamingPrefix, Prefix: "epic/"}}, number: 7, want: "epic/epic-7"},
+		{name: "empty prefix", repo: Repository{WorkBranchNaming: &WorkBranchNaming{Mode: WorkBranchNamingPrefix}}, number: 7, want: "epic-7"},
+		{name: "ai mode uses default", repo: Repository{WorkBranchNaming: &WorkBranchNaming{Mode: WorkBranchNamingAI, ExecutorID: "codex", Model: "m"}}, number: 9, want: "feature/epic-9"},
+		{name: "invalid prefix", repo: Repository{WorkBranchNaming: &WorkBranchNaming{Mode: WorkBranchNamingPrefix, Prefix: "-bad.."}}, number: 3, wantErr: true},
+		{name: "missing number", repo: Repository{}, number: 0, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := EpicBranchName(tt.number, tt.repo)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got %q", got)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Fatalf("EpicBranchName() = %q, %v; want %q", got, err, tt.want)
+			}
+		})
+	}
+}

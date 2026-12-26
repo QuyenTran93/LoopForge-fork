@@ -24,38 +24,74 @@
   };
   applyTheme(resolveInitialTheme());
 
-  let lang = /^zh(?:-|$)/i.test(navigator.language || '') ? 'zh' : 'en';
+  // Inline catalog keyed by data-i18n-key. This page also ships inside static
+  // ZIP exports, so it cannot load /i18n.js; the Chinese markup stays the
+  // source text and is restored when switching back to zh.
+  const plural = (n, one, many) => (n === 1 ? one : many);
+  const I18N = {
+    en: {
+      'doc-title': 'Select Preview Site · LoopForge',
+      brand: 'Multi-repository frontend preview',
+      'theme-toggle': { 'aria-label': 'Toggle light/dark theme', title: 'Toggle light/dark theme' },
+      title: 'Select Preview Site',
+      count: n => `${n} ${plural(n, 'site', 'sites')}`,
+      desc: n => `${n} frontend ${plural(n, 'repository', 'repositories')} built in this run. Select a site to preview.`,
+      search: { placeholder: 'Filter by repository name or directory…', 'aria-label': 'Filter preview sites' },
+      open: 'Open preview',
+      empty: 'No matching preview sites',
+    },
+    vi: {
+      'doc-title': 'Chọn trang xem trước · LoopForge',
+      brand: 'Xem trước frontend nhiều kho mã',
+      'theme-toggle': { 'aria-label': 'Chuyển giao diện sáng/tối', title: 'Chuyển giao diện sáng/tối' },
+      title: 'Chọn trang xem trước',
+      count: n => `${n} trang`,
+      desc: n => `Lần chạy này đã dựng ${n} kho mã frontend. Chọn một trang để xem trước.`,
+      search: { placeholder: 'Lọc theo tên kho mã hoặc thư mục…', 'aria-label': 'Lọc trang xem trước' },
+      open: 'Mở xem trước',
+      empty: 'Không có trang xem trước phù hợp',
+    },
+  };
+  const LANGS = ['zh', 'en', 'vi'];
+  const pickLang = value => {
+    const v = String(value || '').toLowerCase();
+    if (/^zh(?:-|$)/.test(v)) return 'zh';
+    if (/^vi(?:-|$)/.test(v)) return 'vi';
+    if (/^en(?:-|$)/.test(v)) return 'en';
+    return '';
+  };
+  let lang = pickLang(navigator.language) || 'en';
   try {
     const saved = localStorage.getItem('loopforge.lang');
-    if (saved === 'en' || saved === 'zh') lang = saved;
+    if (LANGS.includes(saved)) lang = saved;
   } catch {}
+  const TRANSLATED_ATTRS = ['aria-label', 'title', 'placeholder'];
+  const original = el => {
+    if (!el.__lfZh) {
+      const zh = { text: el.textContent };
+      TRANSLATED_ATTRS.forEach(a => { if (el.hasAttribute(a)) zh[a] = el.getAttribute(a); });
+      el.__lfZh = zh;
+    }
+    return el.__lfZh;
+  };
   const applyLang = nextLang => {
-    if (nextLang !== 'en' && nextLang !== 'zh') return;
+    if (!LANGS.includes(nextLang)) return;
     lang = nextLang;
-    root.lang = lang === 'en' ? 'en' : 'zh-CN';
-    if (lang !== 'en') return;
-    const titleEl = document.querySelector('[data-i18n-key="title"]');
-    if (titleEl) titleEl.textContent = 'Select Preview Site';
+    root.lang = lang === 'zh' ? 'zh-CN' : lang;
+    const table = I18N[lang];
     const countEl = document.querySelector('[data-site-count]');
-    if (countEl) {
-      const n = Number(countEl.dataset.siteCount || '0');
-      countEl.textContent = `${n} site${n === 1 ? '' : 's'}`;
-    }
-    const descEl = document.querySelector('[data-i18n-key="desc"]');
-    if (descEl) {
-      const n = Number(countEl?.dataset.siteCount || '0');
-      descEl.textContent = `${n} frontend ${n === 1 ? 'repository' : 'repositories'} built in this run. Select a site to preview.`;
-    }
-    document.querySelectorAll('[data-i18n-key="open"]').forEach(el => {
-      el.textContent = 'Open preview';
+    const n = Number(countEl?.dataset.siteCount || document.querySelectorAll('.site-item').length || '0');
+    document.querySelectorAll('[data-i18n-key]').forEach(el => {
+      const zh = original(el);
+      let entry = table ? table[el.dataset.i18nKey] : undefined;
+      if (typeof entry === 'function') entry = entry(n);
+      if (entry === undefined) entry = zh;
+      else if (typeof entry === 'string') entry = { ...zh, text: entry };
+      else entry = { ...zh, ...entry };
+      if (entry.text !== undefined && el.children.length === 0 && el.textContent !== entry.text) el.textContent = entry.text;
+      TRANSLATED_ATTRS.forEach(a => { if (entry[a] !== undefined) el.setAttribute(a, entry[a]); });
+      if (el.tagName === 'TITLE') document.title = entry.text;
     });
-    const searchEl = document.querySelector('[data-site-search]');
-    if (searchEl) {
-      searchEl.placeholder = 'Filter by repository name or directory…';
-      searchEl.setAttribute('aria-label', 'Filter preview sites');
-    }
-    const emptyEl = document.querySelector('[data-site-empty]');
-    if (emptyEl) emptyEl.textContent = 'No matching preview sites';
   };
 
   const collectSites = () => {

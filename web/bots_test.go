@@ -111,7 +111,11 @@ vm.runInContext('botUI.selected={id:"b1",name:"研发通知"};botUI.step=1',ctx)
 const editor=ctx.botEditTabHTML(vm.runInContext('botUI.selected',ctx));
 assert.doesNotMatch(editor,/<h2|返回列表|bot-edit-head/,'editor has no duplicate title or back link');
 assert.equal((editor.match(/button primary/g)||[]).length,1,'one solid button in the editor');
-assert.equal((editor.match(/type="checkbox" role="switch"/g)||[]).length,2,'switches stay native checkboxes');
+assert.equal((editor.match(/type="checkbox" role="switch"/g)||[]).length,3,'switches stay native checkboxes (WeCom adds the gate follow-up switch)');
+assert.match(editor,/name="gateFollowUp" type="checkbox" role="switch"/,'WeCom editor offers the gate follow-up switch');
+const dingEditor=ctx.botEditTabHTML({id:"b2",name:"s",channel:"dingtalk"});
+assert.equal((dingEditor.match(/type="checkbox" role="switch"/g)||[]).length,2,'non-WeCom editors keep two switches');
+assert.doesNotMatch(dingEditor,/gateFollowUp/,'gate follow-up is WeCom only');
 assert.match(ctx.botTestPaneHTML({id:'b1',name:'x',enabled:true,target:{type:'group',name:'g'}},true),/data-bot-back >完成，返回列表/);
 assert.match(ctx.botEditTabHTML(null),/bot-guide|bot-table/,'no selection falls back to the list');
 vm.runInContext('botUI.tab="list";botUI.selected=null;botUI.items=[]',ctx);

@@ -4,12 +4,14 @@
  * word-salad, glued syllables, bad placeholders, and known calques.
  * Also gates web/i18n-en.js: no Han/CJK punct, no empty values, placeholder
  * parity with the zh key, and every VI key present in EN (except EN_KEY_ALLOWLIST).
+ * Also gates the Go message catalog internal/locale/catalog/{vi,en}/*.json:
+ * VI values get the same checks as web/i18n-vi.js, EN values the EN checks.
  * Exit non-zero when issues remain.
  *
  * Usage: node scripts/i18n-vi-check.mjs
  * Test helpers: import { checkValue, checkEnValue } from "./i18n-vi-check.mjs"
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createContext, runInContext } from "node:vm";
@@ -1593,8 +1595,9 @@ function canSegmentAll(word) {
   return false;
 }
 
+// `%[2]s` is a Go indexed verb: catalog translations reorder values with it.
 const PLACEHOLDER_RE =
-  /(\{\{[^{}]+\}\}|\$\{[^{}]+\}|\{[^{}]+\}|%[0-9]*[sdvwqx])/g;
+  /(\{\{[^{}]+\}\}|\$\{[^{}]+\}|\{[^{}]+\}|%(?:\[[0-9]+\])?[0-9]*[sdvwqx])/g;
 
 function extractPlaceholders(text) {
   if (typeof text !== "string") return [];
@@ -1649,7 +1652,7 @@ function placeholderSignature(text) {
     // Keep full ${expr} so translating identifiers (kind→loại) fails parity.
     if (p.raw.startsWith("${")) return p.raw;
     if (p.raw.startsWith("{")) return "{}";
-    return p.raw.replace(/[0-9]+/, ""); // %s / %d / %v / %w
+    return p.raw.replace(/\[[0-9]+\]/, "").replace(/[0-9]+/, ""); // %s / %d / %v / %w (%[n]s → %s)
   });
 }
 
@@ -1698,7 +1701,7 @@ function maskIgnored(value) {
   s = s.replace(/\$\{[^}]*\}/g, " ");
   s = s.replace(/\{\{[^}]*\}\}/g, " ");
   s = s.replace(/\{[^}]*\}/g, " ");
-  s = s.replace(/%[0-9]*[sdvwqx]/g, " ");
+  s = s.replace(/%(?:\[[0-9]+\])?[0-9]*[sdvwqx]/g, " ");
   s = s.replace(/`[^`]*`/g, " ");
   s = s.replace(/https?:\/\/\S*/gi, " ");
   s = s.replace(/\b(?:mailto|ssh|git):\/\/\S+/gi, " ");
@@ -2236,6 +2239,55 @@ function checkEnCoversVi(vi, en) {
   return errors;
 }
 
+/**
+ * Go catalog entries whose VI value cannot pass a check by design, keyed by
+ * "<file>\u0000<zh key>" with the issue types to ignore. Keep each with a reason.
+ */
+export const CATALOG_ISSUE_ALLOWLIST = new Map([
+  // Shell script of the baseline-align role: the ${branch:-…} default text is
+  // translated, so the ${...} expression cannot match the Chinese key verbatim.
+  ["vi/core.json\u0000" + 'fail=0\ntab="$(printf \'\\t\')"\nwhile IFS="$tab" read -r d work base; do\n', ["placeholder"]],
+]);
+
+function catalogIssueAllowed(file, key, type) {
+  for (const [prefix, types] of CATALOG_ISSUE_ALLOWLIST) {
+    const [allowedFile, keyPrefix] = prefix.split("\u0000");
+    if (allowedFile === file && key.startsWith(keyPrefix) && types.includes(type)) return true;
+  }
+  return false;
+}
+
+/** Load internal/locale/catalog/<lang>/*.json as [{file, entries}]. */
+export function loadCatalogFiles(lang, repo = REPO) {
+  const dir = join(repo, "internal", "locale", "catalog", lang);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((name) => name.endsWith(".json"))
+    .sort()
+    .map((name) => ({ file: `${lang}/${name}`, entries: JSON.parse(readFileSync(join(dir, name), "utf8")) }));
+}
+
+/** VI/EN checks for the Go message catalog. */
+export function checkCatalogs(repo = REPO) {
+  const errors = [];
+  for (const { file, entries } of loadCatalogFiles("vi", repo)) {
+    for (const [key, value] of Object.entries(entries)) {
+      for (const issue of checkValue(key, value)) {
+        if (catalogIssueAllowed(file, key, issue.type)) continue;
+        errors.push({ key: `[catalog ${file}] ${key}`, value, ...issue });
+      }
+    }
+  }
+  for (const { file, entries } of loadCatalogFiles("en", repo)) {
+    for (const [key, value] of Object.entries(entries)) {
+      for (const issue of checkEnValue(key, value)) {
+        errors.push({ key: `[catalog ${file}] ${key}`, value, ...issue });
+      }
+    }
+  }
+  return errors;
+}
+
 export function runCheck() {
   const vi = loadDict("web/i18n-vi.js", "LF_I18N_VI");
   const en = loadDict("web/i18n-en.js", "LF_I18N_EN");
@@ -2248,6 +2300,7 @@ export function runCheck() {
   }
   errors.push(...checkEnNoHan(en));
   errors.push(...checkEnCoversVi(vi, en));
+  errors.push(...checkCatalogs());
   return errors;
 }
 

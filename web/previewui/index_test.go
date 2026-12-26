@@ -60,3 +60,39 @@ func TestSiteSearchStartsAtMinimum(t *testing.T) {
 		}
 	}
 }
+
+func TestSiteIndexMarksEveryChineseLabelForTranslation(t *testing.T) {
+	sites := []struct{ Name, WorkspaceDir, Href string }{{"Storefront", "", "_loopforge-sites/1/index.html"}}
+	var out strings.Builder
+	if err := WriteIndex(&out, append(sites, sites[0], sites[0], sites[0], sites[0])); err != nil {
+		t.Fatal(err)
+	}
+	doc := out.String()
+	body := doc[strings.Index(doc, presentationEnd):]
+	head := doc[:strings.Index(doc, presentationStart)]
+	for _, want := range []string{
+		`<title data-i18n-key="doc-title">选择预览站点 · LoopForge</title>`,
+		`<em data-i18n-key="brand">多仓库前端预览</em>`,
+		`data-i18n-key="theme-toggle" aria-label="切换明暗主题" title="切换明暗主题"`,
+		`data-i18n-key="count">5 个站点</span>`,
+		`<h1 data-i18n-key="title">选择预览站点</h1>`,
+		`data-i18n-key="desc">`,
+		`data-i18n-key="search" placeholder="搜索仓库名称或目录…" aria-label="搜索预览站点"`,
+		`<span class="site-card-action" data-i18n-key="open">打开预览</span>`,
+		`data-i18n-key="empty" hidden>没有匹配的预览站点</p>`,
+	} {
+		if !strings.Contains(head+body, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	for _, line := range strings.Split(head+body, "\n") {
+		if strings.ContainsFunc(line, func(r rune) bool { return r >= 0x3400 && r <= 0x9fff }) && !strings.Contains(line, "data-i18n-key=") {
+			t.Errorf("Chinese text without data-i18n-key: %s", strings.TrimSpace(line))
+		}
+	}
+	for _, want := range []string{"vi: {", "en: {", "'theme-toggle':", "'doc-title':", "brand:", "empty:"} {
+		if !strings.Contains(siteThemeScript, want) {
+			t.Errorf("theme.js catalog misses %q", want)
+		}
+	}
+}

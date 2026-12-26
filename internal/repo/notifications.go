@@ -544,13 +544,23 @@ func (r *NotificationsRepo) ClaimNotification(now time.Time, token string) (*dom
 	return &row, err
 }
 func (r *NotificationsRepo) FinishNotification(item domain.NotificationDelivery, status, detail string, next time.Time) error {
+	return r.FinishNotificationCard(item, status, detail, next, "")
+}
+
+// FinishNotificationCard is FinishNotification with the card_state of a sent
+// WeCom action card. WeCom smart-bot cards cannot be edited after the click
+// callback (plan Q4): they are recorded as unsupported so they never queue
+// for sync, unless cardState asks otherwise (open: the bot sends a gate
+// follow-up message when the gate closes elsewhere, plan D5).
+func (r *NotificationsRepo) FinishNotificationCard(item domain.NotificationDelivery, status, detail string, next time.Time, cardState string) error {
 	updates := map[string]any{"status": status, "last_error": detail, "next_attempt_at": next, "lease_until": nil, "lease_token": ""}
 	if status == "sent" {
 		updates["sent_at"] = time.Now().UTC()
-		// WeCom smart-bot cards cannot be edited after the click callback
-		// (plan Q4): record them as unsupported so they never queue for sync.
 		if item.NodeID != "" && (item.EventType == "waiting" || item.EventType == "failed") {
-			updates["card_state"] = domain.CardStateUnsupported
+			if cardState == "" {
+				cardState = domain.CardStateUnsupported
+			}
+			updates["card_state"] = cardState
 		}
 	}
 	return r.DB.Model(&domain.NotificationDelivery{}).Where("id = ? AND status = ? AND lease_token = ?", item.ID, "sending", item.LeaseToken).Updates(updates).Error

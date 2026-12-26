@@ -450,4 +450,6 @@ func attachPreviewStore(e *engine.Engine, s *repo.Store) {
 	} else {
 		log.Printf("preview gateway path=/preview/{token}/")
 	}
+	// The isolation mode is logged by the HTTP server once the saved platform
+	// address is known (preview.Service.LogIsolation).
 }

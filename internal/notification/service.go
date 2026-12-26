@@ -62,8 +62,9 @@ func New(s *repo.Store) *Service {
 }
 
 // classifyProviderSend maps wecom-cli outcomes to delivery evidence. Platform
-// error codes and local content validation are explicit rejections;
-// any other failure may have happened after the CLI submitted the message.
+// error codes and local content validation are explicit rejections; a
+// failure before the CLI process started is not delivered (retryable); any
+// other failure may have happened after the CLI submitted the message.
 func classifyProviderSend(err error) botinteraction.SendResult {
 	if err == nil {
 		return botinteraction.SendResult{Outcome: botinteraction.Delivered}
@@ -74,6 +75,10 @@ func classifyProviderSend(err error) botinteraction.SendResult {
 	}
 	if errors.Is(err, errNotificationContentLength) {
 		return botinteraction.SendResult{Outcome: botinteraction.Rejected, Code: "invalid_content", SafeDetail: err.Error()}
+	}
+	if errors.Is(err, errSendNotStarted) {
+		// Failed before wecom-cli started: certainly not posted.
+		return botinteraction.SendResult{Outcome: botinteraction.NotDelivered, Code: "not_started", Retryable: true, SafeDetail: err.Error()}
 	}
 	return botinteraction.SendResult{Outcome: botinteraction.Unknown, Code: "unconfirmed", SafeDetail: err.Error()}
 }
@@ -123,14 +128,21 @@ func (s *Service) Send(ctx context.Context, bot domain.NotificationBot, targetID
 	return s.send(ctx, bot, targetID, content, nil)
 }
 func (s *Service) send(ctx context.Context, bot domain.NotificationBot, targetID, content string, beforeSend func() error, delivery ...domain.NotificationDelivery) error {
+	_, err := s.sendReportingCard(ctx, bot, targetID, content, beforeSend, delivery...)
+	return err
+}
+
+// sendReportingCard is send that also reports whether the message went out
+// as an action card with gate buttons (true) rather than as plain text.
+func (s *Service) sendReportingCard(ctx context.Context, bot domain.NotificationBot, targetID, content string, beforeSend func() error, delivery ...domain.NotificationDelivery) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	if !bot.Enabled {
-		return errors.New("bot is disabled")
+		return false, errors.New("bot is disabled")
 	}
 	chats, err := s.Sessions(ctx, bot)
 	if err != nil {
-		return err
+		return false, err
 	}
 	found := false
 	for _, chat := range chats {
@@ -139,20 +151,20 @@ func (s *Service) send(ctx context.Context, bot domain.NotificationBot, targetID
 		}
 	}
 	if !found {
-		return &ProviderError{Code: 404, Message: "recipient session is currently unavailable; interact with the bot then refresh the list"}
+		return false, &ProviderError{Code: 404, Message: "recipient session is currently unavailable; interact with the bot then refresh the list"}
 	}
 	secret, err := s.secret(bot)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if beforeSend != nil {
 		if err := beforeSend(); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if len(delivery) > 0 && s.Interactions != nil {
 		if question := s.Interactions.NodeQuestion(delivery[0]); question != "" {
-			return s.Provider.Send(ctx, bot.BotID, secret, targetID, botinteraction.WithNodeQuestion(content, question, delivery[0]))
+			return false, s.Provider.Send(ctx, bot.BotID, secret, targetID, botinteraction.WithNodeQuestion(content, question, delivery[0]))
 		}
 	}
 	if len(delivery) > 0 && bot.InteractionEnabled && s.Interactions != nil && delivery[0].NodeID != "" && delivery[0].TargetType != "" && (delivery[0].EventType == "waiting" || delivery[0].EventType == "failed") {
@@ -160,35 +172,36 @@ func (s *Service) send(ctx context.Context, bot domain.NotificationBot, targetID
 		if address := s.PublicAddress(); domain.UsablePublicURL(address) {
 			detailURL = address + "/#/runs/" + url.PathEscape(delivery[0].RunID)
 		}
-		return s.Interactions.QueueNotificationCard(ctx, bot, delivery[0], content, detailURL)
+		return true, s.Interactions.QueueNotificationCard(ctx, bot, delivery[0], content, detailURL)
 	}
-	return s.Provider.Send(ctx, bot.BotID, secret, targetID, content)
+	return false, s.Provider.Send(ctx, bot.BotID, secret, targetID, content)
 }
 
 // sendWeComOrigin sends a message back to the WeCom conversation a run was
 // started from, over the Bot's live connection (no wecom-cli session list):
-// waiting and failed nodes as action cards, the rest as text.
-func (s *Service) sendWeComOrigin(ctx context.Context, bot domain.NotificationBot, item domain.NotificationDelivery, content string, beforeSend func() error) error {
+// waiting and failed nodes as action cards, the rest as text. The bool
+// reports whether an action card (with gate buttons) was sent.
+func (s *Service) sendWeComOrigin(ctx context.Context, bot domain.NotificationBot, item domain.NotificationDelivery, content string, beforeSend func() error) (bool, error) {
 	if !bot.Enabled || !bot.InteractionEnabled || s.Interactions == nil {
-		return &ProviderError{Code: 404, Message: "WeCom bot chat is not enabled; cannot send back to the originating session"}
+		return false, &ProviderError{Code: 404, Message: "WeCom bot chat is not enabled; cannot send back to the originating session"}
 	}
 	if err := s.Interactions.CheckWeComOriginTarget(bot, item); err != nil {
-		return err
+		return false, err
 	}
 	if beforeSend != nil {
 		if err := beforeSend(); err != nil {
-			return err
+			return false, err
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	if question := s.Interactions.NodeQuestion(item); question != "" {
-		return s.Interactions.SendChatPost(ctx, bot, item, botinteraction.WithNodeQuestion(content, question, item))
+		return false, s.Interactions.SendChatPost(ctx, bot, item, botinteraction.WithNodeQuestion(content, question, item))
 	}
 	if item.NodeID != "" && (item.EventType == "waiting" || item.EventType == "failed") {
-		return s.Interactions.QueueNotificationCard(ctx, bot, item, content, s.runURL(item.RunID))
+		return true, s.Interactions.QueueNotificationCard(ctx, bot, item, content, s.runURL(item.RunID))
 	}
-	return s.Interactions.SendChatPost(ctx, bot, item, content)
+	return false, s.Interactions.SendChatPost(ctx, bot, item, content)
 }
 
 // BotWorkersEnabled reads AGENTFLOW_BOT_WORKERS_ENABLED (default true). The
@@ -347,10 +360,11 @@ func (s *Service) ProcessOne(ctx context.Context) (bool, error) {
 	if pushChannel(bot) {
 		return s.processPush(ctx, item, bot, content, beforeSend)
 	}
+	sentCard := false
 	if item.Origin == domain.NotificationOriginChat {
-		err = s.sendWeComOrigin(ctx, bot, *item, content, beforeSend)
+		sentCard, err = s.sendWeComOrigin(ctx, bot, *item, content, beforeSend)
 	} else {
-		err = s.send(ctx, bot, item.TargetID, content, beforeSend, *item)
+		sentCard, err = s.sendReportingCard(ctx, bot, item.TargetID, content, beforeSend, *item)
 	}
 	if errors.Is(err, errNotificationExpired) || errors.Is(err, botinteraction.ErrCardExpired) {
 		return finish("expired", err.Error())
@@ -362,7 +376,7 @@ func (s *Service) ProcessOne(ctx context.Context) (bool, error) {
 		return finish("send_unknown", err.Error())
 	}
 	if err == nil {
-		return finish("sent", "")
+		return true, s.Store.FinishNotificationCard(*item, "sent", "", now, s.wecomSentCardState(bot, sentCard))
 	}
 	status := "pending"
 	detail := "send failed; waiting to retry"

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"agentflow/internal/domain"
+	"agentflow/internal/repo"
 	"context"
 	"github.com/gin-gonic/gin"
 )
@@ -51,6 +52,10 @@ func (h *runsHandlers) runControlPayload(run domain.Run) gin.H {
 		if run.PauseRequested {
 			actions = append(actions, "runs_resume")
 			reason = "LOOP is paused"
+		}
+		if run.Status == "queued" {
+			actions = append(actions, "runs_cancel")
+			reason = repo.QueuedRunWaitingReason(run)
 		}
 	}
 	return gin.H{"runId": run.ID, "projectId": run.ExecutionContext.ProjectID, "mode": mode, "status": run.Status, "pauseRequested": run.PauseRequested, "waitingReason": reason, "allowedActions": actions, "acceptance": run.WorkflowSnapshot.GroupCompletion, "notice": "Completion of node execution does not equal test passing or user acceptance; the actual record shall prevail."}

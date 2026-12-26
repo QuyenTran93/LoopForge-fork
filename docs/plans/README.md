@@ -16,3 +16,4 @@ Before writing a new plan, read the existing ones. If you extend or replace a pl
 | [2026-12-21-slack-bot-gate-card-sync](2026-12-21-slack-bot-gate-card-sync.md) | Kênh bot Slack + đồng bộ trạng thái thẻ human gate trên mọi kênh | active | issue-1797827355147780011 | — |
 | [2026-12-21-translate-cn-en-vi](2026-12-21-translate-cn-en-vi.md) | Dịch toàn bộ nội dung tiếng Trung sang tiếng Anh / tiếng Việt (không bỏ sót) | superseded | issue-1797850372099687693 | — |
 | [2026-12-22-translate-ui-response-en-vi](2026-12-22-translate-ui-response-en-vi.md) | Hiển thị UI và response bằng EN/VI từ nguồn tiếng Trung (không ghi đè bản CN) | active | issue-1797850372099687693 | 2026-12-21-translate-cn-en-vi |
+| [2026-12-24-epic-feature-branch](2026-12-24-epic-feature-branch.md) | Epic feature branch: child-issue MRs go into the epic branch, the epic MR goes into the main branch | active | issue-1798092599037888152 | — |

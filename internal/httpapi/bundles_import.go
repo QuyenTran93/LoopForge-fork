@@ -986,7 +986,7 @@ func (h *bundleHandlers) bundleImportSandbox(c *gin.Context, t domain.BundleImpo
 	switch {
 	case !ok:
 		chosenID := strings.TrimSpace(t.SandboxProfileID)
-		state.SandboxError = lang.Text("所选运行沙箱 "+chosenID+" 在目标项目中不可用", "sandbox profile "+chosenID+" is not available in the target project")
+		state.SandboxError = fmt.Sprintf(lang.Text("所选运行沙箱 %s 在目标项目中不可用", "sandbox profile %s is not available in the target project"), chosenID)
 	case !chosen:
 		state.SandboxError = lang.Text("请选择运行沙箱（target.sandboxProfileId）或自动选择（target.autoSelectSandbox）", "choose target.sandboxProfileId or target.autoSelectSandbox for the imported LOOPs")
 	default:
@@ -995,7 +995,7 @@ func (h *bundleHandlers) bundleImportSandbox(c *gin.Context, t domain.BundleImpo
 }
 
 func bundleInvalid(msg string) *domain.BundleError {
-	return &domain.BundleError{Code: domain.BundleErrInvalidRequest, Message: msg}
+	return &domain.BundleError{Code: domain.BundleErrInvalidRequest, Message: domain.BundleImportReason(msg)}
 }
 
 func (h *bundleHandlers) respondBundleImportError(c *gin.Context, err error) {

@@ -28,12 +28,12 @@
     "commands": [
       {
         "command": "agentflow.refresh",
-        "title": "Refresh",
+        "title": "%agentflow.refresh.title%",
         "icon": "$(refresh)"
       },
       {
         "command": "agentflow.newTerminal",
-        "title": "新建任务终端",
+        "title": "%agentflow.newTerminal.title%",
         "icon": "$(terminal)"
       }
     ],

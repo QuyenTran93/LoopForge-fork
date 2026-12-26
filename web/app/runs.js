@@ -308,7 +308,7 @@ function runYieldPending(r){return r?.status==='running'&&Boolean(r?.yieldReques
 function runYielded(r){return normalizeRunStatus(r?.status)==='queued'&&Number(r?.yieldCount||0)>0}
 function runPriorityChipHTML(r,cls='run-chip'){
   if(!runIsUrgent(r))return '';
-  return `<span class="${cls} run-chip-urgent" title="${escapeHTML('紧急需求：优先获得运行名额，必要时其他运行在节点之间让出名额')}">${runIconSlot('priority-bolt',11,'run-chip-glyph')}紧急</span>`;
+  return `<span class="${cls} run-chip-urgent" title="${escapeHTML('紧急需求：优先获得运行名额，必要时其他运行在节点之间让出名额')}">${runIconSlot('priority-bolt',11,'run-chip-glyph')}<span>紧急</span></span>`;
 }
 function runStatusTone(r){
   if(r?.pauseRequested||r?.status==='paused')return 'warn';
@@ -1848,7 +1848,7 @@ function previewPaneHTML(run){
         </div>
       </div>
     </div>
-    <iframe data-preview-frame data-run-id="${escapeHTML(run.id)}" data-session-url="${escapeHTML(frameUrl)}" aria-label="前端预览" src="${escapeHTML(activeHref||frameUrl)}" sandbox="allow-scripts allow-forms allow-modals allow-downloads allow-same-origin" referrerpolicy="no-referrer"></iframe>
+    <iframe data-preview-frame data-run-id="${escapeHTML(run.id)}" data-session-url="${escapeHTML(frameUrl)}" aria-label="前端预览" src="${escapeHTML(activeHref||frameUrl)}" sandbox="allow-scripts allow-forms allow-modals allow-downloads allow-popups allow-popups-to-escape-sandbox allow-same-origin" referrerpolicy="no-referrer"></iframe>
   </section>`;
 }
 function stopPreviewPoll(){
@@ -2160,7 +2160,9 @@ function bindPreviewPane(run,pane){
       if(!pv?.info?.repositorySites||pv.runId!==activeFrame.getAttribute('data-run-id'))return;
       let base;
       try{base=new URL(activeSessionUrl,window.location.href)}catch{return}
-      if(event.origin!==base.origin)return;
+      // A preview on the platform host is sandboxed into an opaque origin
+      // ("null"); event.source above already pins the message to the frame.
+      if(event.origin!==base.origin&&event.origin!=='null')return;
       if(type==='loopforge:preview-sites'&&Array.isArray(event.data.sites)){
         const nextSites=new Map();
         for(const item of event.data.sites){
@@ -2232,7 +2234,9 @@ function syncPreviewPickerTheme(frame=document.querySelector('[data-preview-mult
   const lang=document.documentElement.dataset.lang;
   const target=frame.src||frame.getAttribute?.('src')||frame.getAttribute?.('data-session-url');
   if(!target)return;
-  frame.contentWindow.postMessage(lang?{type:'loopforge:preview-theme',theme,lang}:{type:'loopforge:preview-theme',theme},new URL(target).origin);
+  // The theme is not secret, and a sandboxed preview has an opaque origin
+  // that no concrete target origin matches.
+  frame.contentWindow.postMessage(lang?{type:'loopforge:preview-theme',theme,lang}:{type:'loopforge:preview-theme',theme},'*');
 }
 if(typeof MutationObserver==='function'){
   new MutationObserver(()=>syncPreviewPickerTheme()).observe(document.documentElement,{attributeFilter:['data-theme']});

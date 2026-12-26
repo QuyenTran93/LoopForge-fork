@@ -78,7 +78,7 @@ func (h *scheduleHandlers) scheduleJobs(c *gin.Context) {
 		if flags.PromotePrerequisites == nil && existingJob.ID != "" {
 			job.PromotePrerequisites = existingJob.PromotePrerequisites
 		}
-		job.Language = string(locale.Request(c.Request))
+		job.Language = string(locale.Request(c.Request).Content())
 		if job.ProjectID == "" {
 			job.ProjectID = "platform"
 		}
@@ -98,7 +98,7 @@ func (h *scheduleHandlers) scheduleJobs(c *gin.Context) {
 			return
 		}
 		if !job.SkipDispatch && strings.TrimSpace(job.Name) == "" {
-			job.Name = locale.Request(c.Request).Text("触发配置", "LOOP trigger")
+			job.Name = locale.Request(c.Request).Content().Text("触发配置", "LOOP trigger")
 		}
 		if strings.TrimSpace(job.Name) == "" {
 			c.JSON(400, map[string]string{"error": "name is required"})
@@ -516,7 +516,13 @@ func (h *scheduleHandlers) dispatchScheduledRun(job domain.ScheduleJob, issue do
 func (h *scheduleHandlers) guardScheduledBaseline(job domain.ScheduleJob, issues []domain.Issue) (map[string]domain.ScheduleJobBlocker, error) {
 	blocked := map[string]domain.ScheduleJobBlocker{}
 	seen := map[string]bool{}
+	// An epic child runs on its parent's epic branch, never on the
+	// integration baseline, so it neither aligns nor blocks a baseline.
+	epicChildren := epicChildIDs(h.deps, issues)
 	for _, issue := range issues {
+		if epicChildren[issue.ID] {
+			continue
+		}
 		repo, ok := h.issueRepository(issue)
 		if !ok || seen[repo.ID] {
 			continue

@@ -70,6 +70,10 @@ const (
 	// BundleImportMaxWorkflowParts caps the nodes and edges of all LOOPs of a
 	// bundle together, so a small body cannot decode into millions of nodes.
 	BundleImportMaxWorkflowParts = 20000
+	// BundleImportMaxArtifactsPerOwner caps the artifact contracts
+	// (artifactOutputs) one role or one LOOP node declares: the routing
+	// check of an import scans and sorts them per edge and per LOOP.
+	BundleImportMaxArtifactsPerOwner = 1000
 	// BundleImportMaxCollectionItems caps the array elements and map
 	// entries of a bundle at any depth together (LOOP nodes, role bindings,
 	// MCP arguments, headers...): each decodes into its own value, so a
@@ -298,6 +302,7 @@ func bundleRefSuffixID(assetType, id string) bool {
 // accepts; export applies the same check so it never produces such a bundle.
 func BundleLimitError(b Bundle) string {
 	a := b.Assets
+	artifacts := bundleArtifactsOverLimit(a)
 	switch {
 	case len(a.Workflows)+len(a.Agents)+len(a.Rules)+len(a.Skills)+len(a.MCPServers) > BundleImportMaxAssets,
 		len(b.Manifest.Assets) > BundleImportMaxAssets:
@@ -308,10 +313,30 @@ func BundleLimitError(b Bundle) string {
 		return bundleWorkflowPartsMessage
 	case bundleCollectionItems(b) > BundleImportMaxCollectionItems:
 		return bundleCollectionItemsMessage
+	case artifacts != "":
+		return artifacts
 	case len(b.Manifest.Secrets) > BundleImportMaxEntries:
 		return fmt.Sprintf("the bundle declares more than %d secrets", BundleImportMaxEntries)
 	case len(b.Manifest.Requirements) > BundleImportMaxEntries:
 		return fmt.Sprintf("the bundle declares more than %d requirements", BundleImportMaxEntries)
+	}
+	return ""
+}
+
+// bundleArtifactsOverLimit names the first role or LOOP that declares more
+// than BundleImportMaxArtifactsPerOwner artifacts on one role or LOOP node.
+func bundleArtifactsOverLimit(a BundleAssets) string {
+	for _, agent := range a.Agents {
+		if len(agent.ArtifactOutputs) > BundleImportMaxArtifactsPerOwner {
+			return fmt.Sprintf("role %s declares more than %d artifacts", bundleQuote(agent.ID), BundleImportMaxArtifactsPerOwner)
+		}
+	}
+	for _, wf := range a.Workflows {
+		for _, node := range wf.Nodes {
+			if len(node.ArtifactOutputs) > BundleImportMaxArtifactsPerOwner {
+				return fmt.Sprintf("a node of LOOP %s declares more than %d artifacts", bundleQuote(wf.ID), BundleImportMaxArtifactsPerOwner)
+			}
+		}
 	}
 	return ""
 }

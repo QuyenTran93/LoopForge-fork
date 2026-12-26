@@ -452,8 +452,18 @@ func (h *runsHandlers) run(c *gin.Context) {
 			c.Header("Content-Security-Policy", "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https:; font-src data: https:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'")
 			c.Header("X-Frame-Options", "SAMEORIGIN")
 			mediaType = "text/html; charset=utf-8"
-		} else if strings.HasPrefix(mediaType, "text/") && !strings.Contains(mediaType, ";") {
-			mediaType += "; charset=utf-8"
+		} else {
+			// Every other artifact is workspace-authored too and is shown inline on
+			// the platform origin: an SVG (or XML) document opened in a window of its
+			// own, for instance from a preview popup, would otherwise run its scripts
+			// with the viewer's session. No script may run and the document gets an
+			// opaque origin; images, PDFs and text still render.
+			c.Header("Content-Security-Policy", runArtifactInlineCSP(mediaType))
+			c.Header("X-Content-Type-Options", "nosniff")
+			c.Header("X-Frame-Options", "SAMEORIGIN")
+			if strings.HasPrefix(mediaType, "text/") && !strings.Contains(mediaType, ";") {
+				mediaType += "; charset=utf-8"
+			}
 		}
 		c.Header("Content-Disposition", fmt.Sprintf("inline; filename=%q", fileName))
 		c.DataFromReader(http.StatusOK, artifact.Size, mediaType, body, nil)
@@ -542,6 +552,19 @@ func artifactFileName(artifact domain.Artifact) string {
 
 func baseMediaType(mediaType string) string {
 	return strings.ToLower(strings.TrimSpace(strings.Split(mediaType, ";")[0]))
+}
+
+// runArtifactInlineCSP is the policy of a non-HTML run artifact shown inline:
+// no scripts at all (default-src 'none' without script-src) and, for documents
+// that could carry them (SVG, XML), a sandbox with an opaque origin as well.
+// PDFs are left unsandboxed because browsers refuse to show a PDF in a
+// sandboxed document; they run no page script under default-src 'none'.
+func runArtifactInlineCSP(mediaType string) string {
+	const base = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+	if strings.EqualFold(baseMediaType(mediaType), "application/pdf") {
+		return base
+	}
+	return "sandbox; " + base
 }
 
 func isHTMLRunArtifact(artifact domain.Artifact) bool {

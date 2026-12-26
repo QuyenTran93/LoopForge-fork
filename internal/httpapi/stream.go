@@ -361,8 +361,8 @@ func (h *streamHandlers) prepareClarifyRepo(ctx context.Context, repo domain.Rep
 			return cacheDir, true, ""
 		}
 		detail := stripGitCLINoise(err.Error())
-		if lang == locale.English && locale.ContainsHan(detail) {
-			detail = englishErrorMessage(detail, 400)
+		if lang.IsEnglish() && locale.ContainsHan(detail) {
+			detail = localizedErrorMessage(lang, detail, 400)
 		}
 		return "", false, lang.Text("仓库代码拉取失败：", "Could not fetch repository code. ") + detail
 	}
@@ -758,7 +758,7 @@ func (h *streamHandlers) executeClarify(ctx context.Context, issue domain.Issue,
 	emit("open", map[string]any{"repository": repoInfo, "model": modelID, "sessionId": sessionID})
 	emitStatus("正在分析需求…", "Analyzing the work item…")
 	emitModelThought := func(event string, payload any) {
-		if lang == locale.English {
+		if lang.IsEnglish() {
 			if thought, ok := payload.(map[string]string); ok && thought["kind"] == "thinking" && locale.ContainsHan(thought["text"]) {
 				return
 			}

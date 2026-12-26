@@ -553,7 +553,7 @@ func rewriteDevServerCookie(raw, prefix string) string {
 var devServerPortError = regexp.MustCompile(`^端口 ([0-9]+) (上没有正在监听的开发服务器|的开发服务器响应超时)$`)
 
 func devServerErrorMessage(lang locale.Language, message string, status int) string {
-	if lang != locale.English {
+	if !lang.IsEnglish() {
 		return message
 	}
 	if message == errRunnerPreviewBusy.Error() {
@@ -571,7 +571,7 @@ func devServerErrorMessage(lang locale.Language, message string, status int) str
 	if directory, ok := strings.CutPrefix(message, "目录下没有 index.html："); ok {
 		return "No index.html in directory: " + directory
 	}
-	return englishErrorMessage(message, status)
+	return localizedErrorMessage(lang, message, status)
 }
 
 func devServerFail(c *gin.Context, status int, message string, retry bool) {

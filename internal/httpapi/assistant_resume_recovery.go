@@ -95,7 +95,7 @@ func formatAssistantHistoryForPrompt(messages []assistantMessage, maxRunes, maxM
 	kept, omitted := fitAssistantHistoryForPrompt(messages, maxRunes, maxMessageRunes)
 	history, _ := json.Marshal(kept)
 	if omitted > 0 {
-		if len(lang) > 0 && lang[0] == locale.English {
+		if len(lang) > 0 && lang[0].IsEnglish() {
 			return fmt.Sprintf("Earlier messages omitted to fit context: %d. Continue from the recent messages and current workspace.\n", omitted) + string(history)
 		}
 		return fmt.Sprintf("（为避免超出模型上下文上限，已省略更早的 %d 条历史消息；以下为最近对话，请基于最新内容和工作区实际状态继续。）\n", omitted) + string(history)

@@ -94,7 +94,7 @@ func (h issuesHandlers) submitIssueClarification(c *gin.Context, issue domain.Is
 		return
 	}
 	lang := locale.Request(c.Request)
-	issue.Clarification.Language = string(lang)
+	issue.Clarification.Language = string(lang.Content())
 	issue, err := applyClarificationSubmission(issue, request)
 	if err != nil {
 		respond(c, err)
@@ -113,7 +113,7 @@ func (h issuesHandlers) submitIssueClarification(c *gin.Context, issue domain.Is
 			if err := h.sync.WriteBackClarification(h.repo, issue, body); err != nil {
 				assessment.WriteBackStatus = "failed"
 				assessment.WriteBackError = err.Error()
-				if lang == locale.English {
+				if lang.IsEnglish() {
 					assessment.WriteBackError = englishErrorMessage(err.Error(), http.StatusBadGateway)
 				}
 			} else {
@@ -356,7 +356,7 @@ func (h issuesHandlers) dispatchIssueRoute(c *gin.Context, issue domain.Issue) {
 		triggerUserID = current.ID
 	}
 	req := dispatchRequest{
-		Language: string(locale.Request(c.Request)),
+		Language: string(locale.Request(c.Request).Content()),
 		IssueID:  issue.ID, WorkflowID: request.WorkflowID, Rerun: request.Rerun, TriggerUserID: triggerUserID,
 		Clarification:  request.Clarification,
 		WorkspaceRunID: dispatchConversationWorkspace(h.deps, c.Request, triggerUserID, issue.ProjectID),

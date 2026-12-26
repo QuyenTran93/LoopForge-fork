@@ -46,3 +46,22 @@ func TestLocalizedCatalogRoleKeepsVerificationAndCommand(t *testing.T) {
 		t.Fatalf("the English projection modified the stored verification: %+v", original.Verification)
 	}
 }
+
+func TestVietnameseTemplateShowsVietnameseNamesButKeepsEnglishPrompts(t *testing.T) {
+	workflow := WorkflowDefinition{
+		ID: "built-in", Name: "SOP 运行", Generic: true,
+		Nodes: []WorkflowNode{{ID: "browser", Name: "Agent 浏览器", TaskPrompt: "补充信息，重跑当前节点"}},
+	}
+	english := workflow.LocalizedTemplate(locale.English)
+	vietnamese := workflow.LocalizedTemplate(locale.Vietnamese)
+	if vietnamese.Nodes[0].TaskPrompt != english.Nodes[0].TaskPrompt {
+		t.Fatalf("vi prompt = %q, want the English prompt %q", vietnamese.Nodes[0].TaskPrompt, english.Nodes[0].TaskPrompt)
+	}
+	if vietnamese.Name == workflow.Name || locale.ContainsHan(vietnamese.Name) || locale.ContainsHan(vietnamese.Nodes[0].Name) {
+		t.Fatalf("vi template names = %q / %q", vietnamese.Name, vietnamese.Nodes[0].Name)
+	}
+	role := AgentDefinition{ID: "browser-role", Name: "Agent 浏览器", Prompt: "补充信息，重跑当前节点"}
+	if got, want := role.LocalizedTemplateRole(locale.Vietnamese).Prompt, role.LocalizedTemplateRole(locale.English).Prompt; got != want {
+		t.Fatalf("vi role prompt = %q, want %q", got, want)
+	}
+}

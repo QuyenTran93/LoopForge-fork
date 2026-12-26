@@ -362,7 +362,7 @@ func (h *catalogHandlers) agents(c *gin.Context) {
 			}
 			agents = filterAgentsForProject(agents, projectID)
 		}
-		if lang == locale.English {
+		if lang.IsEnglish() {
 			localized := make([]domain.AgentDefinition, len(agents))
 			for i, agent := range agents {
 				if isBuiltInTemplateAgent(agent) {

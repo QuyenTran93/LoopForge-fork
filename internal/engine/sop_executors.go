@@ -286,7 +286,7 @@ func (e *Engine) planSOPExecutorSteps(wf domain.WorkflowDefinition, ec domain.Te
 					requirement.CredentialSource = access.credentialSource(ex.Kind)
 				}
 				roleName := role.Name
-				if lang == locale.English && (wf.Generic || wf.ID == BaselineAlignWorkflowID || roleIDs[role.ID]) {
+				if lang.IsEnglish() && (wf.Generic || wf.ID == BaselineAlignWorkflowID || roleIDs[role.ID]) {
 					roleName = role.LocalizedTemplateRole(lang).Name
 				}
 				steps[index].Role, steps[index].Executor = roleName, &requirement

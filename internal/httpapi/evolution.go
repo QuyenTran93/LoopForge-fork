@@ -384,7 +384,7 @@ func (h *evolutionHandlers) diagnose(c *gin.Context) {
 	days := evoWindowDays(strconv.Itoa(req.Days))
 	runs := h.loadWindowRuns(req.ProjectID, days, evoMaxDiagnoseRuns)
 	input := h.diagnoseInput(req.ProjectID, days, runs, h.repo.EvoLevel)
-	input.Language = locale.Request(c.Request)
+	input.Language = locale.Request(c.Request).Content()
 	found := evolution.Diagnose(input)
 	saved := make([]domain.EvoFinding, 0, len(found))
 	keep := map[string]bool{}
@@ -742,7 +742,7 @@ func (h *evolutionHandlers) createProposal(c *gin.Context) {
 		AssetID:     asset.ID,
 		AssetName:   asset.Name,
 		Title:       lang.Text("正在生成改进提案…", "Generating an improvement proposal…"),
-		Language:    string(lang),
+		Language:    string(lang.Content()),
 		BaseContent: asset.Content,
 		BaseHash:    domain.ContentHash(asset.Content),
 		Status:      domain.EvoProposalDrafting,

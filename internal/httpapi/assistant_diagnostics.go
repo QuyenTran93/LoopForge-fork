@@ -546,7 +546,7 @@ func (h *assistantHandlers) generationDiagnostics(c *gin.Context) {
 			report = l.diagnostics()
 		}
 	}
-	if lang := locale.Request(c.Request); lang == locale.English {
+	if lang := locale.Request(c.Request); lang.IsEnglish() {
 		report.Timeline = englishDiagnosticTimeline(report.Timeline)
 		if report.Failure != nil {
 			failure := localizeAssistantFailure(lang, *report.Failure)

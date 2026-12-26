@@ -78,7 +78,7 @@ func (h *scheduleHandlers) scheduleJobs(c *gin.Context) {
 		if flags.PromotePrerequisites == nil && existingJob.ID != "" {
 			job.PromotePrerequisites = existingJob.PromotePrerequisites
 		}
-		job.Language = string(locale.Request(c.Request))
+		job.Language = string(locale.Request(c.Request).Content())
 		if job.ProjectID == "" {
 			job.ProjectID = "platform"
 		}

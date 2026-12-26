@@ -5,7 +5,10 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { checkValue, checkEnValue } from "./i18n-vi-check.mjs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { checkValue, checkEnValue, checkCatalogs } from "./i18n-vi-check.mjs";
 
 function types(issues) {
   return issues.map((i) => i.type);
@@ -599,5 +602,24 @@ describe("i18n-en-check quality gate", () => {
   it("passes clean product English", () => {
     assert.deepEqual(checkEnValue("连接 GitHub", "Connect GitHub"), []);
     assert.deepEqual(checkEnValue("%s 项", "%s items"), []);
+  });
+});
+
+describe("Go message catalog", () => {
+  it("checks vi and en catalog files", () => {
+    const repo = mkdtempSync(join(tmpdir(), "lf-vi-catalog-"));
+    try {
+      for (const lang of ["vi", "en"]) mkdirSync(join(repo, "internal/locale/catalog", lang), { recursive: true });
+      writeFileSync(join(repo, "internal/locale/catalog/vi/core.json"), JSON.stringify({ "保存": "Lưu", "运行 %s 已取消": "Lần chạy đã hủy", "取消": "取消" }));
+      writeFileSync(join(repo, "internal/locale/catalog/en/core.json"), JSON.stringify({ "保存": "Save", "共 %s 项": "items" }));
+      const errors = checkCatalogs(repo);
+      const found = errors.map((e) => `${e.key}|${e.type}`);
+      assert.ok(found.includes("[catalog vi/core.json] 运行 %s 已取消|placeholder"), found.join("\n"));
+      assert.ok(found.includes("[catalog vi/core.json] 取消|han"), found.join("\n"));
+      assert.ok(found.includes("[catalog en/core.json] 共 %s 项|placeholder"), found.join("\n"));
+      assert.ok(!found.some((f) => f.includes("] 保存|")), found.join("\n"));
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
 });

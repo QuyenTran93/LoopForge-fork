@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -354,5 +355,151 @@ func TestSavedAssistantSessionTranslatesReasoningNote(t *testing.T) {
 	stored, _ := h.repo.AssistantSession(owner.ID, id)
 	if !strings.Contains(stored.Messages[1].Activity[0].Text, reasoningNote) {
 		t.Fatalf("stored transcript changed: %+v", stored.Messages[1].Activity)
+	}
+}
+
+// A reader who opened a saved session in English or Vietnamese sends the next
+// turn on the transcript they read; the server matches and stores it with the
+// Chinese reasoning note.
+func TestAssistantTurnAfterTranslatedSessionRestoresReasoningNote(t *testing.T) {
+	for _, lang := range []string{"zh", "en", "vi"} {
+		t.Run(lang, func(t *testing.T) {
+			h, owner := workbenchFixture(t)
+			h.generate = func(context.Context, string, domain.User) (string, error) {
+				return `{"message":"回复","drafts":[]}`, nil
+			}
+			id := "reasoning-note-turn"
+			session := domain.AssistantSession{ID: id, ProjectID: "workbench", Messages: []domain.AssistantMessage{
+				{Role: "user", Content: "hi", CreatedAt: time.Now().UTC()},
+				{Role: "assistant", Content: "答复", Activity: []domain.AssistantActivityEvent{{Kind: "thinking", Text: "想法\n\n" + reasoningNote}}, CreatedAt: time.Now().UTC()},
+			}}
+			if err := h.repo.PutAssistantSession(owner.ID, session); err != nil {
+				t.Fatal(err)
+			}
+			c, rec := workbenchContext(owner, http.MethodGet, "/api/assistant/sessions/"+id, bytes.NewBuffer(nil))
+			c.Request.Header.Set("X-LoopForge-Language", lang)
+			c.Params = gin.Params{{Key: "id", Value: id}}
+			h.session(c)
+			var opened domain.AssistantSession
+			if err := json.Unmarshal(rec.Body.Bytes(), &opened); err != nil || rec.Code != http.StatusOK {
+				t.Fatalf("open: %d %s", rec.Code, rec.Body.String())
+			}
+			if !strings.Contains(opened.Messages[1].Activity[0].Text, reasoningNoteTranslations[lang]) {
+				t.Fatalf("opened transcript = %+v", opened.Messages[1].Activity)
+			}
+			messages := append(opened.Messages, domain.AssistantMessage{Role: "user", Content: "继续"})
+			body, err := json.Marshal(gin.H{"projectId": "workbench", "sessionId": id, "clientRequestId": "next-" + lang, "messages": messages})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, rec = workbenchContext(owner, http.MethodPost, "/api/assistant/generations", bytes.NewBuffer(body))
+			c.Request.Header.Set("X-LoopForge-Language", lang)
+			h.startGeneration(c)
+			if rec.Code != http.StatusAccepted {
+				t.Fatalf("send: %d %s", rec.Code, rec.Body.String())
+			}
+			stored := waitForCompletedGeneration(t, h, owner.ID, id)
+			if len(stored.Messages) < 3 || stored.Messages[1].Activity[0].Text != "想法\n\n"+reasoningNote {
+				t.Fatalf("stored transcript = %+v", stored.Messages)
+			}
+		})
+	}
+}
+
+// User messages are left as typed, even when they quote a translated note.
+func TestRestoreTranscriptNotesKeepsUserMessages(t *testing.T) {
+	typed := "why " + reasoningNoteTranslations["en"]
+	messages := []domain.AssistantMessage{{Role: "user", Content: typed}}
+	if got := restoreTranscriptNotes(messages); got[0].Content != typed {
+		t.Fatalf("user message changed: %q", got[0].Content)
+	}
+}
+
+// Short suffix and infix patterns do not rewrite part of a node error or a
+// deferral reason written by a tool or an agent; exact and anchored platform
+// copy is still translated.
+func TestRunViewKeepsFreeTextErrorsAsWritten(t *testing.T) {
+	now := time.Now().UTC()
+	run := i18nRunFixture(now)
+	run.Nodes["build"].Error = "登录页面 已完成"
+	run.Deferral = &domain.RunDeferral{NodeID: "build", Reason: "All tests completed", At: now}
+	for _, lang := range []locale.Language{locale.English, locale.Vietnamese} {
+		got := localizeRunNodes(run, lang)
+		if got.Nodes["build"].Error != "登录页面 已完成" {
+			t.Errorf("%s error = %q", lang, got.Nodes["build"].Error)
+		}
+		if got.Deferral.Reason != "All tests completed" {
+			t.Errorf("%s deferral = %q", lang, got.Deferral.Reason)
+		}
+	}
+	run.Nodes["build"].Error = "流水线已取消"
+	if got := localizeRunNodes(run, locale.Vietnamese); got.Nodes["build"].Error == "流水线已取消" {
+		t.Errorf("vi exact error not translated: %q", got.Nodes["build"].Error)
+	}
+}
+
+// Older runs carry no recovery state; it is inferred from the stored Chinese
+// or English text before that text is translated for the reader.
+func TestRunViewInfersRecoveryStateBeforeTranslating(t *testing.T) {
+	now := time.Now().UTC()
+	cases := []struct {
+		name string
+		node domain.NodeRun
+		want string
+	}{
+		{"retry", domain.NodeRun{NodeID: "build", Status: "waiting_approval", Activity: "对话轮次用尽，等待确认是否重试"}, domain.RunRecoveryRetryDecision},
+		{"missing", domain.NodeRun{NodeID: "build", Status: "failed", Error: "未收到 submit_gate_result"}, domain.RunRecoveryMissingResult},
+	}
+	for _, tc := range cases {
+		for _, lang := range []locale.Language{locale.Chinese, locale.English, locale.Vietnamese} {
+			run := i18nRunFixture(now)
+			node := tc.node
+			run.Nodes = map[string]*domain.NodeRun{"build": &node}
+			got := publicRun(localizeRunNodes(run, lang), false).Nodes["build"]
+			if got.RecoveryState != tc.want {
+				t.Errorf("%s/%s recoveryState = %q, want %q", tc.name, lang, got.RecoveryState, tc.want)
+			}
+			if node.RecoveryState != "" {
+				t.Fatalf("stored node changed: %+v", node)
+			}
+		}
+	}
+}
+
+// Every reason a schedule stores for a stuck prerequisite (in Chinese for zh
+// jobs, in English for en jobs, and the English-only execution block reasons)
+// is shown in the reader's language.
+func TestScheduleStuckPrerequisiteReasonsHaveTranslations(t *testing.T) {
+	reasons := [][2]string{
+		{"前置需求已阻塞", "prerequisite is blocked"},
+		{"前置需求已取消", domain.FrontierStuckCancelled},
+		{"前置需求已被自动化忽略", "prerequisite is ignored by automation"},
+		{"前置需求不使用 LOOP（sopMode=none）", "prerequisite does not use LOOP (sopMode=none)"},
+		{"前置需求已锁定或已关闭", "prerequisite is locked or closed"},
+		{"前置需求没有可用的 LOOP", "no LOOP resolves for the prerequisite"},
+		{"前置需求已有 LOOP 任务（运行中、失败或等待审批）", "prerequisite already has a LOOP task (running, failed or waiting for approval)"},
+		{"本次执行已达到单次最多触发数（maxDispatch）", "maxDispatch reached in this execution"},
+		{"仓库基线冲突，暂停自动触发", "repository baseline is blocked"},
+	}
+	for _, r := range reasons {
+		for _, stored := range r {
+			blockers := []domain.ScheduleJobBlocker{{Kind: "other", Reason: "x", Stuck: []domain.ScheduleBlockerStuck{{IssueID: "p", Reason: stored}}}}
+			if en := localizeScheduleBlockers(blockers, locale.English)[0].Stuck[0].Reason; en != r[1] {
+				t.Errorf("en %q = %q, want %q", stored, en, r[1])
+			}
+			if vi := localizeScheduleBlockers(blockers, locale.Vietnamese)[0].Stuck[0].Reason; vi == r[0] || vi == r[1] {
+				t.Errorf("vi %q not translated", stored)
+			}
+		}
+	}
+	for _, issue := range []domain.Issue{{Status: "closed", CloseSource: "external"}} {
+		reason := issue.ExecutionBlockedReason()
+		if reason == "" {
+			t.Fatal("fixture issue is not blocked")
+		}
+		blockers := []domain.ScheduleJobBlocker{{Kind: "other", Stuck: []domain.ScheduleBlockerStuck{{IssueID: "p", Reason: reason}}}}
+		if vi := localizeScheduleBlockers(blockers, locale.Vietnamese)[0].Stuck[0].Reason; vi == reason {
+			t.Errorf("vi %q not translated", reason)
+		}
 	}
 }

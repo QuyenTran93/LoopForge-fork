@@ -160,6 +160,9 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 			return
 		}
 	}
+	// A transcript read in English or Vietnamese carries translated notes;
+	// compare and store it with the Chinese source.
+	req.Messages = restoreTranscriptNotes(req.Messages)
 	if req.Messages[len(req.Messages)-1].Role != "user" {
 		c.JSON(400, gin.H{"error": "最后一条消息必须来自用户"})
 		return

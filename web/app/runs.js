@@ -2519,7 +2519,7 @@ function runNodeForDisplay(run,node){
 function runStepStatusText(result){
   if(result?.status==='succeeded'&&result.humanOverride?.kind==='approve')return lfT('人工批准（原失败）','Approved despite failure');
   if(result?.status==='succeeded'&&result.humanOverride?.kind==='pass')return lfT('人工跳过','Skipped by operator');
-  if(result?.status==='succeeded')return /^(?:人工(?:通过|跳过)|已人工跳过|manually passed|passed by operator|skipped by operator)/i.test(result.activity||'')?lfT('人工跳过','Skipped by operator'):lfT('执行完成','Execution finished');
+  if(result?.status==='succeeded')return /^(?:人工(?:通过|跳过)|已人工跳过|manually passed|passed by operator|skipped by operator|đã cho tập lệnh qua thủ công)/i.test(result.activity||'')?lfT('人工跳过','Skipped by operator'):lfT('执行完成','Execution finished');
   if(result?.status==='waiting_approval'&&/用户暂停|paused by user/i.test(String(result.activity||'')))return lfT('已暂停','Paused');
   return statusText(result?.status)||lfT('待执行','Pending');
 }

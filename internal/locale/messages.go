@@ -251,12 +251,21 @@ const maxPatternInput = 4 << 10
 // matchPattern returns the most specific matching pattern's translation and
 // the length of its literal text.
 func matchPattern(lang Language, text string) (string, int, bool) {
+	return matchPatternWhere(lang, text, nil)
+}
+
+// matchPatternWhere is matchPattern limited to the patterns accept allows
+// (all patterns when accept is nil).
+func matchPatternWhere(lang Language, text string, accept func(catalogPattern) bool) (string, int, bool) {
 	c := catalogs[lang]
 	if c == nil || text == "" || len(text) > maxPatternInput {
 		return "", 0, false
 	}
 	for _, p := range c.patterns {
 		if p.translation == "" || len(text) < p.literal || !strings.HasPrefix(text, p.prefix) || !strings.HasSuffix(text, p.suffix) {
+			continue
+		}
+		if accept != nil && !accept(p) {
 			continue
 		}
 		if m := p.re.FindStringSubmatch(text); m != nil {
@@ -272,8 +281,12 @@ func matchPattern(lang Language, text string) (string, int, bool) {
 // another message ("子 LOOP %s 已完成，交接 %d 个产物") as a value.
 // english reports that the English translation should be used instead.
 func vietnamesePattern(text string) (translated string, english bool, ok bool) {
-	vi, viLiteral, viOK := matchPattern(Vietnamese, text)
-	en, enLiteral, enOK := matchPattern(English, text)
+	return vietnamesePatternWhere(text, nil)
+}
+
+func vietnamesePatternWhere(text string, accept func(catalogPattern) bool) (translated string, english bool, ok bool) {
+	vi, viLiteral, viOK := matchPatternWhere(Vietnamese, text, accept)
+	en, enLiteral, enOK := matchPatternWhere(English, text, accept)
 	switch {
 	case enOK && (!viOK || enLiteral > viLiteral):
 		return en, true, true
@@ -334,6 +347,12 @@ func EnglishMessage(message string) (string, bool) {
 // keys in either language win over patterns, so a message English knows
 // exactly is never replaced by a broader Vietnamese pattern.
 func LocalizedMessage(lang Language, message string) (string, bool) {
+	return localizedMessage(lang, message, nil)
+}
+
+// localizedMessage is LocalizedMessage limited to the fmt patterns accept
+// allows (all patterns when accept is nil); exact keys always apply.
+func localizedMessage(lang Language, message string, accept func(catalogPattern) bool) (string, bool) {
 	switch lang {
 	case Vietnamese:
 		if translated, ok := lookupExact(Vietnamese, message); ok {
@@ -342,12 +361,16 @@ func LocalizedMessage(lang Language, message string) (string, bool) {
 		if translated, ok := lookupExact(English, message); ok {
 			return translated, true
 		}
-		if translated, _, ok := vietnamesePattern(message); ok {
+		if translated, _, ok := vietnamesePatternWhere(message, accept); ok {
 			return translated, true
 		}
 		return "", false
 	case English:
-		return Lookup(English, message)
+		if translated, ok := lookupExact(English, message); ok {
+			return translated, true
+		}
+		translated, _, ok := matchPatternWhere(English, message, accept)
+		return translated, ok
 	}
 	return "", false
 }

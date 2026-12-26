@@ -129,7 +129,7 @@ func vietnameseFromEnglish() *reverseCatalog {
 	return reverseVi
 }
 
-func (r *reverseCatalog) lookup(text string) (string, bool) {
+func (r *reverseCatalog) lookup(text string, accept func(catalogPattern) bool) (string, bool) {
 	if r == nil || text == "" {
 		return "", false
 	}
@@ -141,6 +141,9 @@ func (r *reverseCatalog) lookup(text string) (string, bool) {
 	}
 	for _, p := range r.patterns {
 		if len(text) < p.literal || !strings.HasPrefix(text, p.prefix) || !strings.HasSuffix(text, p.suffix) {
+			continue
+		}
+		if accept != nil && !accept(p.catalogPattern) {
 			continue
 		}
 		if m := p.re.FindStringSubmatch(text); m != nil {
@@ -156,14 +159,40 @@ func (r *reverseCatalog) lookup(text string) (string, bool) {
 // through the catalog. Unknown text, and any text for Chinese readers, is
 // returned unchanged.
 func (l Language) Display(text string) string {
+	return l.display(text, nil)
+}
+
+// DisplayFreeText is Display for fields that hold platform copy or someone's
+// own words, such as a node error (a tool or agent message) or a gate's
+// deferral reason. Exact catalog copy is translated; a fmt pattern applies
+// only when its literal text anchors the start of text or is long enough to
+// be platform copy, so short suffix or infix patterns such as "%s 已完成",
+// "%s completed" or "%s contains %s" do not rewrite part of free text.
+func (l Language) DisplayFreeText(text string) string {
+	return l.display(text, anchoredPattern)
+}
+
+// Free text only goes through a pattern that starts with at least
+// minFreeTextPrefix bytes of platform copy, or whose literal text totals
+// minFreeTextLiteral bytes.
+const (
+	minFreeTextPrefix  = 4
+	minFreeTextLiteral = 20
+)
+
+func anchoredPattern(p catalogPattern) bool {
+	return len(strings.TrimSpace(p.prefix)) >= minFreeTextPrefix || p.literal >= minFreeTextLiteral
+}
+
+func (l Language) display(text string, accept func(catalogPattern) bool) string {
 	if !l.IsEnglish() || strings.TrimSpace(text) == "" {
 		return text
 	}
-	if translated, ok := LocalizedMessage(l, text); ok {
+	if translated, ok := localizedMessage(l, text, accept); ok {
 		return translated
 	}
 	if l == Vietnamese {
-		if translated, ok := vietnameseFromEnglish().lookup(text); ok {
+		if translated, ok := vietnameseFromEnglish().lookup(text, accept); ok {
 			return translated
 		}
 	}

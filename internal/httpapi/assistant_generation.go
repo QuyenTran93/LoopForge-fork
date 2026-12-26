@@ -62,6 +62,9 @@ func (h *assistantHandlers) startGeneration(c *gin.Context) {
 			return
 		}
 	}
+	// A transcript read in English or Vietnamese carries translated notes;
+	// compare and store it with the Chinese source.
+	req.Messages = restoreTranscriptNotes(req.Messages)
 	if req.SessionID == "" {
 		req.SessionID = newAssistantSessionID()
 	}

@@ -18,7 +18,12 @@ import (
 // It runs before the public view clips long text, so a clipped message is
 // still matched whole. Node output is agent transcript and node feedback is
 // the reviewer's or agent's own words: only the platform's transcript notes
-// are replaced there. Nodes are copied; the stored run is not modified.
+// are replaced there. A node error and a deferral reason may be a tool's or
+// agent's own words, so only exact or anchored catalog copy is translated in
+// them (locale.DisplayFreeText). An older run infers its recovery state from
+// the stored error and activity text, so that state is fixed from the stored
+// node before the text is translated. Nodes are copied; the stored run is not
+// modified.
 // Events are translated by localizeRunEvents once the view has capped them.
 func localizeRunNodes(run domain.Run, lang locale.Language) domain.Run {
 	if !lang.IsEnglish() {
@@ -32,7 +37,9 @@ func localizeRunNodes(run domain.Run, lang locale.Language) domain.Run {
 				continue
 			}
 			cp := *n
-			cp.Error = lang.Display(cp.Error)
+			cp.RecoveryState = n.EffectiveRecoveryState()
+			cp.FailureKind = n.RecoveryKind()
+			cp.Error = lang.DisplayFreeText(cp.Error)
 			cp.Activity = lang.Display(cp.Activity)
 			cp.SkipReason = lang.Display(cp.SkipReason)
 			cp.Feedback = lang.Transcript(cp.Feedback)
@@ -44,7 +51,7 @@ func localizeRunNodes(run domain.Run, lang locale.Language) domain.Run {
 	}
 	if run.Deferral != nil {
 		deferral := *run.Deferral
-		deferral.Reason = lang.Display(deferral.Reason)
+		deferral.Reason = lang.DisplayFreeText(deferral.Reason)
 		run.Deferral = &deferral
 	}
 	return run
@@ -143,21 +150,33 @@ func localizeScheduleBlockers(blockers []domain.ScheduleJobBlocker, lang locale.
 
 // restoreTranscriptNotes returns messages with the platform's transcript
 // notes back in their Chinese source, so a client saving a transcript it read
-// in English or Vietnamese does not store the translation.
+// in English or Vietnamese, or sending the next turn on it, matches and
+// stores the Chinese source. Only assistant messages carry the notes (in
+// their reply and reasoning activity); user messages are left as typed.
 func restoreTranscriptNotes(messages []domain.AssistantMessage) []domain.AssistantMessage {
-	if len(messages) == 0 {
-		return messages
-	}
-	raw, err := json.Marshal(messages)
-	if err != nil {
-		return messages
-	}
-	restored := locale.RestoreTranscriptNotes(string(raw))
-	if restored == string(raw) {
-		return messages
-	}
 	var out []domain.AssistantMessage
-	if err := json.Unmarshal([]byte(restored), &out); err != nil {
+	for i, message := range messages {
+		if message.Role != "assistant" {
+			continue
+		}
+		raw, err := json.Marshal(message)
+		if err != nil {
+			continue
+		}
+		restored := locale.RestoreTranscriptNotes(string(raw))
+		if restored == string(raw) {
+			continue
+		}
+		var cp domain.AssistantMessage
+		if err := json.Unmarshal([]byte(restored), &cp); err != nil {
+			continue
+		}
+		if out == nil {
+			out = append([]domain.AssistantMessage(nil), messages...)
+		}
+		out[i] = cp
+	}
+	if out == nil {
 		return messages
 	}
 	return out

@@ -464,6 +464,12 @@ test("loopRunStatusLabel recognizes English and Chinese manually passed script s
   ).toBe("Skipped manually");
   expect(
     loopRunStatusLabel(
+      { status: "succeeded", activity: "Đã cho tập lệnh qua thủ công để tiếp tục các bước sau" },
+      { step: true },
+    ),
+  ).toBe("Skipped manually");
+  expect(
+    loopRunStatusLabel(
       { status: "succeeded", activity: "Step completed" },
       { step: true },
     ),

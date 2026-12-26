@@ -13,6 +13,8 @@ import (
 	"runtime/debug"
 	"strings"
 	"time"
+
+	"golang.org/x/text/language"
 )
 
 var studioReleaseVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
@@ -133,6 +135,75 @@ func injectBuildCommit(html string) string {
 	return strings.Replace(html, "</body>", label, 1)
 }
 
+// mcpSetupLanguage picks the MCP setup guide for a request: the explicit
+// X-LoopForge-Language header, then the page language cookie, then
+// Accept-Language. It returns "vi", "en" or "zh"; Chinese is the source text
+// and the fallback (agents that curl the guide send no language at all).
+// locale.Request only knows zh/en, so the Vietnamese choice lives here until
+// the backend learns vi.
+func mcpSetupLanguage(r *http.Request) string {
+	pick := func(value string, allowed ...string) string {
+		value = strings.ToLower(strings.TrimSpace(value))
+		for _, lang := range allowed {
+			if value == lang {
+				return lang
+			}
+		}
+		return ""
+	}
+	if lang := pick(r.Header.Get("X-LoopForge-Language"), "vi", "en", "zh"); lang != "" {
+		return lang
+	}
+	if c, err := r.Cookie("loopforge_ui_lang"); err == nil {
+		if lang := pick(c.Value, "vi", "en"); lang != "" {
+			return lang
+		}
+	}
+	if c, err := r.Cookie("loopforge_lang"); err == nil {
+		if lang := pick(c.Value, "en", "zh"); lang != "" {
+			return lang
+		}
+	}
+	tags, _, err := language.ParseAcceptLanguage(r.Header.Get("Accept-Language"))
+	if err == nil {
+		for _, tag := range tags {
+			base, _, _ := tag.Raw()
+			switch base.String() {
+			case "mul", "und":
+				continue
+			case "vi", "en":
+				return base.String()
+			default:
+				return "zh"
+			}
+		}
+	}
+	return "zh"
+}
+
+// serveMCPSetup answers /mcp-setup.txt in the request language. mcp-setup.txt
+// stays the Chinese original; mcp-setup.<lang>.txt are its translations.
+func serveMCPSetup(static fs.FS, w http.ResponseWriter, r *http.Request) bool {
+	name := "mcp-setup.txt"
+	if lang := mcpSetupLanguage(r); lang != "zh" {
+		if _, err := fs.Stat(static, "mcp-setup."+lang+".txt"); err == nil {
+			name = "mcp-setup." + lang + ".txt"
+		}
+	}
+	raw, err := fs.ReadFile(static, name)
+	if err != nil {
+		return false
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Vary", "Accept-Language, Cookie, X-LoopForge-Language")
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(raw)
+	}
+	return true
+}
+
 func studioFileServer(static fs.FS) http.Handler {
 	const chatPath = "/chatbot/"
 	files := http.FileServer(http.FS(static))
@@ -153,6 +224,9 @@ func studioFileServer(static fs.FS) http.Handler {
 				}
 			}
 			nativeFiles.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == "/mcp-setup.txt" && serveMCPSetup(static, w, r) {
 			return
 		}
 		if r.URL.Path == "/login.html" {

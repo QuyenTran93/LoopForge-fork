@@ -1,0 +1,137 @@
+# LoopForge MCP — Install / Initialize / Verify
+
+Access keys are under "Settings → Access keys" in this LoopForge instance.
+
+**Applies to**: Cursor, Claude Code, CodeBuddy, Codex. Pick the matching configuration for the agent that is running; do not ask the user which client they use.
+
+**Goal**: connect LoopForge to the current client as a Streamable HTTP MCP server named `agentflow`, and confirm it returns the tool list.
+
+**Safety rules**:
+
+- The user prompt already provides ENDPOINT and API_TOKEN. Use them directly; do not ask the user to paste them again.
+- Read and back up the existing configuration first. Only add or update `agentflow`; never overwrite other settings or MCP servers.
+- Write API_TOKEN only to the user-level MCP configuration, never to a project repository, a log or the final reply.
+- After the change, check the configuration: no placeholders such as `<API_TOKEN>` or `<ENDPOINT>` may remain.
+
+## Variables (change only these)
+
+| Variable | Value |
+|------|----|
+| `API_TOKEN` | `<API_TOKEN>` |
+| `ENDPOINT` | `<ENDPOINT>` |
+
+## Install and initialize
+
+Identify the current client first, then follow its section. On Windows, `~` in a path means `%USERPROFILE%`.
+
+### Cursor
+
+Configuration file: `~/.cursor/mcp.json`
+
+1. If the file exists, create a timestamped backup first.
+2. Keep every field of the existing JSON and merge the `agentflow` entry below into `mcpServers`:
+
+```json
+{
+  "mcpServers": {
+    "agentflow": {
+      "url": "<ENDPOINT>",
+      "headers": {
+        "Authorization": "Bearer <API_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+3. Validate the JSON syntax and confirm in Cursor's MCP settings page that `agentflow` is enabled.
+
+### Claude Code
+
+Prefer the official CLI; do not overwrite `~/.claude.json` by hand:
+
+```bash
+claude mcp add --transport http --scope user agentflow "<ENDPOINT>" \
+  --header "Authorization: Bearer <API_TOKEN>"
+```
+
+If a server with the same name already exists, read the current configuration first, then update only `agentflow`. When done, run:
+
+```bash
+claude mcp get agentflow
+claude mcp list
+```
+
+### CodeBuddy
+
+In the CodeBuddy IDE, open the user configuration from the MCP settings page. With CodeBuddy Code, update the first existing file in this order: `~/.codebuddy/.mcp.json`, `~/.codebuddy/mcp.json`, `~/.codebuddy.json`. For a first-time setup use `~/.codebuddy/.mcp.json`.
+
+1. If the file exists, create a timestamped backup first.
+2. Keep every field of the existing JSON and merge the `agentflow` entry below into `mcpServers`:
+
+```json
+{
+  "mcpServers": {
+    "agentflow": {
+      "url": "<ENDPOINT>",
+      "headers": {
+        "Authorization": "Bearer <API_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+3. Validate the JSON syntax and confirm in CodeBuddy's MCP settings page that `agentflow` is enabled.
+
+### Codex
+
+Configuration file: `~/.codex/config.toml`
+
+1. If the file exists, create a timestamped backup first.
+2. Keep the existing TOML configuration and other MCP servers; only add or update this section:
+
+```toml
+[mcp_servers.agentflow]
+url = "<ENDPOINT>"
+http_headers = { Authorization = "Bearer <API_TOKEN>" }
+```
+
+3. Validate the TOML syntax and run:
+
+```bash
+codex mcp list
+```
+
+## Common connectivity check
+
+After configuring the client, use the request below to verify that LoopForge returns the MCP tool list:
+
+```bash
+API_TOKEN="<API_TOKEN>"
+ENDPOINT="<ENDPOINT>"
+
+curl -sS "$ENDPOINT" \
+  -H "Authorization: Bearer $API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+```
+
+The setup succeeds only if the response contains a non-empty `tools` list. If the client is running, restart it or reload MCP, then check the tool list again.
+
+## Troubleshooting
+
+- **401 / token invalid**: make sure the Authorization header is `Bearer <API_TOKEN>` and the key has no extra quotes, spaces or line breaks. If it still fails, revoke the old key under "Settings → Access keys" and create a new one.
+- **404 / cannot connect**: make sure ENDPOINT is the full `/mcp` URL, and do not append `/mcp` twice.
+- **Client shows no tools**: check the configuration file syntax, the configuration scope and the server name; restart the client and try again.
+- **Existing configuration lost**: restore it from the timestamped backup right away, then redo the "merge only agentflow" step.
+- **Command not found**: first confirm the client is installed, then use that client's official installation method; do not install unrelated software.
+
+## Report
+
+When finished, report only this to the user:
+
+> Client | Configuration file changed or CLI scope | Original configuration kept | tools/list succeeded | Restart needed
+
+Mask the token; never print its full value in the final reply.

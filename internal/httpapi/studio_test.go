@@ -410,3 +410,65 @@ func TestStudioStampsBuildDate(t *testing.T) {
 		t.Fatalf("missing build date: %s", got)
 	}
 }
+
+func TestStudioServesMCPSetupInRequestLanguage(t *testing.T) {
+	static := fstest.MapFS{
+		"mcp-setup.txt":    {Data: []byte("# LoopForge MCP — 安装")},
+		"mcp-setup.en.txt": {Data: []byte("# LoopForge MCP — Install")},
+		"mcp-setup.vi.txt": {Data: []byte("# LoopForge MCP — Cài đặt")},
+	}
+	h := studioFileServer(static)
+	cases := []struct {
+		name    string
+		prepare func(*http.Request)
+		want    string
+	}{
+		{"no language falls back to Chinese", func(*http.Request) {}, "安装"},
+		{"header vi", func(r *http.Request) { r.Header.Set("X-LoopForge-Language", "vi") }, "Cài đặt"},
+		{"header en", func(r *http.Request) { r.Header.Set("X-LoopForge-Language", "en") }, "Install"},
+		{"header zh wins over cookie", func(r *http.Request) {
+			r.Header.Set("X-LoopForge-Language", "zh")
+			r.AddCookie(&http.Cookie{Name: "loopforge_ui_lang", Value: "vi"})
+		}, "安装"},
+		{"page cookie vi beats server cookie en", func(r *http.Request) {
+			r.AddCookie(&http.Cookie{Name: "loopforge_lang", Value: "en"})
+			r.AddCookie(&http.Cookie{Name: "loopforge_ui_lang", Value: "vi"})
+		}, "Cài đặt"},
+		{"server cookie en", func(r *http.Request) { r.AddCookie(&http.Cookie{Name: "loopforge_lang", Value: "en"}) }, "Install"},
+		{"accept-language vi", func(r *http.Request) { r.Header.Set("Accept-Language", "vi-VN,vi;q=0.9,en;q=0.8") }, "Cài đặt"},
+		{"accept-language en", func(r *http.Request) { r.Header.Set("Accept-Language", "en-US") }, "Install"},
+		{"accept-language zh", func(r *http.Request) { r.Header.Set("Accept-Language", "zh-CN,en;q=0.5") }, "安装"},
+		{"unknown accept-language falls back to Chinese", func(r *http.Request) { r.Header.Set("Accept-Language", "fr-FR") }, "安装"},
+		{"unknown header value is ignored", func(r *http.Request) {
+			r.Header.Set("X-LoopForge-Language", "fr")
+			r.Header.Set("Accept-Language", "en")
+		}, "Install"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/mcp-setup.txt", nil)
+			tc.prepare(req)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.want) {
+				t.Fatalf("status=%d body=%q, want %q", rec.Code, rec.Body.String(), tc.want)
+			}
+			if ct := rec.Header().Get("Content-Type"); ct != "text/plain; charset=utf-8" {
+				t.Fatalf("content type %q", ct)
+			}
+			if !strings.Contains(rec.Header().Get("Vary"), "Accept-Language") {
+				t.Fatalf("language variants must not share a cache entry: %q", rec.Header().Get("Vary"))
+			}
+		})
+	}
+
+	// A bundle without a translation still serves the Chinese guide.
+	delete(static, "mcp-setup.vi.txt")
+	req := httptest.NewRequest(http.MethodGet, "/mcp-setup.txt", nil)
+	req.Header.Set("X-LoopForge-Language", "vi")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), "安装") {
+		t.Fatalf("missing translation must fall back to Chinese: %q", rec.Body.String())
+	}
+}

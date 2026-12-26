@@ -150,7 +150,10 @@ func cors() gin.HandlerFunc {
 	}
 }
 
-func securityHeaders() gin.HandlerFunc {
+// securityHeaders sets the platform's response headers. frameSources, when
+// given, returns extra hosts the platform's pages may frame: the dedicated
+// preview host the run preview pane shows previews from.
+func securityHeaders(frameSources ...func() string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("X-Content-Type-Options", "nosniff")
 		c.Header("Referrer-Policy", "strict-origin-when-cross-origin")
@@ -167,7 +170,8 @@ func securityHeaders() gin.HandlerFunc {
 			// Give only the isolated preview document an inline-script policy.
 			csp = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https: http:; font-src data: https:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'"
 		}
-		if path == "/vscode.html" || strings.HasPrefix(path, "/vscode-web/") || strings.HasPrefix(path, "/extensions/") {
+		vscode := path == "/vscode.html" || strings.HasPrefix(path, "/vscode-web/") || strings.HasPrefix(path, "/extensions/")
+		if vscode {
 			// Real vscode-web workbench + extension-host iframe, same-origin only.
 			frameOptions = "SAMEORIGIN"
 			scriptSrc := "'self' 'unsafe-eval' 'wasm-unsafe-eval' blob:"
@@ -175,6 +179,10 @@ func securityHeaders() gin.HandlerFunc {
 				scriptSrc += " 'unsafe-inline'"
 			}
 			csp = "default-src 'self'; script-src " + scriptSrc + "; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; child-src 'self' blob:; frame-src 'self' blob:; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'"
+		}
+		if !vscode {
+			// The app and the chat panel host the run preview pane.
+			csp = withFrameSources(csp, frameSources)
 		}
 		c.Header("X-Frame-Options", frameOptions)
 		c.Header("Content-Security-Policy", csp)
@@ -189,6 +197,31 @@ func securityHeaders() gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// withFrameSources appends the extra frame sources to the policy's
+// frame-src directive.
+func withFrameSources(csp string, sources []func() string) string {
+	var extra []string
+	for _, source := range sources {
+		if source == nil {
+			continue
+		}
+		if v := strings.TrimSpace(source()); v != "" && !strings.ContainsAny(v, " ;,'\"") {
+			extra = append(extra, v)
+		}
+	}
+	if len(extra) == 0 {
+		return csp
+	}
+	parts := strings.Split(csp, "; ")
+	for i, part := range parts {
+		if strings.HasPrefix(part, "frame-src ") {
+			parts[i] = part + " " + strings.Join(extra, " ")
+			return strings.Join(parts, "; ")
+		}
+	}
+	return csp
 }
 
 type gzipWriter struct {

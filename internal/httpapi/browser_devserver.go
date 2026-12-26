@@ -43,26 +43,52 @@ const (
 var devServerRunIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 
 func devServerPrefix(runID string, port int) string {
-	return devServerPathPrefix + runID + "/" + strconv.Itoa(port)
+	return devServerTokenPrefix(runID, "", port)
 }
+
+// devServerTokenPrefix is the path prefix of a page served under a token
+// (see browser_devserver_token.go); token may be empty.
+func devServerTokenPrefix(runID, token string, port int) string {
+	return devServerPathPrefix + devServerRunSegment(runID, token) + "/" + strconv.Itoa(port)
+}
+
+// devServerPath is a parsed /devpreview/{runID}[~{token}]/{port}/{rest}.
+type devServerPath struct {
+	runID, token string
+	port         int
+	rest         string
+	slash        bool
+}
+
+func (p devServerPath) prefix() string { return devServerTokenPrefix(p.runID, p.token, p.port) }
 
 // parseDevServerPath splits /devpreview/{runID}/{port}/{rest}. rest keeps its
 // escaping; slash reports whether anything, even "/", follows the port.
 func parseDevServerPath(escaped string) (runID string, port int, rest string, slash, ok bool) {
+	p, ok := parseDevServerTokenPath(escaped)
+	return p.runID, p.port, p.rest, p.slash, ok
+}
+
+// parseDevServerTokenPath is parseDevServerPath keeping the path token.
+func parseDevServerTokenPath(escaped string) (devServerPath, bool) {
 	tail, found := strings.CutPrefix(escaped, devServerPathPrefix)
 	if !found {
-		return "", 0, "", false, false
+		return devServerPath{}, false
 	}
-	runID, tail, found = strings.Cut(tail, "/")
-	if !found || !devServerRunIDPattern.MatchString(runID) {
-		return "", 0, "", false, false
+	segment, tail, found := strings.Cut(tail, "/")
+	if !found {
+		return devServerPath{}, false
+	}
+	runID, token, ok := splitDevServerRunSegment(segment)
+	if !ok {
+		return devServerPath{}, false
 	}
 	rawPort, rest, slash := strings.Cut(tail, "/")
 	port, err := strconv.Atoi(rawPort)
 	if err != nil || port <= 0 || port > 65535 || strconv.Itoa(port) != rawPort {
-		return "", 0, "", false, false
+		return devServerPath{}, false
 	}
-	return runID, port, rest, slash, true
+	return devServerPath{runID: runID, token: token, port: port, rest: rest, slash: slash}, true
 }
 
 // devServerHost runs before routing, like the build preview host: it serves
@@ -70,23 +96,30 @@ func parseDevServerPath(escaped string) (runID string, port int, rest string, sl
 func (h *browserHandlers) devServerHost() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		r := c.Request
-		if runID, file, ok := parseDevFilePath(r.URL.Path); ok {
-			h.serveDevFile(c, runID, file)
+		if runID, token, file, ok := parseDevFileTokenPath(r.URL.Path); ok {
+			h.serveDevFile(c, runID, token, file)
 			c.Abort()
 			return
 		}
-		runID, port, rest, slash, ok := parseDevServerPath(r.URL.EscapedPath())
+		p, ok := parseDevServerTokenPath(r.URL.EscapedPath())
 		if !ok {
 			if target, stray := devServerStrayTarget(r); stray {
 				c.Redirect(http.StatusTemporaryRedirect, target)
 				c.Abort()
 				return
 			}
+			if preview.StrayFrameNavigation(r) {
+				// A sandboxed page (dev server or run preview) sent its frame
+				// to a root path without a Referer; recover it in the frame.
+				preview.WriteStrayFrameRecovery(c.Writer, r)
+				c.Abort()
+				return
+			}
 			c.Next()
 			return
 		}
-		if !slash {
-			target := devServerPrefix(runID, port) + "/"
+		if !p.slash {
+			target := p.prefix() + "/"
 			if r.URL.RawQuery != "" {
 				target += "?" + r.URL.RawQuery
 			}
@@ -94,7 +127,7 @@ func (h *browserHandlers) devServerHost() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		h.proxyDevServer(c, runID, port, "/"+rest)
+		h.proxyDevServer(c, p, "/"+p.rest)
 		c.Abort()
 	}
 }
@@ -111,7 +144,7 @@ func devServerStrayTarget(r *http.Request) (string, bool) {
 	if err != nil || ref.Host == "" {
 		return "", false
 	}
-	runID, port, _, _, ok := parseDevServerPath(ref.EscapedPath())
+	p, ok := parseDevServerTokenPath(ref.EscapedPath())
 	if !ok {
 		return "", false
 	}
@@ -125,63 +158,110 @@ func devServerStrayTarget(r *http.Request) (string, bool) {
 	default:
 		return "", false
 	}
-	target := devServerPrefix(runID, port) + r.URL.EscapedPath()
+	target := p.prefix() + r.URL.EscapedPath()
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
 	return target, true
 }
 
-func (h *browserHandlers) proxyDevServer(c *gin.Context, runID string, port int, path string) {
+func (h *browserHandlers) proxyDevServer(c *gin.Context, p devServerPath, path string) {
+	runID, port := p.runID, p.port
 	r := c.Request
 	if websocket.IsWebSocketUpgrade(r) {
 		devServerFail(c, http.StatusNotImplemented, "Real-time connections to the development server (such as hot updates) are not currently supported. Please refresh the page after modifying the code.", false)
 		return
 	}
-	run, ok := h.devServerRun(c, runID)
+	run, viaToken, ok := h.devServerRun(c, runID, p.token, devServerScope(port))
 	if !ok {
 		return
 	}
+	r = c.Request
 	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, r.Body, devServerRequestLimit))
 	if err != nil {
 		devServerFail(c, http.StatusRequestEntityTooLarge, "The request body is too large", false)
 		return
 	}
-	prefix := devServerPrefix(runID, port)
+	prefix := p.prefix()
 	target := path
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
 	req := domain.BrowserRequest{Operation: "http", HTTP: &domain.BrowserHTTPRequest{
-		Port: port, Method: r.Method, Path: target, Header: devServerRequestHeader(r, prefix, port), Body: body,
+		Port: port, Method: r.Method, Path: target, Header: devServerRequestHeader(r, prefix, port, viaToken), Body: body,
 	}}
 	res, ok := h.devServerFetch(c, run, req, "The development server is temporarily unavailable")
 	if !ok {
 		return
 	}
-	writeDevServerResponse(c, res, prefix, port)
+	writeDevServerResponse(c, res, prefix, port, path)
 }
 
 // devServerRun resolves the run of a preview request for a user who may
-// drive its workspace; otherwise it answers the request itself.
-func (h *browserHandlers) devServerRun(c *gin.Context, runID string) (domain.Run, bool) {
-	r := c.Request
-	run, ok := h.repo.RunState(runID)
+// drive its workspace; otherwise it answers the request itself. A request
+// under a valid path token acts as the user the token was issued to (the
+// sandboxed page sends no cookie); a navigation authorized by the session
+// cookie is redirected under a fresh token, so the page it loads can reach
+// its own resources. scope is the port or "file" the request is for.
+// viaToken reports that the path token, not the session cookie, authorized
+// the request: it came from the sandboxed page itself.
+func (h *browserHandlers) devServerRun(c *gin.Context, runID, token, scope string) (run domain.Run, viaToken, ok bool) {
+	run, ok = h.repo.RunState(runID)
 	if !ok {
 		devServerFail(c, http.StatusNotFound, "run not found", false)
-		return domain.Run{}, false
+		return domain.Run{}, false, false
 	}
+	r := c.Request
+	if devServerTopLevel(r) {
+		// A window needs the viewer's own session, whatever token its
+		// address carries (see devServerWindow).
+		user, ok := h.requestUser(r, false)
+		if !ok {
+			devServerFail(c, http.StatusUnauthorized, "Please log in to the platform first", false)
+			return domain.Run{}, false, false
+		}
+		if !h.canControl(r, run, user.ID) {
+			devServerFail(c, http.StatusForbidden, "Do not have access to the development server for this task", false)
+			return domain.Run{}, false, false
+		}
+		if user.ID > 0 {
+			h.devServerWindow(c, runID, scope, user.ID)
+			return domain.Run{}, false, false
+		}
+	}
+	viaToken = token != "" && h.devServerTokenUser(c, runID, scope, token)
+	r = c.Request
 	user, ok := h.requestUser(r, false)
 	if !ok {
+		if token != "" {
+			devServerFail(c, http.StatusUnauthorized, "The preview link has expired. Refresh the preview.", false)
+			return domain.Run{}, false, false
+		}
 		devServerFail(c, http.StatusUnauthorized, "Please log in to the platform first", false)
-		return domain.Run{}, false
+		return domain.Run{}, false, false
 	}
 	if !h.canControl(r, run, user.ID) {
 		devServerFail(c, http.StatusForbidden, "Do not have access to the development server for this task", false)
-		return domain.Run{}, false
+		return domain.Run{}, false, false
+	}
+	if !viaToken && user.ID > 0 && (r.Method == http.MethodGet || r.Method == http.MethodHead) && devServerNavigation(r) {
+		h.devServerTokenRedirect(c, runID, scope, user.ID)
+		return domain.Run{}, false, false
+	}
+	if viaToken {
+		// The token is the only credential and no cookie is read, so the
+		// opaque page (origin "null") may read what the token grants: module
+		// scripts, fonts and fetches are CORS requests from there.
+		c.Header("Access-Control-Allow-Origin", "*")
+		// Without this the page could read only CORS-safelisted response
+		// headers of its own dev server (X-Total-Count, ETag, ...).
+		c.Header("Access-Control-Expose-Headers", "*")
+		if devServerPreflight(c) {
+			return domain.Run{}, false, false
+		}
 	}
 	h.touchWorkspace(run.ID)
-	return run, true
+	return run, viaToken, true
 }
 
 // devServerFetch runs a preview operation on the executor, starting the run
@@ -263,7 +343,8 @@ var devServerRequestHeaders = map[string]bool{
 
 var devServerBlockedXHeaders = []string{"X-Forwarded-", "X-Real-", "X-Client-", "X-Rio-", "X-Tai-", "X-Ext-", "X-Original-"}
 
-func devServerRequestHeader(r *http.Request, prefix string, port int) map[string][]string {
+// viaToken marks a request of the sandboxed page itself (see devServerRun).
+func devServerRequestHeader(r *http.Request, prefix string, port int, viaToken bool) map[string][]string {
 	out := map[string][]string{}
 	for name, values := range r.Header {
 		key := http.CanonicalHeaderKey(name)
@@ -284,9 +365,17 @@ func devServerRequestHeader(r *http.Request, prefix string, port int) map[string
 	if r.Header.Get("Origin") != "" {
 		out["Origin"] = []string{local}
 	}
+	// The sandbox makes the page's own requests cross-site ("null" origin),
+	// while the dev server serves that page on its own origin. Dev servers
+	// that check fetch metadata (Next.js answers cross-site /_next requests
+	// with 403) must see what a browser on localhost would send, as Origin
+	// does above. A navigation the user started ("none") stays as it is.
+	if site := r.Header.Get("Sec-Fetch-Site"); viaToken && site != "" && site != "none" {
+		out["Sec-Fetch-Site"] = []string{"same-origin"}
+	}
 	if ref, err := url.Parse(r.Referer()); err == nil {
-		if refRun, refPort, rest, _, ok := parseDevServerPath(ref.EscapedPath()); ok && devServerPrefix(refRun, refPort) == prefix {
-			referer := local + "/" + rest
+		if refPath, ok := parseDevServerTokenPath(ref.EscapedPath()); ok && refPath.prefix() == prefix {
+			referer := local + "/" + refPath.rest
 			if ref.RawQuery != "" {
 				referer += "?" + ref.RawQuery
 			}
@@ -353,17 +442,32 @@ func devServerBlockedXHeader(key string) bool {
 	return false
 }
 
+// devPreviewCSP sandboxes dev server pages and workspace files into an opaque
+// origin. They are always served by the platform host, so they never keep
+// their origin.
+var devPreviewCSP = preview.SandboxCSP(false)
+
 // Response headers that would reach beyond the preview: framing and CSP that
 // block the side panel, HSTS and Clear-Site-Data for the platform origin, and
-// Service-Worker-Allowed, which would let a worker control the platform.
+// Service-Worker-Allowed, which would let a worker control the platform,
+// and resource policies that assume the page shares the dev server's origin.
 var devServerDroppedResponseHeaders = map[string]bool{
 	"Content-Length": true, "Content-Security-Policy": true, "Content-Security-Policy-Report-Only": true,
 	"X-Frame-Options": true, "Strict-Transport-Security": true, "Clear-Site-Data": true,
 	"Service-Worker-Allowed": true, "Referrer-Policy": true, "Set-Cookie": true, "Location": true,
 	"Alt-Svc": true, "Access-Control-Allow-Origin": true, "Access-Control-Allow-Credentials": true,
+	"Access-Control-Expose-Headers": true,
+	// The sandboxed page is cross-origin to its own assets; a same-origin
+	// or same-site policy written for localhost would block them, and so
+	// would COEP require-corp (or credentialless) on the page, which asks
+	// every asset of the opaque origin for a CORP or CORS opt-in. A framed,
+	// sandboxed page can't be cross-origin isolated anyway.
+	"Cross-Origin-Resource-Policy": true, "Cross-Origin-Embedder-Policy": true,
+	"Cross-Origin-Embedder-Policy-Report-Only": true,
 }
 
-func writeDevServerResponse(c *gin.Context, res *domain.BrowserHTTPResponse, prefix string, port int) {
+// upstreamPath is the escaped path the dev server was asked for.
+func writeDevServerResponse(c *gin.Context, res *domain.BrowserHTTPResponse, prefix string, port int, upstreamPath string) {
 	header := c.Writer.Header()
 	for name, values := range res.Header {
 		key := http.CanonicalHeaderKey(name)
@@ -378,7 +482,8 @@ func writeDevServerResponse(c *gin.Context, res *domain.BrowserHTTPResponse, pre
 		switch http.CanonicalHeaderKey(name) {
 		case "Location":
 			if len(values) > 0 {
-				header.Set("Location", preview.RewriteDevServerLocation(values[0], prefix, port))
+				header.Set("Location", preview.RewriteDevServerLocation(values[0], prefix, port, upstreamPath,
+					c.Request.Host, c.Request.Header.Get("X-Forwarded-Host")))
 			}
 		case "Set-Cookie":
 			for _, v := range values {
@@ -391,7 +496,9 @@ func writeDevServerResponse(c *gin.Context, res *domain.BrowserHTTPResponse, pre
 	}
 	// Root-path requests find their way back by Referer.
 	header.Set("Referrer-Policy", "same-origin")
-	header.Set("X-Content-Type-Options", "nosniff")
+	// The dev server runs workspace code; it must not run with the platform
+	// origin and the viewer's session. Upstream CSP was dropped above.
+	preview.SetIsolationHeaders(header, devPreviewCSP)
 	body := res.Body
 	if header.Get("Content-Encoding") == "" {
 		mediaType := strings.ToLower(strings.TrimSpace(strings.Split(header.Get("Content-Type"), ";")[0]))
@@ -472,6 +579,7 @@ func devServerFail(c *gin.Context, status int, message string, retry bool) {
 	message = devServerErrorMessage(lang, message, status)
 	c.Header("Content-Language", lang.Text("zh-CN", "en"))
 	c.Header("Cache-Control", "no-store")
+	preview.SetIsolationHeaders(c.Writer.Header(), devPreviewCSP)
 	if !devServerNavigation(c.Request) {
 		c.Data(status, "text/plain; charset=utf-8", []byte(message))
 		return
@@ -484,7 +592,25 @@ func devServerFail(c *gin.Context, status int, message string, retry bool) {
 	}
 	page := fmt.Sprintf(`<!doctype html><html lang="%s"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">%s<title>%s</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#3b3f45;background:#f7f8fa}@media(prefers-color-scheme:dark){body{color:#d7dae0;background:#1d1f23}}main{max-width:420px;padding:24px;text-align:center}.hint{opacity:.65;font-size:13px}</style></head><body><main><p>%s</p>%s</main></body></html>`,
 		lang.Text("zh-CN", "en"), refresh, lang.Text("开发服务器预览", "Development preview"), html.EscapeString(message), hint)
-	c.Data(status, "text/html; charset=utf-8", []byte(page))
+	body := []byte(page)
+	if prefix, ok := devServerBridgePrefix(c.Request); ok {
+		// The panel resets its bridge state on every load; without a bridge
+		// here it would fall back to reading a frame it cannot reach.
+		body = preview.InjectPreviewBridge(body, prefix)
+	}
+	c.Data(status, "text/html; charset=utf-8", body)
+}
+
+// devServerBridgePrefix is the preview prefix of a /devpreview/ request, as
+// the bridge strips it from the address it reports.
+func devServerBridgePrefix(r *http.Request) (string, bool) {
+	if runID, token, _, ok := parseDevFileTokenPath(r.URL.Path); ok {
+		return devServerPathPrefix + devServerRunSegment(runID, token) + "/" + devServerFileSegment, true
+	}
+	if p, ok := parseDevServerTokenPath(r.URL.EscapedPath()); ok {
+		return p.prefix(), true
+	}
+	return "", false
 }
 
 // devServerFileSegment marks workspace files in place of a port:
@@ -495,33 +621,47 @@ const devServerFileSegment = "file"
 // parseDevFilePath splits /devpreview/{runID}/file/{path} of an unescaped
 // request path; file is absolute and cleaned, keeping a trailing slash.
 func parseDevFilePath(p string) (runID, file string, ok bool) {
+	runID, _, file, ok = parseDevFileTokenPath(p)
+	return runID, file, ok
+}
+
+// parseDevFileTokenPath is parseDevFilePath keeping the path token of
+// /devpreview/{runID}~{token}/file/{path}.
+func parseDevFileTokenPath(p string) (runID, token, file string, ok bool) {
 	tail, found := strings.CutPrefix(p, devServerPathPrefix)
 	if !found {
-		return "", "", false
+		return "", "", "", false
 	}
-	runID, tail, found = strings.Cut(tail, "/")
-	if !found || !devServerRunIDPattern.MatchString(runID) {
-		return "", "", false
+	segment, tail, found := strings.Cut(tail, "/")
+	if !found {
+		return "", "", "", false
+	}
+	if runID, token, ok = splitDevServerRunSegment(segment); !ok {
+		return "", "", "", false
 	}
 	rest, found := strings.CutPrefix(tail, devServerFileSegment+"/")
 	if !found || rest == "" {
-		return "", "", false
+		return "", "", "", false
 	}
 	file = path.Clean("/" + rest)
 	if strings.HasSuffix(rest, "/") && file != "/" {
 		file += "/"
 	}
-	return runID, file, true
+	return runID, token, file, true
 }
 
-func (h *browserHandlers) serveDevFile(c *gin.Context, runID, file string) {
-	r := c.Request
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+func (h *browserHandlers) serveDevFile(c *gin.Context, runID, token, file string) {
+	if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead && c.Request.Method != http.MethodOptions {
 		devServerFail(c, http.StatusMethodNotAllowed, "Workspace files only support reading", false)
 		return
 	}
-	run, ok := h.devServerRun(c, runID)
+	run, _, ok := h.devServerRun(c, runID, token, devServerScope(0))
 	if !ok {
+		return
+	}
+	r := c.Request
+	if r.Method == http.MethodOptions {
+		devServerFail(c, http.StatusMethodNotAllowed, "Workspace files only support reading", false)
 		return
 	}
 	res, ok := h.devServerFetch(c, run, domain.BrowserRequest{Operation: "file", File: file}, "Workspace files are temporarily unavailable")
@@ -544,12 +684,19 @@ func (h *browserHandlers) serveDevFile(c *gin.Context, runID, file string) {
 	// The Agent keeps editing these files; always revalidate.
 	header.Set("Cache-Control", "no-cache")
 	header.Set("Referrer-Policy", "same-origin")
-	header.Set("X-Content-Type-Options", "nosniff")
+	// Workspace files are written by any project member; an HTML file opened
+	// by an administrator must not run with the platform origin.
+	preview.SetIsolationHeaders(header, devPreviewCSP)
 	status := res.Status
 	if status < 100 || status > 999 {
 		status = http.StatusBadGateway
 	}
 	body := res.Body
+	if status == http.StatusOK && strings.EqualFold(strings.TrimSpace(strings.Split(header.Get("Content-Type"), ";")[0]), "text/html") {
+		// The sandboxed page is opaque to the side panel; the bridge lets it
+		// show the address, drive history and mark elements.
+		body = preview.InjectPreviewBridge(body, devServerPathPrefix+devServerRunSegment(runID, token)+"/"+devServerFileSegment)
+	}
 	if status >= 400 {
 		lang := locale.Request(r)
 		body = []byte(devServerErrorMessage(lang, string(body), status))

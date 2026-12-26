@@ -92,3 +92,24 @@ func TestHeadInjectorsKeepPlacement(t *testing.T) {
 		}
 	}
 }
+
+// A document without <head> or <html> keeps its doctype first: anything
+// before it renders the page in quirks mode.
+func TestPrependToDocumentKeepsDoctypeFirst(t *testing.T) {
+	cases := []struct{ name, html, want string }{
+		{"doctype", `<!DOCTYPE html><title>x</title>`, `<!DOCTYPE html>T<title>x</title>`},
+		{"bom comment doctype", "\ufeff <!-- c --> <!doctype html>\n<p>x", "\ufeff <!-- c --> <!doctype html>T\n<p>x"},
+		{"html tag", "<!doctype html><html\nlang=en><p>x", "<!doctype html><html\nlang=en>T<p>x"},
+		{"htmlish tag is not html", `<!doctype html><htmlx><p>x`, `<!doctype html>T<htmlx><p>x`},
+		{"fragment", `<p>x</p>`, `T<p>x</p>`},
+		{"unterminated comment", `<!-- x`, `T<!-- x`},
+	}
+	for _, tc := range cases {
+		if got := prependToDocument(tc.html, "T"); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if got := injectWorkerShim(`<!DOCTYPE html><title>x</title>`); !strings.HasPrefix(got, `<!DOCTYPE html><script data-af-preview-worker>`) {
+		t.Errorf("worker shim before the doctype: %.80q", got)
+	}
+}

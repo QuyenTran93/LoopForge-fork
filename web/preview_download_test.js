@@ -69,6 +69,8 @@ async function testDownload({status = 200, type = 'application/zip', message = '
   assert.doesNotMatch(context.previewPaneHTML(run), /data-preview-site-menu/);
   assert.match(context.previewPaneHTML(run), /aria-label="前端预览"/);
   assert.doesNotMatch(context.previewPaneHTML(run), /<iframe[^>]*title=/);
+  // target=_blank links and window.open work in the pane, as documented.
+  assert.match(context.previewPaneHTML(run), /<iframe[^>]*sandbox="[^"]*\ballow-popups allow-popups-to-escape-sandbox\b/);
   context.state.runPreview.info.repositorySites = true;
   assert.match(context.previewPaneHTML(run), /data-preview-site-menu/);
   assert.match(context.previewPaneHTML(run), /data-preview-open aria-label="独立窗口"/);
@@ -87,10 +89,10 @@ async function testDownload({status = 200, type = 'application/zip', message = '
   })[selector]});
   assert.equal(siteFrame.src, 'https://preview.test/');
   siteFrame.onload();
-  assert.deepEqual(sent, [['loopforge:preview-theme', 'dark', 'https://preview.test']]);
+  assert.deepEqual(sent, [['loopforge:preview-theme', 'dark', '*']]);
   context.document.documentElement.dataset.theme = 'light';
   siteFrame.onload();
-  assert.deepEqual(sent[1], ['loopforge:preview-theme', 'light', 'https://preview.test']);
+  assert.deepEqual(sent[1], ['loopforge:preview-theme', 'light', '*']);
   for (const status of ['pending', 'archiving', 'failed', 'expired', 'deleted']) {
     context.state.runPreview.info.status = status;
     assert.doesNotMatch(context.previewPaneHTML(run), /data-preview-download/, status);
@@ -281,6 +283,26 @@ async function testDownload({status = 200, type = 'application/zip', message = '
   });
   assert.equal(msgCtx.state.runPreview.activeSiteHref, previewURL+'_loopforge-sites/2/');
   assert.equal(labelNode.textContent, 'Admin');
+  // A sandboxed (opaque-origin) preview frame posts with origin "null";
+  // the frame itself is still required.
+  onMessage({
+    origin: 'null',
+    source: {},
+    data: {type: 'loopforge:preview-site-selected', href: previewURL+'_loopforge-sites/1/'}
+  });
+  assert.equal(msgCtx.state.runPreview.activeSiteHref, previewURL+'_loopforge-sites/2/');
+  onMessage({
+    origin: 'null',
+    source: multiFrame.contentWindow,
+    data: {type: 'loopforge:preview-site-selected', href: previewURL+'_loopforge-sites/1/'}
+  });
+  assert.equal(msgCtx.state.runPreview.activeSiteHref, previewURL+'_loopforge-sites/1/');
+  assert.equal(labelNode.textContent, 'Storefront');
+  onMessage({
+    origin: 'https://preview.test',
+    source: multiFrame.contentWindow,
+    data: {type: 'loopforge:preview-site-selected', href: previewURL+'_loopforge-sites/2/'}
+  });
   subBtnHandlers['open']();
   assert.deepEqual(opened, [[previewURL+'_loopforge-sites/2/', '_blank', 'noopener']]);
 })().catch(error => { console.error(error); process.exit(1); });

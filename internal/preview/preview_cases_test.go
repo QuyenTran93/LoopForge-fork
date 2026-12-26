@@ -89,7 +89,7 @@ func TestGatewayNavigationHeadersAndCSP(t *testing.T) {
 		}
 	}
 	rr := httptest.NewRecorder()
-	s.writePreviewHeaders(rr, "app.abc.js", "https://api.example/a")
+	s.writePreviewHeaders(rr, httptest.NewRequest(http.MethodGet, "/preview/x/app.abc.js", nil), "app.abc.js", "https://api.example/a")
 	if !strings.Contains(rr.Header().Get("Content-Security-Policy"), "https://api.example") || !strings.Contains(rr.Header().Get("Cache-Control"), "immutable") {
 		t.Fatalf("headers = %#v", rr.Header())
 	}

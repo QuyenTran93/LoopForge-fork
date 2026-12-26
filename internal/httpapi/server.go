@@ -238,6 +238,12 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 		runAfterGate(bg.gate(), func() { api.issues.startDependencyDispatcher(bg.sopDetectionContext) })
 	}
 	runAfterGate(bg.gate(), stream.recoverClarifyJobs)
+	if svc := e.Preview(); svc != nil {
+		// The saved external address wins over AGENTFLOW_PUBLIC_URL, so the
+		// preview host must differ from it too.
+		svc.SetPlatformURLs(cachedPlatformURL(s))
+		svc.LogIsolation()
+	}
 	g := gin.New()
 	g.HandleMethodNotAllowed = true
 	// master(net/http) returns /api subtree paths with trailing slashes according to their respective handler semantics
@@ -256,7 +262,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 		}
 		c.JSON(http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 	})
-	g.Use(logging(), securityHeaders(), cors(), gzipMaybe(), requestLanguage())
+	g.Use(logging(), securityHeaders(func() string { return api.previews.engine.Preview().PreviewFrameSource() }), cors(), gzipMaybe(), requestLanguage())
 	g.Use(api.tokens.userAccessAuth())
 	if basicUser != "" && basicPass != "" {
 		g.Use(basicAuth(basicUser, basicPass))

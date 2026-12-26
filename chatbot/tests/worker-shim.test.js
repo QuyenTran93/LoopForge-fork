@@ -254,3 +254,29 @@ test("a module worker awaiting onmessage on the worker scope itself gets the ear
   post("next");
   expect(got).toEqual(["next"]);
 });
+
+test("held module worker messages are replayed without waiting on timers", async () => {
+  load();
+  new window.Worker("/preview/t/m.js", { type: "module" });
+  const code = await blobs[0].text();
+  // Nested timers are clamped to 4ms, and far more in a hidden tab; the
+  // replay must not depend on them to keep up with a page that keeps posting.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const { scope, post } = runBootstrap(code, () => new Promise(() => {}));
+    for (let i = 0; i < 20; i++) post(i);
+    const got = [];
+    scope.addEventListener("message", (e) => got.push(e.data));
+    const tick = () => new Promise((r) => setImmediate(r));
+    for (let i = 0; i < 100 && got.length < 21; i++) {
+      if (i === 5) post("mid");
+      await tick();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+    expect(got).toEqual([...Array.from({ length: 20 }, (_, i) => i), "mid"]);
+    post("late");
+    expect(got.at(-1)).toBe("late");
+  } finally {
+    vi.useRealTimers();
+  }
+});

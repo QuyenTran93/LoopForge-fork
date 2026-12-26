@@ -47,19 +47,27 @@
           // once listener or a promise) resumes and registers its next
           // listener before the following message comes. Messages that
           // arrive while the queue drains join its end, keeping the order.
-          "(function(){var q=[],done=false,going=false,replay=false,t=0,A=self.addEventListener,own=Object.getOwnPropertyDescriptor(self,'onmessage'),od=own||null,p=Object.getPrototypeOf(self);" +
+          // Those tasks are posted on a MessageChannel, not setTimeout:
+          // nested timers are clamped to 4ms (and to 1s or more in a hidden
+          // tab), so a replay paced by timers falls behind a page that keeps
+          // posting, while a channel message is an ordinary task, like the
+          // real messages it stands in for.
+          "(function(){var q=[],done=false,going=false,replay=false,t=false,A=self.addEventListener,own=Object.getOwnPropertyDescriptor(self,'onmessage'),od=own||null,p=Object.getPrototypeOf(self);" +
           "while(!od&&p&&!(od=Object.getOwnPropertyDescriptor(p,'onmessage')))p=Object.getPrototypeOf(p);" +
           "if(od&&(!od.set||!od.get||(own&&!own.configurable)))od=null;" +
           "function h(e){if(done||replay)return;e.stopImmediatePropagation();q.push(e)}" +
           "A.call(self,'message',h);" +
-          "function soon(){if(!going&&!t)t=setTimeout(flush,0)}" +
+          "var c=typeof MessageChannel==='function'?new MessageChannel():null,k=[];" +
+          "if(c)c.port1.onmessage=function(){var f=k.shift();if(f)f()};" +
+          "function later(f){if(c){k.push(f);c.port2.postMessage(0)}else setTimeout(f,0)}" +
+          "function soon(){if(!going&&!t){t=true;later(flush)}}" +
           "self.addEventListener=function(y){var r=A.apply(this==null?self:this,arguments);if(String(y)==='message'&&(this==null||this===self))soon();return r};" +
           "if(od)Object.defineProperty(self,'onmessage',{configurable:true,enumerable:od.enumerable,get:function(){return od.get.call(self)},set:function(v){od.set.call(self,v);if(v)soon()}});" +
-          "function flush(){if(going)return;going=true;if(t)clearTimeout(t);self.addEventListener=A;if(od){if(own)Object.defineProperty(self,'onmessage',own);else delete self.onmessage}step()}" +
+          "function flush(){if(going)return;going=true;self.addEventListener=A;if(od){if(own)Object.defineProperty(self,'onmessage',own);else delete self.onmessage}step()}" +
           "function step(){var e=q.shift();if(e){replay=true;try{" +
           "self.dispatchEvent(new MessageEvent('message',{data:e.data,origin:e.origin,lastEventId:e.lastEventId,source:e.source,ports:e.ports?Array.prototype.slice.call(e.ports):[]}))" +
           "}finally{replay=false}}" +
-          "if(q.length)setTimeout(step,0);else{done=true;self.removeEventListener('message',h)}}" +
+          "if(q.length)later(step);else{done=true;self.removeEventListener('message',h);if(c){c.port1.close();c.port2.close();c=null}}}" +
           "import(" + s + ").then(flush,function(e){flush();setTimeout(function(){throw e})})})();"
         : "importScripts(" + s + ");");
     return URL.createObjectURL(new Blob([code], { type: "text/javascript" }));

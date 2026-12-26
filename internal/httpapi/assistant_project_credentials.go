@@ -156,7 +156,7 @@ func (h *assistantHandlers) sessionProjectCredentials(c *gin.Context) {
 		return
 	}
 	stored, _ := h.repo.AssistantSession(user.ID, session.ID)
-	c.JSON(http.StatusOK, assistantSessionForViewer(c.Request, stored, user.ID))
+	writeTranscriptJSON(c, http.StatusOK, assistantSessionForViewer(c.Request, stored, user.ID))
 }
 
 func (s *AgentToolSession) recordProjectCredentialValues(env map[string]string) {

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"agentflow/internal/domain"
@@ -42,7 +43,8 @@ func TestAssistantSessionRoutesLocalizeSavedFailures(t *testing.T) {
 				saved := failure
 				stored.Messages = []domain.AssistantMessage{
 					{Role: "user", Content: "hello"},
-					{Role: "assistant", Content: `{"message":"partial","stopped":true}`, Failure: &saved, Unfinished: assistantReplyStoppedEnglish},
+					{Role: "assistant", Content: `{"message":"partial","stopped":true}`, Failure: &saved, Unfinished: assistantReplyStoppedEnglish,
+						Activity: []domain.AssistantActivityEvent{{Kind: "thinking", Text: "想法\n\n" + reasoningNote}}},
 					{Role: "user", Content: "again"},
 				}
 				if err := h.repo.PutAssistantSession(user.ID, stored); err != nil {
@@ -67,7 +69,14 @@ func TestAssistantSessionRoutesLocalizeSavedFailures(t *testing.T) {
 				if got.Failure.Message != wantMessage || got.Unfinished != wantUnfinished {
 					t.Fatalf("failure %q unfinished %q, want %q / %q", got.Failure.Message, got.Unfinished, wantMessage, wantUnfinished)
 				}
+				// The reasoning note in the transcript follows the display language too.
+				if len(got.Activity) == 0 || got.Activity[0].Text != "想法\n\n"+reasoningNoteTranslations[lang] {
+					t.Fatalf("reasoning note = %+v, want %q", got.Activity, reasoningNoteTranslations[lang])
+				}
 				after, _ := h.repo.AssistantSession(user.ID, s.ChatSessionID)
+				if !strings.Contains(after.Messages[1].Activity[0].Text, reasoningNote) {
+					t.Fatalf("stored reasoning note changed: %+v", after.Messages[1].Activity)
+				}
 				if after.Messages[1].Failure == nil || *after.Messages[1].Failure != failure || after.Messages[1].Unfinished != assistantReplyStoppedEnglish {
 					t.Fatalf("stored copy changed: %+v", after.Messages[1])
 				}

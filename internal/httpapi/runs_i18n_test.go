@@ -316,6 +316,46 @@ func TestScheduleToggleResponseLocalizesBlockers(t *testing.T) {
 	}
 }
 
+// Job reads return translated blockers; saving a job keeps the stored
+// (content-language) blockers rather than the copy the client echoes.
+func TestScheduleSaveKeepsStoredBlockers(t *testing.T) {
+	st, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.PutWorkflow(domain.WorkflowDefinition{ID: "scheduled-wf", Name: "Scheduled", SandboxProfileID: "test-native"}); err != nil {
+		t.Fatal(err)
+	}
+	h := New(st, engine.New(st, runtime.NewManager(t.TempDir())), tracker.NewService(), "", "")
+	created := requestJSON[domain.ScheduleJob](t, h, http.MethodPost, "/api/schedule-jobs", map[string]any{
+		"projectId": "platform", "workflowId": "scheduled-wf", "intervalSec": 3600,
+		"blockers": []map[string]any{{"kind": "baseline", "repositoryId": "forged", "reason": "forged"}},
+	}, http.StatusOK)
+	if stored, _ := st.ScheduleJob(created.ID); len(stored.Blockers) != 0 {
+		t.Fatalf("new job stored request blockers: %+v", stored.Blockers)
+	}
+	job, _ := st.ScheduleJob(created.ID)
+	job.Blockers = []domain.ScheduleJobBlocker{{Kind: domain.ScheduleBlockerBaseline, RepositoryID: "repo", Reason: "流水线已取消"}}
+	job.DependencyWaitingTotal = 3
+	if err := st.PutScheduleJob(job); err != nil {
+		t.Fatal(err)
+	}
+	for _, blockers := range [][]map[string]any{
+		{{"kind": "baseline", "repositoryId": "repo", "reason": "LOOP canceled."}},
+		{},
+	} {
+		requestJSON[domain.ScheduleJob](t, h, http.MethodPut, "/api/schedule-jobs", map[string]any{
+			"id": created.ID, "projectId": "platform", "workflowId": "scheduled-wf", "intervalSec": 600,
+			"blockers": blockers, "dependencyWaitingTotal": 0,
+		}, http.StatusOK)
+		stored, _ := st.ScheduleJob(created.ID)
+		if len(stored.Blockers) != 1 || stored.Blockers[0].Reason != "流水线已取消" || stored.DependencyWaitingTotal != 3 {
+			t.Fatalf("save replaced stored blockers: %+v total %d", stored.Blockers, stored.DependencyWaitingTotal)
+		}
+	}
+}
+
 // A job waiting on a baseline stores its blockers' reasons joined with "; "
 // as lastError; each part reaches the reader in their language.
 func TestLocalizeScheduleErrorWhileWaitingOnBaseline(t *testing.T) {

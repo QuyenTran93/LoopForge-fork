@@ -210,10 +210,6 @@ func (h *scheduleHandlers) scheduleJobs(c *gin.Context) {
 			if job.OwnerUserID == 0 && job.SharedTaskID == "" {
 				job.OwnerUserID = existing.OwnerUserID
 			}
-			if job.Blockers == nil {
-				job.Blockers = existing.Blockers
-				job.DependencyWaitingTotal = existing.DependencyWaitingTotal
-			}
 		}
 		if job.Cron == "" && job.IntervalSec < 30 {
 			job.IntervalSec = 300
@@ -238,6 +234,10 @@ func (h *scheduleHandlers) scheduleJobs(c *gin.Context) {
 		job.LastTraceID = prior.LastTraceID
 		job.LastSessionID = prior.LastSessionID
 		job.LastSessionGone = false
+		// Blockers reach clients in their display language, so a save keeps
+		// the stored (content-language) list instead of the echoed one.
+		job.Blockers = prior.Blockers
+		job.DependencyWaitingTotal = prior.DependencyWaitingTotal
 		// The pinned conversation is chosen by the first fixed-mode run, never
 		// by a save; leaving fixed mode unpins it, so re-enabling starts fresh.
 		job.FixedSessionID = ""

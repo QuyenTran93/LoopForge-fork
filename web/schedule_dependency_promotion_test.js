@@ -75,6 +75,16 @@ assert.ok(html.includes('还有 3 个需求'), html);
 html = ctx.scheduleDependencyHTML([{ ...dependency, prerequisites: [dependency.prerequisites[0]], promoted: [{ issueId: 'd', issueNumber: 4, runId: 'run-d' }] }], 0, 'p1');
 assert.ok(html.includes('AF-4') && html.includes('data-open-dependency-run="run-d"'), html);
 
+// A requirement skipped for its own reason (an epic child without a responsible
+// user) has no prerequisites: the row shows the reason instead of an empty list.
+html = ctx.scheduleDependencyHTML([{ kind: 'dependency', issueId: 'e', issueNumber: 5, issueTitle: '子需求', reason: 'project has no Owner <x>' }], 1, 'p1');
+assert.ok(html.includes('AF-5 子需求'), html);
+assert.ok(html.includes('schedule-dependency-reason') && html.includes('已跳过：<span data-i18n-data>project has no Owner &lt;x&gt;</span>'), html);
+assert.ok(!html.includes('schedule-dependency-prereqs'), html);
+// With prerequisites the reason stays out of the row (they explain the wait).
+html = ctx.scheduleDependencyHTML([{ ...dependency, reason: 'waiting' }], 1, 'p1');
+assert.ok(!html.includes('schedule-dependency-reason') && html.includes('schedule-dependency-prereqs'), html);
+
 // Run links open the run.
 const buttons = [{ dataset: { openDependencyRun: 'run-17969' } }];
 ctx.bindScheduleDependencyRuns({ querySelectorAll: sel => (sel === '[data-open-dependency-run]' ? buttons : []) });

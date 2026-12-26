@@ -2,10 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, elapsedSeconds, formatElapsed, formatFileSize } from "./api.js";
 import HarnessIcon from "./HarnessIcon";
 import { uiText } from "./display-copy.js";
+import { isGenericGenerationFailure } from "./unfinished-outcome.js";
 
 const installPath = "/api/assistant/cli-install";
 const installNoticeSuffix = " 已安装，请重新发送。";
 const installNoticeSuffixEn = " installed. Send your message again.";
+// The server sends a saved notice in the reader's language (catalog key
+// "%s 已安装，请重新发送。" in internal/locale/catalog/vi/assistant.json).
+const installNoticeSuffixVi = " đã được cài đặt. Hãy gửi lại tin nhắn.";
 const statusMessages = {
   checking: ["正在检查安装状态…", "Checking installation status…"],
   submitting: ["正在提交安装…", "Starting installation…"],
@@ -30,7 +34,7 @@ export function cliInstallNotice(label) {
 
 export function isCLIInstallNotice(text) {
   const value = String(text || "");
-  return value.endsWith(installNoticeSuffix) || value.endsWith(installNoticeSuffixEn);
+  return value.endsWith(installNoticeSuffix) || value.endsWith(installNoticeSuffixEn) || value.endsWith(installNoticeSuffixVi);
 }
 
 export function displayCLIInstallNotice(text) {
@@ -66,11 +70,7 @@ export function cliFailureSettles(text, engine, sameEngine) {
   const value = String(text || "").trim();
   const missing = cliInstallHint(value);
   if (missing) return missing.engine === engine;
-  return (
-    sameEngine &&
-    (value === "AI 助手生成失败，请稍后重试" ||
-      value === "AI 助手生成失败，具体原因见诊断信息")
-  );
+  return sameEngine && isGenericGenerationFailure(value);
 }
 
 async function requestCLIInstall(engine, signal, start = false) {

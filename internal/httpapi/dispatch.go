@@ -214,18 +214,30 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 		}
 		epicParent, epicBranches = &parent, branches
 	}
+	// An issue deferred before it gained children is an epic now: its
+	// recorded epic branch holds the children's merged work, so the rerun
+	// must not switch back to the branch the deferred run pushed.
+	deferredEpic := deferral != nil && deferredIssueIsEpic(d, issue, role)
 	var repositories []domain.RepositoryContext
 	for _, repo := range boundRepositories {
 		rc := repositoryRunContext(repo)
-		if selectedWorkBranch := branchSelection.WorkBranchForRepository(repo.ID); selectedWorkBranch != "" {
+		selectedWorkBranch := branchSelection.WorkBranchForRepository(repo.ID)
+		if selectedWorkBranch != "" {
 			rc.WorkBranch = selectedWorkBranch
 			rc.RequireExistingWorkBranch = true
 		}
 		// The deferred run already pushed this work branch: continue it.
 		if deferral != nil {
 			if branch := strings.TrimSpace(deferral.WorkBranches[repo.ID]); branch != "" {
-				rc.WorkBranch = branch
-				rc.RequireExistingWorkBranch = true
+				switch {
+				case deferredEpic && selectedWorkBranch != "" && branch != selectedWorkBranch:
+					return issueDispatchPlan{}, deferredEpicBranchConflict(issue, repo, selectedWorkBranch, branch)
+				case deferredEpic && selectedWorkBranch != "":
+					// Already the recorded epic branch.
+				default:
+					rc.WorkBranch = branch
+					rc.RequireExistingWorkBranch = true
+				}
 			}
 		}
 		if epicParent != nil {

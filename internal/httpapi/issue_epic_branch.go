@@ -1068,7 +1068,9 @@ func (h issuesHandlers) epicBranchAlreadyOwn(target epicBranchTarget) epicBranch
 // leave the earlier behaviour (the branch is refused if found later). It
 // reports whether it replaced a pending source with a different one: another
 // save may be pushing the branch from that source, so this save must not
-// claim the branch when it finds it on the remote.
+// claim the branch when it finds it on the remote. The replaced entry then
+// stores domain.EpicBranchFromContested instead of this save's source, so a
+// later save (a retry included) does not claim the branch either.
 func (h issuesHandlers) storePendingEpicBranchSource(ctx context.Context, userID int64, target epicBranchTarget) bool {
 	if h.remoteBranchExists == nil || strings.TrimSpace(target.issueID) == "" || target.fresh || target.existingBranchUsable() {
 		return false
@@ -1090,19 +1092,28 @@ func (h issuesHandlers) storePendingEpicBranchSource(ctx context.Context, userID
 			return errEpicBranchesUnchanged
 		}
 		replaced = false
+		stored := domain.EpicBranchSource{Branch: target.branch, From: from, Pending: true}
 		if current, known := issue.EpicBranchIntentFor(id, target.branch); known {
 			if current == from {
 				return errEpicBranchesUnchanged
 			}
 			if source := issue.EpicBranchSources[id]; source.Pending && strings.TrimSpace(source.Branch) == target.branch {
 				replaced = true
+				// Another save may be pushing the branch from its source:
+				// mark the source unknown instead of storing this save's,
+				// so neither this save nor a later one (a retry included)
+				// claims a branch it finds on the remote.
+				if current == domain.EpicBranchFromContested {
+					return errEpicBranchesUnchanged
+				}
+				stored.From = domain.EpicBranchFromContested
 			}
 		}
 		sources := make(map[string]domain.EpicBranchSource, len(issue.EpicBranchSources)+1)
 		for key, value := range issue.EpicBranchSources {
 			sources[key] = value
 		}
-		sources[id] = domain.EpicBranchSource{Branch: target.branch, From: from, Pending: true}
+		sources[id] = stored
 		issue.EpicBranchSources = sources
 		return nil
 	})
@@ -1110,7 +1121,7 @@ func (h issuesHandlers) storePendingEpicBranchSource(ctx context.Context, userID
 		log.Printf("store pending epic branch source %s on issue %s: %v", target.branch, target.issueID, err)
 		return false
 	}
-	return replaced && err == nil
+	return replaced && (err == nil || errors.Is(err, errEpicBranchesUnchanged))
 }
 
 func epicTargetList(added map[string]epicBranchTarget) string {

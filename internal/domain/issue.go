@@ -110,6 +110,13 @@ type EpicBranchSource struct {
 // branch name, so it never matches a real source).
 const EpicBranchFromFormerParent = "a deleted former parent's epic branch"
 
+// EpicBranchFromContested is the pending EpicBranchSource.From stored when two
+// saves tried to create the same epic branch from different sources: either
+// may have pushed it, so its source is unknown. Like EpicBranchFromFormerParent
+// it never matches a real source, so no later save claims an existing branch
+// of that name; it is replaced once a save creates and records the branch.
+const EpicBranchFromContested = "an epic branch two saves tried to cut from different sources"
+
 // EpicBranchSourceFor returns the branch the epic branch named branch was cut
 // from on repositoryID ("" for the default branch), and whether that source is
 // known: it is only known when the platform created that same branch for this

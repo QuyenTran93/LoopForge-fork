@@ -59,6 +59,29 @@ func epicRoleWith(d *deps, issue domain.Issue, parentIDs func(projectID string) 
 // branch.
 func (r epicRole) onParentEpic() bool { return r == epicRoleChild || r == epicRoleMiddle }
 
+// deferredIssueIsEpic reports whether issue, about to rerun a deferred LOOP,
+// has children now (a middle epic, or a top-level epic). With
+// AGENTFLOW_EPIC_BRANCHES disabled no epic branch is recorded for it, so the
+// rerun keeps continuing the deferred run's work branch.
+func deferredIssueIsEpic(d *deps, issue domain.Issue, role epicRole) bool {
+	if !d.epicBranchesEnabled {
+		return false
+	}
+	if role == epicRoleMiddle {
+		return true
+	}
+	return projectParentIDs(d.repo.ProjectIssues(issue.ProjectID))[issue.ID]
+}
+
+// deferredEpicBranchConflict refuses the rerun of a deferred LOOP of an issue
+// that gained children meanwhile: the rerun would continue the work branch the
+// deferred run pushed instead of the recorded epic branch, leaving out the
+// children's merged work. A scheduled job skips it (see
+// schedule.IsEpicDispatchRefusal).
+func deferredEpicBranchConflict(issue domain.Issue, repository domain.Repository, epic, deferred string) error {
+	return HTTPError{http.StatusConflict, fmt.Sprintf("Issue #%d has children now and records the epic branch %s for repository %s, but its deferred LOOP pushed the work branch %s; its deferred rerun would leave out the children's merged work. Merge %s into %s if needed, then rerun the LOOP explicitly, which continues on %s", issue.Number, epic, epicRepositoryName(repository), deferred, deferred, epic, epic)}
+}
+
 // projectParentIDs returns the IDs of the issues that have at least one child.
 func projectParentIDs(issues []domain.Issue) map[string]bool {
 	out := map[string]bool{}

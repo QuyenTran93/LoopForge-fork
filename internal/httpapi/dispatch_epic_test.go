@@ -342,6 +342,75 @@ func TestEpicChildDeferredRerunTargetsEpic(t *testing.T) {
 	}
 }
 
+// Review F35: an issue deferred while it was a leaf that gained children
+// before its rerun is an epic now. The rerun keeps its recorded epic branch
+// (which holds the children's merged work) instead of the deferred run's work
+// branch, and is refused (and skipped by a schedule) when they differ.
+func TestEpicDeferredRerunKeepsEpicBranchAfterGainingChildren(t *testing.T) {
+	for _, tc := range []struct {
+		name, ownEpic string
+		middle        bool
+		wantErr       bool
+	}{
+		{"middle epic, other branch", "feature/epic-A", true, true},
+		{"top-level epic, other branch", "feature/epic-A", false, true},
+		{"middle epic, same branch", "feature/a-work", true, false},
+		{"top-level epic, same branch", "feature/a-work", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newDeferralEnv(t)
+			env.issues.deps.epicBranchesEnabled = true
+			if err := env.st.PutRepository(domain.Repository{ID: "repo-deferral", ProjectID: "deferral", Name: "app", CloneURL: "https://git.example.com/team/app.git", DefaultBranch: "main"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := env.st.PutIssue(domain.Issue{ID: "deferral-epic", ProjectID: "deferral", Kind: "requirement", Title: "Epic", Number: 40, RepositoryIDs: []string{"repo-deferral"}, RepositoryBranches: map[string]string{"repo-deferral": epicTestBranch}}); err != nil {
+				t.Fatal(err)
+			}
+			issue, err := env.st.PatchIssue(env.a.ID, func(current *domain.Issue) error {
+				current.RepositoryIDs = []string{"repo-deferral"}
+				if tc.middle {
+					current.ParentID = "deferral-epic"
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			env.deferredTask("task-a-1")
+			env.finishB()
+			// A gains a child and records its own epic branch.
+			if err := env.st.PutIssue(domain.Issue{ID: "deferral-a-child", ProjectID: "deferral", Kind: "requirement", Title: "A child", Number: 41, Status: "done", ParentID: issue.ID, RepositoryIDs: []string{"repo-deferral"}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := env.st.PatchIssue(issue.ID, func(current *domain.Issue) error {
+				current.RepositoryBranches = map[string]string{"repo-deferral": tc.ownEpic}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			issue, _ = env.st.Issue(issue.ID)
+			plan, err := planIssueDispatch(env.issues.deps, dispatchRequest{IssueID: issue.ID, ScheduleJobID: "job-1", AfterDeferral: true}, issue, 1)
+			if tc.wantErr {
+				wantHTTPError(t, err, http.StatusConflict, "records the epic branch feature/epic-A for repository app, but its deferred LOOP pushed the work branch feature/a-work")
+				if !schedule.IsEpicDispatchRefusal(err) {
+					t.Fatalf("scheduled job must skip the refusal: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			rc := onlyRepository(t, plan)
+			if rc.WorkBranch != tc.ownEpic || !rc.RequireExistingWorkBranch {
+				t.Fatalf("deferred epic repository context = %+v", rc)
+			}
+			if tc.middle && rc.BaseBranch != epicTestBranch {
+				t.Fatalf("middle epic must target the parent's epic branch: %+v", rc)
+			}
+		})
+	}
+}
+
 // A parent whose stored branch is a shared main or integration branch is not
 // an epic: its children would commit straight to that branch, so they get 409.
 func TestEpicChildRejectsSharedParentBranch(t *testing.T) {

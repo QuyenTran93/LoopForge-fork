@@ -1953,4 +1953,15 @@ func TestEpicBranchReplacedPendingSourceNotClaimed(t *testing.T) {
 	if joined := strings.Join(results[0].warnings, "\n"); !strings.Contains(joined, "already exists on the remote") {
 		t.Fatalf("expected the foreign-branch warning: %v", results[0].warnings)
 	}
+	stored, _ := st.Issue(middle.ID)
+	if source := stored.EpicBranchSources["epic-web"]; source.Branch != branch || source.From != domain.EpicBranchFromContested || !source.Pending {
+		t.Fatalf("replaced pending source must be marked contested, got %+v", source)
+	}
+	// A later save from the same source (e.g. a retry after the warning)
+	// must not claim the branch the other save pushed either.
+	stub.during = nil
+	results = h.ensureEpicBranchTargets(context.Background(), 0, []epicBranchTarget{target})
+	if len(results) != 1 || results[0].ok || results[0].ownSource {
+		t.Fatalf("retry claimed a branch whose pending source was contested: %+v", results)
+	}
 }

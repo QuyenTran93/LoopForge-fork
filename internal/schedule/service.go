@@ -477,6 +477,18 @@ func (s *Service) dispatchMatched(job domain.ScheduleJob, matched []domain.Issue
 			}
 			continue
 		}
+		if exempt[item.issue.ID] {
+			// The baseline guard skips epic children, so it no longer turns a
+			// missing responsible user into a blocker for them; skip such a
+			// child here instead of letting its dispatch error fail the job.
+			if _, responsibleErr := s.repo.ResponsibleUser(item.issue); responsibleErr != nil {
+				if item.promoted() {
+					plan.markStuck(item, responsibleErr.Error())
+				}
+				plan.markEpicSkipped(issueSkippedBlocker(item.issue, responsibleErr))
+				continue
+			}
+		}
 		runID, dispatchErr := s.dispatchIssue(job, item.issue, triggerOrigin)
 		if dispatchErr != nil {
 			if skippableDispatchError(dispatchErr) {
@@ -772,13 +784,7 @@ func epicDispatchRefusal(err error) bool {
 // why it did not run: the parent is listed as stuck with the refusal. It is a
 // dependency blocker because the child waits for its parent epic to be fixed.
 func (s *Service) epicSkippedBlocker(issue domain.Issue, err error) domain.ScheduleJobBlocker {
-	blocker := domain.ScheduleJobBlocker{
-		Kind:        domain.ScheduleBlockerDependency,
-		IssueID:     issue.ID,
-		IssueNumber: issue.Number,
-		IssueTitle:  issue.Title,
-		Reason:      err.Error(),
-	}
+	blocker := issueSkippedBlocker(issue, err)
 	if parentID := strings.TrimSpace(issue.ParentID); parentID != "" {
 		stuck := domain.ScheduleBlockerStuck{IssueID: parentID, Reason: err.Error()}
 		if parent, ok := s.repo.Issue(parentID); ok {
@@ -787,6 +793,17 @@ func (s *Service) epicSkippedBlocker(issue domain.Issue, err error) domain.Sched
 		blocker.Stuck = []domain.ScheduleBlockerStuck{stuck}
 	}
 	return blocker
+}
+
+// issueSkippedBlocker reports an issue the job skipped because of err.
+func issueSkippedBlocker(issue domain.Issue, err error) domain.ScheduleJobBlocker {
+	return domain.ScheduleJobBlocker{
+		Kind:        domain.ScheduleBlockerDependency,
+		IssueID:     issue.ID,
+		IssueNumber: issue.Number,
+		IssueTitle:  issue.Title,
+		Reason:      err.Error(),
+	}
 }
 
 // baselineExemptIDs asks the exempt hook once for the issues of an execution.

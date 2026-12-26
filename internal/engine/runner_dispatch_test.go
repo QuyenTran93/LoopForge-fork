@@ -150,3 +150,45 @@ func TestBindRunnerRepositoriesCarriesShallowCloneDecision(t *testing.T) {
 		})
 	}
 }
+
+// A scheduled run checks out its integration branch, which may still be seeded
+// from the default branch when it is missing: the runner must not see the
+// default branch there, or it would report a final missing base branch instead
+// of the recoverable clone error.
+func TestBindRunnerRepositoriesOmitsDefaultBranchForIntegrationBase(t *testing.T) {
+	t.Parallel()
+	for name, repository := range map[string]domain.RepositoryContext{
+		"integration": {RepositoryID: "repo", CloneURL: "https://example.test/service.git", DefaultBranch: "main", BaseBranch: "agentflow/integration", IntegrateBranch: "agentflow/integration"},
+		"default":     {RepositoryID: "repo", CloneURL: "https://example.test/service.git", DefaultBranch: "main"},
+	} {
+		for _, run := range []domain.Run{{Repository: repository}, {Repositories: []domain.RepositoryContext{repository}}} {
+			invocation := &domain.RunnerInvocation{}
+			bindRunnerRepositories(invocation, run, "", "")
+			if len(invocation.Repositories) != 1 || invocation.Repositories[0].DefaultBranch != "" {
+				t.Fatalf("%s: runner repository = %+v", name, invocation.Repositories)
+			}
+			if invocation.Repository != nil && invocation.Repository.DefaultBranch != "" {
+				t.Fatalf("%s: legacy runner binding = %+v", name, invocation.Repository)
+			}
+			if runHasProtectedBaseBranch(run) {
+				t.Fatalf("%s: run reported as checking out a protected base branch", name)
+			}
+		}
+	}
+}
+
+// Every checkout failure of an epic run is final, also on an execution machine
+// that predates the missing base branch error and cannot tell it apart.
+func TestRunHasProtectedBaseBranchForEpicRun(t *testing.T) {
+	t.Parallel()
+	epic := domain.RepositoryContext{RepositoryID: "repo", CloneURL: "https://example.test/service.git", DefaultBranch: "main", BaseBranch: "feature/epic-7"}
+	other := domain.RepositoryContext{RepositoryID: "other", CloneURL: "https://example.test/other.git", DefaultBranch: "main"}
+	for _, run := range []domain.Run{{Repository: epic}, {Repositories: []domain.RepositoryContext{other, epic}}} {
+		if !runHasProtectedBaseBranch(run) {
+			t.Fatalf("epic run not protected: %+v", run)
+		}
+	}
+	if runHasProtectedBaseBranch(domain.Run{Repositories: []domain.RepositoryContext{other}}) {
+		t.Fatal("non-epic run reported as protected")
+	}
+}

@@ -122,3 +122,61 @@ func TestRunJobBaselineExemptIssueIgnoresBlocker(t *testing.T) {
 		t.Fatalf("exempt hook called %d times, want once per execution", calls)
 	}
 }
+
+// An epic child is exempt from the baseline guard, which used to turn a missing
+// responsible user into a blocker. Such a child is skipped and reported; the
+// job keeps dispatching its other issues instead of failing on the child's
+// dispatch error.
+func TestRunJobSkipsEpicChildWithoutResponsibleUser(t *testing.T) {
+	st, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.PutProject(domain.Project{ID: "ownerless", Name: "Ownerless"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutUser(domain.User{ID: 42, LoginName: "dev"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, issue := range []domain.Issue{
+		{ID: "child", ProjectID: "ownerless", Status: "todo", Number: 10, ParentID: "epic"},
+		{ID: "plain", ProjectID: "ownerless", Status: "todo", Number: 9, AssigneeUserID: 42},
+	} {
+		if err := st.PutIssue(issue); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.ResponsibleUser(domain.Issue{ID: "child", ProjectID: "ownerless"}); err == nil {
+		t.Fatal("test setup: child unexpectedly has a responsible user")
+	}
+	job := domain.ScheduleJob{ID: "job", ProjectID: "ownerless", WorkflowID: "wf", MaxDispatch: 5}
+	if err := st.PutScheduleJob(job); err != nil {
+		t.Fatal(err)
+	}
+	var dispatched []string
+	svc := New(st, tracker.NewService(), func(_ domain.ScheduleJob, issue domain.Issue, _ string) error {
+		if _, err := st.ResponsibleUser(issue); err != nil {
+			return err // the real dispatcher fails the same way
+		}
+		dispatched = append(dispatched, issue.ID)
+		return nil
+	})
+	svc.SetBaselineExempt(func([]domain.Issue) map[string]bool { return map[string]bool{"child": true} })
+	result, err := svc.RunJob(job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(dispatched, ",") != "plain" || result.LastStatus == "failed" {
+		t.Fatalf("dispatched=%v result=%+v", dispatched, result)
+	}
+	found := false
+	for _, b := range result.Blockers {
+		if b.IsDependency() && b.IssueID == "child" && strings.Contains(b.Reason, "no Owner") {
+			found = true
+		}
+	}
+	if !found || result.DependencyWaitingTotal != 1 {
+		t.Fatalf("child without responsible user not reported: total=%d blockers=%+v", result.DependencyWaitingTotal, result.Blockers)
+	}
+}

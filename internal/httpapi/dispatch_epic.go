@@ -96,8 +96,8 @@ func epicChildIDs(d *deps, issues []domain.Issue) map[string]bool {
 // parent's branch is a shared main or integration branch (the child would
 // target it directly).
 func parentEpicBranches(parent domain.Issue, repositories []domain.Repository) (map[string]string, error) {
-	if state := epicParentFinishedState(parent); state != "" {
-		return nil, HTTPError{http.StatusConflict, fmt.Sprintf("Parent issue #%d is %s; its epic branch no longer receives child merge requests. Reopen the parent issue or detach this issue from it", parent.Number, state)}
+	if state, advice := epicParentFinishedState(parent); state != "" {
+		return nil, HTTPError{http.StatusConflict, fmt.Sprintf("Parent issue #%d is %s; its epic branch no longer receives child merge requests. %s", parent.Number, state, advice)}
 	}
 	branches := make(map[string]string, len(repositories))
 	for _, repository := range repositories {
@@ -113,20 +113,22 @@ func parentEpicBranches(parent domain.Issue, repositories []domain.Repository) (
 	return branches, nil
 }
 
-// epicParentFinishedState describes a parent epic that is finished, or returns
-// "" while it still receives child merge requests. A parent closed on its
-// tracker counts even when the local status lags behind, and so does a parent
-// whose delivery (the epic MR into the default branch) is merged.
-func epicParentFinishedState(parent domain.Issue) string {
+// epicParentFinishedState describes a parent epic that is finished, with the
+// advice that fits that state, or returns "" while it still receives child
+// merge requests. A parent closed on its tracker counts even when the local
+// status lags behind, and so does a parent whose delivery (the epic MR into the
+// default branch) is merged: reopening such a parent locally would not bring
+// its epic branch back, so the child is pointed to another epic instead.
+func epicParentFinishedState(parent domain.Issue) (state, advice string) {
 	switch {
 	case parent.GongfengClosed() || parent.TrackerClosed():
-		return "closed in its tracker"
+		return "closed in its tracker", "Reopen the parent issue in its tracker, or detach this issue from it"
 	case parent.DeliveryLocked():
-		return "delivered (its merge request is merged)"
+		return "delivered (its merge request is merged)", "Detach this issue from it, or move it under an open epic issue"
 	case epicIssueFinished(parent):
-		return strings.ToLower(strings.TrimSpace(parent.Status))
+		return strings.ToLower(strings.TrimSpace(parent.Status)), "Reopen the parent issue or detach this issue from it"
 	}
-	return ""
+	return "", ""
 }
 
 // childWorkBranchOnEpic rejects a child work branch (manual or from a deferred

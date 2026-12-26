@@ -105,6 +105,12 @@ func TestMissingBaseBranchErrorOnlyWrapsMissingNonDefaultBranch(t *testing.T) {
 	if got := missingBaseBranchError(rc, "feature/epic-7", nil); got != nil {
 		t.Fatalf("nil error rewritten: %v", got)
 	}
+	// A missing scheduled integration branch stays recoverable (it is seeded,
+	// or the first agent may recover it), also on the SSH early return.
+	scheduled := domain.RepositoryContext{DefaultBranch: "main", IntegrateBranch: "agentflow/integration"}
+	if got := missingBaseBranchError(scheduled, "agentflow/integration", missing); got != error(missing) {
+		t.Fatalf("integration branch error rewritten: %v", got)
+	}
 }
 
 type errString string

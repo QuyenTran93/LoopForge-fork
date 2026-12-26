@@ -363,7 +363,7 @@ func TestEpicChildBlockedWhenParentFinished(t *testing.T) {
 		env.put(domain.Issue{ID: "epic", Number: 7, Title: "Epic", Status: status, RepositoryIDs: []string{epicTestRepo}, RepositoryBranches: map[string]string{epicTestRepo: epicTestBranch}})
 		child := env.child("child-late", nil)
 		_, err := env.plan(child, dispatchRequest{})
-		wantHTTPError(t, err, http.StatusConflict, "Parent issue #7 is "+status+"; its epic branch no longer receives child merge requests")
+		wantHTTPError(t, err, http.StatusConflict, "Parent issue #7 is "+status+"; its epic branch no longer receives child merge requests. Reopen the parent issue or detach this issue from it")
 		if _, err := dispatchIssue(env.d, dispatchRequest{IssueID: child.ID}); err == nil || env.st.IssueHasTask(child.ID) {
 			t.Fatalf("status %s: child dispatched onto a finished epic: %v", status, err)
 		}
@@ -374,16 +374,18 @@ func TestEpicChildBlockedWhenParentFinished(t *testing.T) {
 // epic MR is merged is finished too.
 func TestEpicChildBlockedWhenParentClosedInTrackerOrDelivered(t *testing.T) {
 	for name, tc := range map[string]struct {
-		parent domain.Issue
-		state  string
+		parent        domain.Issue
+		state, advice string
 	}{
 		"tracker closed": {
 			parent: domain.Issue{Status: "in_progress", Source: "github", ExternalRef: &domain.ExternalRef{Source: "github", ExternalID: "41", ExternalState: "closed"}},
 			state:  "closed in its tracker",
+			advice: "Reopen the parent issue in its tracker, or detach this issue from it",
 		},
 		"delivery merged": {
 			parent: domain.Issue{Status: "in_review", DeliveryState: "merged"},
 			state:  "delivered (its merge request is merged)",
+			advice: "Detach this issue from it, or move it under an open epic issue",
 		},
 	} {
 		env := newEpicDispatchEnv(t)
@@ -394,7 +396,12 @@ func TestEpicChildBlockedWhenParentClosedInTrackerOrDelivered(t *testing.T) {
 		child := env.child("child-"+strings.ReplaceAll(name, " ", "-"), nil)
 		for _, req := range []dispatchRequest{{}, {ScheduleJobID: "job-1"}} {
 			_, err := env.plan(child, req)
-			wantHTTPError(t, err, http.StatusConflict, "Parent issue #7 is "+tc.state+"; its epic branch no longer receives child merge requests")
+			wantHTTPError(t, err, http.StatusConflict, "Parent issue #7 is "+tc.state+"; its epic branch no longer receives child merge requests. "+tc.advice)
+			// Reopening a delivered parent locally would not bring its epic
+			// branch back, so its refusal does not suggest it.
+			if name == "delivery merged" && strings.Contains(err.Error(), "Reopen") {
+				t.Fatalf("delivered parent refusal suggests reopening: %v", err)
+			}
 		}
 	}
 }

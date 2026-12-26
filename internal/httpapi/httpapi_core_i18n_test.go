@@ -7,9 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
+	"agentflow/internal/domain"
 	"agentflow/internal/locale"
+	"agentflow/internal/runtime"
 
 	"github.com/gin-gonic/gin"
 )
@@ -176,6 +179,49 @@ func TestModelListFailureTranslatesCause(t *testing.T) {
 		got := localizedProbeResult(c, cliModelProbeResult{Error: modelListFailure(c, cause)}).Error
 		if got != tt.want {
 			t.Fatalf("%s = %q, want %q", tt.language, got, tt.want)
+		}
+	}
+}
+
+// F3: the invalid Base URL and CodeBuddy key-rejection probe errors are Chinese
+// catalog keys too, so en/vi users get one sentence in their language.
+func TestCLIModelProbeBaseURLErrorFollowsLanguageHeader(t *testing.T) {
+	f := cvBNewHTTPFixture(t)
+	path := "/api/users/" + strconv.FormatInt(f.user.ID, 10) + "/cli-models/probe"
+	body := map[string]any{"engine": "codex", "baseUrl": "https://user:pass@example.com/v1"}
+	want := map[string]string{
+		"zh": "Base URL 必须为 HTTP(S) 服务地址，不能包含账号密码、查询参数或片段",
+		"en": "Base URL must be the HTTP(S) service address and cannot contain account password, query parameters or fragments",
+		"vi": "Base URL phải là địa chỉ dịch vụ HTTP(S), không được chứa tài khoản, mật khẩu, tham số truy vấn hoặc phân đoạn",
+	}
+	for language, message := range want {
+		rec := coreI18nRequest(t, f, http.MethodPost, path, body, language)
+		var got cliModelProbeResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("%s decode %q: %v", language, rec.Body.String(), err)
+		}
+		if rec.Code != http.StatusOK || got.Error != message {
+			t.Fatalf("%s = %d %q, want 200 %q", language, rec.Code, got.Error, message)
+		}
+	}
+}
+
+func TestCodeBuddyCredentialRejectionTranslates(t *testing.T) {
+	credentials := []runtime.CodeBuddyCredential{
+		{InternetEnvironment: domain.CodeBuddyCloudHosted},
+		{BaseURL: "https://gw.example/v1"},
+		{}, {InternetEnvironment: "internal"}, {InternetEnvironment: "ioa"},
+		{Sponsored: true}, {InternetEnvironment: "internal", Sponsored: true}, {InternetEnvironment: "ioa", Sponsored: true},
+	}
+	for _, credential := range credentials {
+		for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+			zh := runtime.CodeBuddyCredentialRejectionMessage(credential, status)
+			for _, language := range []locale.Language{locale.English, locale.Vietnamese} {
+				got := language.Message(zh)
+				if got == zh || locale.ContainsHan(got) || !strings.Contains(got, strconv.Itoa(status)) {
+					t.Errorf("%+v %d %s: %q not translated from %q", credential, status, language, got, zh)
+				}
+			}
 		}
 	}
 }

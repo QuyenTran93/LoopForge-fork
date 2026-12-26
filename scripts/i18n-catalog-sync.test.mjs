@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { areaFor, extractGo, normalizeKey, placeholderSignature, readKeyList, run } from "./i18n-catalog-sync.mjs";
+import { areaFor, extractGo, normalizeKey, placeholderSignature, readKeyList, run, translationStyleIssues } from "./i18n-catalog-sync.mjs";
 
 function fixture(files) {
   const root = mkdtempSync(join(tmpdir(), "lf-catalog-sync-"));
@@ -82,6 +82,30 @@ describe("placeholderSignature", () => {
   it("ignores %% and order", () => {
     assert.equal(placeholderSignature("%d%% 与 %s"), placeholderSignature("%s and %d%%"));
     assert.notEqual(placeholderSignature("%s"), placeholderSignature("%d"));
+  });
+});
+
+describe("translationStyleIssues", () => {
+  it("flags a lowercase start where English is capitalized", () => {
+    assert.deepEqual(translationStyleIssues("项目不存在", "dự án không tồn tại", "Project does not exist"), [
+      "starts lowercase while the English text is capitalized",
+    ]);
+    assert.deepEqual(translationStyleIssues("项目不存在", "Dự án không tồn tại", "Project does not exist"), []);
+  });
+  it("flags a capitalized start where English is a lowercase fragment", () => {
+    assert.deepEqual(translationStyleIssues("用户", "Người dùng", "a user"), [
+      "starts capitalized while the English text is a lowercase fragment",
+    ]);
+    assert.deepEqual(translationStyleIssues("在线", "trực tuyến", "online"), []);
+  });
+  it("ignores a leading identifier copied from the key", () => {
+    assert.deepEqual(translationStyleIssues("cloneUrl 无效：", "cloneUrl không hợp lệ:", "cloneUrl is invalid:"), []);
+    assert.deepEqual(translationStyleIssues("zip %s 中没有可用的文件", "Tệp zip %s không chứa tệp nào dùng được", "zip %s contains no usable files"), []);
+  });
+  it("flags unpaired quotes and brackets unless English has them too", () => {
+    assert.deepEqual(translationStyleIssues("项目「x", "Dự án “", "Project \"x"), ["unpaired “”"]);
+    assert.deepEqual(translationStyleIssues("（%s）", "(%s", "(%s"), []);
+    assert.deepEqual(translationStyleIssues("（%s）", "(%s", "(%s)"), ["unpaired ()"]);
   });
 });
 
@@ -166,6 +190,51 @@ func h() {
     try {
       const result = run(["--write"], root);
       assert.match(result.output, /seeded 0 en and 0 vi entries/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not seed fragment-style Vietnamese and fails --check on it", () => {
+    const root = fixture({
+      "internal/httpapi/a.go": `package httpapi\nfunc f() {\n\tc.JSON(401, gin.H{"error": "请先登录"})\n\t_ = lang.Text("账号不存在", "Account not found.")\n}`,
+      "internal/locale/catalog/en/core.json": { "请先登录": "Sign in first." },
+      "internal/locale/catalog/vi/core.json": {},
+      "web/i18n-vi.js": `window.LF_I18N_VI={"账号不存在":"tài khoản không tồn tại","请先登录":"Hãy đăng nhập trước."};`,
+    });
+    try {
+      const seeded = run(["--write", "--write-baseline"], root);
+      assert.match(seeded.output, /seeded 1 en and 1 vi entries/);
+      const viHttp = JSON.parse(read(root, "internal/locale/catalog/vi/httpapi.json"));
+      assert.ok(!("账号不存在" in viHttp), "a lowercase web-dictionary fragment is not seeded");
+      assert.deepEqual(readKeyList(join(root, "scripts/i18n-go-baseline/httpapi.txt")), ["账号不存在"]);
+      assert.equal(run(["--check"], root).status, 0);
+      writeFileSync(join(root, "internal/locale/catalog/vi/httpapi.json"), `${JSON.stringify({ "账号不存在": "tài khoản không tồn tại" })}\n`);
+      const check = run(["--check"], root);
+      assert.equal(check.status, 1, check.output);
+      assert.match(check.output, /error: internal\/locale\/catalog\/vi\/httpapi\.json: starts lowercase while the English text is capitalized: 账号不存在/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps keys in the Vietnamese fallback list English", () => {
+    const files = {
+      "internal/botinteraction/card.go": `package botinteraction\nfunc f() { _ = lang.Text("用户", "a user") }`,
+      "internal/locale/catalog/en/core.json": {},
+      "web/i18n-vi.js": `window.LF_I18N_VI={"用户":"người dùng"};`,
+      "scripts/i18n-go-vi-fallback.txt": `"用户" # " by a user" fragment of an English sentence\n`,
+    };
+    const root = fixture(files);
+    try {
+      const seeded = run(["--write", "--write-baseline"], root);
+      assert.match(seeded.output, /seeded 1 en and 0 vi entries/);
+      assert.deepEqual(readKeyList(join(root, "scripts/i18n-go-baseline/bots.txt")), [], "a fallback key counts as covered");
+      assert.equal(run(["--check"], root).status, 0);
+      writeFileSync(join(root, "internal/locale/catalog/vi/bots.json"), `${JSON.stringify({ "用户": "người dùng" })}\n`);
+      const check = run(["--check"], root);
+      assert.equal(check.status, 1);
+      assert.match(check.output, /listed in scripts\/i18n-go-vi-fallback\.txt/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

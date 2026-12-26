@@ -20,7 +20,13 @@
  *    per line;
  *  - --check fails when a key misses English or Vietnamese and is neither in
  *    the baseline nor in scripts/i18n-go-allowlist.txt, and warns about stale
- *    baseline lines (translated or no longer in the source).
+ *    baseline lines (translated or no longer in the source);
+ *  - --check also fails on Vietnamese entries that read as fragments
+ *    (lowercase start where English is capitalized, unpaired quotes or
+ *    brackets); --write never seeds such entries. A missing Vietnamese entry
+ *    falls back to English at runtime, which beats a broken sentence.
+ *    Keys in scripts/i18n-go-vi-fallback.txt (fragments spliced into English
+ *    text) deliberately have no Vietnamese entry and are never seeded.
  *
  * Usage:
  *   node scripts/i18n-catalog-sync.mjs --check
@@ -40,6 +46,8 @@ export const LANGS = ["en", "vi"];
 export const CATALOG_DIR = "internal/locale/catalog";
 export const BASELINE_DIR = "scripts/i18n-go-baseline";
 export const ALLOWLIST_FILE = "scripts/i18n-go-allowlist.txt";
+/** Keys that stay English for Vietnamese users (fragments spliced into English text). */
+export const VI_FALLBACK_FILE = "scripts/i18n-go-vi-fallback.txt";
 
 const HAN = /[\u3400-\u9fff]/;
 const SKIP_FILES = new Set(["generic_test_helpers.go"]);
@@ -309,12 +317,43 @@ export function loadWebDict(root, relPath, globalName) {
   };
 }
 
+const PAIRS = [["(", ")"], ["“", "”"], ["「", "」"], ["[", "]"]];
+const count = (text, ch) => text.split(ch).length - 1;
+
+/**
+ * Style problems that make a translation unfit as a user-visible message:
+ * a lowercase start where the English sentence is capitalized (web
+ * dictionary fragments such as "dự án không tồn tại") or a capitalized
+ * start where English is a lowercase sentence fragment, and brackets or quotes
+ * that do not pair up although they pair in English (fragments such as
+ * "Dự án “"). A leading word copied from the key (an identifier such as
+ * "cloneUrl" or "zip") is not a style problem. Returns a list of reasons.
+ */
+export function translationStyleIssues(key, value, en) {
+  const issues = [];
+  if (typeof value !== "string" || !value) return issues;
+  const word = /^\p{L}[\p{L}\p{N}_]*/u;
+  const first = value.match(word)?.[0];
+  const enFirst = typeof en === "string" ? en.trimStart().match(word)?.[0] : undefined;
+  if (first && enFirst && !key.includes(first) && !key.includes(enFirst)) {
+    const upper = (w) => w[0] !== w[0].toLowerCase();
+    if (upper(enFirst) && !upper(first)) issues.push("starts lowercase while the English text is capitalized");
+    if (!upper(enFirst) && upper(first)) issues.push("starts capitalized while the English text is a lowercase fragment");
+  }
+  for (const [open, close] of PAIRS) {
+    const balanced = (text) => count(text, open) === count(text, close);
+    if (!balanced(value) && (typeof en !== "string" || balanced(en))) issues.push(`unpaired ${open}${close}`);
+  }
+  return issues;
+}
+
 /** A seed is usable when it is a whole translation, not a markup fragment. */
-function usableSeed(key, value, lang) {
+function usableSeed(key, value, lang, en) {
   if (typeof value !== "string" || !value.trim() || HAN.test(value)) return false;
   if ([...key].length < 2 || value !== value.trim()) return false;
   if (/[\u3000-\u303f\uff01-\uff60]/.test(value)) return false;
   if (placeholderSignature(key) !== placeholderSignature(value)) return false;
+  if (lang === "vi" && translationStyleIssues(key, value, en).length) return false;
   return lang === "en" || lang === "vi";
 }
 
@@ -323,6 +362,7 @@ function usableSeed(key, value, lang) {
  * of entries added per language.
  */
 export function seedCatalogs(keys, catalogs, root = repoRoot()) {
+  const viFallback = new Set(readKeyList(join(root, VI_FALLBACK_FILE)));
   const webEn = loadWebDict(root, "web/i18n-en.js", "LF_I18N_EN");
   const webVi = loadWebDict(root, "web/i18n-vi.js", "LF_I18N_VI");
   const added = { en: 0, vi: 0 };
@@ -334,8 +374,8 @@ export function seedCatalogs(keys, catalogs, root = repoRoot()) {
       vi: [webVi[key]],
     };
     for (const lang of LANGS) {
-      if (have[lang][key]) continue;
-      const value = candidates[lang].find((v) => usableSeed(key, v, lang));
+      if (have[lang][key] || (lang === "vi" && viFallback.has(key))) continue;
+      const value = candidates[lang].find((v) => usableSeed(key, v, lang, have.en[key]));
       if (!value) continue;
       catalogs[lang][area][key] = value;
       have[lang][key] = value;
@@ -354,9 +394,10 @@ export function readKeyList(file) {
     const line = raw.trim();
     if (!line || line.startsWith("#")) continue;
     // Allow a trailing "# reason" after the JSON string in the allowlist.
-    const end = line.lastIndexOf('"');
+    const literal = line.match(/^"(?:[^"\\]|\\.)*"/)?.[0];
     try {
-      keys.push(JSON.parse(line.slice(0, end + 1)));
+      if (!literal || !/^(\s*#.*)?$/.test(line.slice(literal.length))) throw new Error("bad line");
+      keys.push(JSON.parse(literal));
     } catch {
       throw new Error(`${relative(repoRoot(), file)}: not a JSON string: ${line}`);
     }
@@ -388,12 +429,13 @@ function writeBaseline(root, area, keys) {
  * unlisted: missing keys in neither baseline nor allowlist (fail --check);
  * stale[area]: baseline keys that are translated or gone (warn).
  */
-export function computeReport({ keys, catalogs, baselines, allowlist }) {
+export function computeReport({ keys, catalogs, baselines, allowlist, viFallback = [] }) {
   const en = merged(catalogs, "en");
   const vi = merged(catalogs, "vi");
+  const fallback = new Set(viFallback);
   const missing = Object.fromEntries(AREAS.map((a) => [a, []]));
   for (const [key, entry] of keys) {
-    if (en[key] && vi[key]) continue;
+    if (en[key] && (vi[key] || fallback.has(key))) continue;
     missing[keyArea(key, entry, catalogs)].push(key);
   }
   for (const area of AREAS) missing[area].sort();
@@ -406,7 +448,14 @@ export function computeReport({ keys, catalogs, baselines, allowlist }) {
   }
   const missingSet = new Set(Object.values(missing).flat());
   const stale = Object.fromEntries(AREAS.map((a) => [a, (baselines[a] || []).filter((k) => !missingSet.has(k))]));
-  return { missing, unlisted, stale };
+  const style = [];
+  for (const area of AREAS) {
+    for (const [key, value] of Object.entries(catalogs.vi[area] || {})) {
+      if (fallback.has(key)) style.push({ area, key, issue: `listed in ${VI_FALLBACK_FILE} (stays English)` });
+      for (const issue of translationStyleIssues(key, value, en[key])) style.push({ area, key, issue });
+    }
+  }
+  return { missing, unlisted, stale, style };
 }
 
 function preview(key) {
@@ -425,12 +474,13 @@ export function run(argv = process.argv.slice(2), root = repoRoot()) {
     lines.push(`seeded ${added.en} en and ${added.vi} vi entries`);
   }
   const allowlist = readKeyList(join(root, ALLOWLIST_FILE));
+  const viFallback = readKeyList(join(root, VI_FALLBACK_FILE));
   let baselines = readBaselines(root);
-  let report = computeReport({ keys, catalogs, baselines, allowlist });
+  let report = computeReport({ keys, catalogs, baselines, allowlist, viFallback });
   if (flags.has("--write-baseline")) {
     for (const area of AREAS) writeBaseline(root, area, report.missing[area].filter((k) => !allowlist.includes(k)));
     baselines = readBaselines(root);
-    report = computeReport({ keys, catalogs, baselines, allowlist });
+    report = computeReport({ keys, catalogs, baselines, allowlist, viFallback });
   }
   const total = keys.size;
   const missingCount = Object.values(report.missing).flat().length;
@@ -439,6 +489,14 @@ export function run(argv = process.argv.slice(2), root = repoRoot()) {
     for (const key of report.stale[area]) lines.push(`warning: stale baseline entry in ${BASELINE_DIR}/${area}.txt: ${preview(key)}`);
   }
   let status = 0;
+  if (report.style.length) {
+    const action = flags.has("--check") ? "error" : "note";
+    for (const s of report.style) lines.push(`${action}: ${CATALOG_DIR}/vi/${s.area}.json: ${s.issue}: ${preview(s.key)}`);
+    if (flags.has("--check")) {
+      lines.push(`${report.style.length} Vietnamese entries read as fragments. Rewrite them as full sentences, or delete them so English is shown.`);
+      status = 1;
+    }
+  }
   if (report.unlisted.length) {
     const action = flags.has("--check") ? "error" : "note";
     for (const u of report.unlisted) {

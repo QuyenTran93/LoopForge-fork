@@ -135,3 +135,26 @@ func TestVietnameseRequestStoresEnglishScheduleJob(t *testing.T) {
 		t.Fatalf("stored schedule job language = %q (%v), want en", job.Language, ok)
 	}
 }
+
+// A guest's sign-in errors read as whole Vietnamese sentences (UI/UX review
+// D2 F1: the seeded web-dictionary text was "Đăng nhập đầu tiên").
+func TestVietnameseGuestSignInErrors(t *testing.T) {
+	f := cvBNewHTTPFixture(t)
+	for _, tt := range []struct{ method, path, language, want string }{
+		{http.MethodGet, "/api/assistant/preferences", "vi", "Hãy đăng nhập trước."},
+		{http.MethodGet, "/api/assistant/preferences", "en", "Sign in first."},
+		{http.MethodGet, "/api/assistant/preferences", "zh", "请先登录"},
+		{http.MethodPost, "/api/assistant/cli-install", "vi", "Hãy đăng nhập để cài CLI."},
+	} {
+		req := httptest.NewRequest(tt.method, tt.path, strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-LoopForge-Language", tt.language)
+		rec := httptest.NewRecorder()
+		f.h.ServeHTTP(rec, req)
+		var body map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		if rec.Code != http.StatusUnauthorized || body["error"] != tt.want {
+			t.Fatalf("%s %s (%s) = %d %v, want 401 %q", tt.method, tt.path, tt.language, rec.Code, body, tt.want)
+		}
+	}
+}

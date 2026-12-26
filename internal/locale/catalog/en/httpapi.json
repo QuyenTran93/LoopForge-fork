@@ -262,5 +262,6 @@
   "项目标识已被占用，请换一个": "This project ID is already taken. Choose another one.",
   "预览转发繁忙，请稍后重试": "Preview forwarding is busy. Try again later.",
   "（冲突块内容未能提取，请以 git merge 实际输出为准）": "Conflict hunks could not be extracted. Use the actual git merge output.",
-  "，平均 Token 变化 %+.1f%%": ", average token change %+.1f%%"
+  "，平均 Token 变化 %+.1f%%": ", average token change %+.1f%%",
+  "；对齐 Run 启动失败：": "; failed to start the alignment run: "
 }

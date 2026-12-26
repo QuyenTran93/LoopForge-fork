@@ -135,7 +135,7 @@ func localizeScheduleBlockers(blockers []domain.ScheduleJobBlocker, lang locale.
 		if blocker.Kind == domain.ScheduleBlockerDependency && len(blocker.Prerequisites) > 0 {
 			blocker.Reason = domain.IssuePrerequisitesBlockedReason(blocker.Prerequisites, lang)
 		} else {
-			blocker.Reason = lang.Display(blocker.Reason)
+			blocker.Reason = displayBlockerReason(blocker.Reason, lang)
 		}
 		if len(blocker.Stuck) > 0 {
 			stuck := make([]domain.ScheduleBlockerStuck, len(blocker.Stuck))
@@ -148,6 +148,22 @@ func localizeScheduleBlockers(blockers []domain.ScheduleJobBlocker, lang locale.
 		out[i] = blocker
 	}
 	return out
+}
+
+// displayBlockerReason translates a baseline blocker reason. When the
+// scheduler could not start the alignment run for a conflict it appends
+// alignRunStartFailedSeparator and that error to the conflict reason; the
+// conflict reason, the separator and the error (a tool's or the platform's
+// message, so free text) are translated separately.
+func displayBlockerReason(reason string, lang locale.Language) string {
+	if !lang.IsEnglish() {
+		return reason
+	}
+	head, cause, found := strings.Cut(reason, alignRunStartFailedSeparator)
+	if !found {
+		return lang.Display(reason)
+	}
+	return lang.Display(head) + lang.ExactMessage(alignRunStartFailedSeparator) + lang.DisplayFreeText(cause)
 }
 
 // localizeScheduleError returns a schedule job's lastError (or an
@@ -164,7 +180,7 @@ func localizeScheduleError(text string, blockers []domain.ScheduleJobBlocker, la
 	}
 	if parts, ok := splitBlockerReasons(text, blockers); ok {
 		for i, part := range parts {
-			parts[i] = lang.Display(part)
+			parts[i] = displayBlockerReason(part, lang)
 		}
 		return strings.Join(parts, "; ")
 	}

@@ -565,6 +565,11 @@ func (h *scheduleHandlers) guardScheduledBaseline(job domain.ScheduleJob, issues
 	return blocked, nil
 }
 
+// alignRunStartFailedSeparator joins a baseline conflict reason and the error
+// that kept its alignment run from starting. Responses translate both parts
+// and the separator itself (see displayBlockerReason).
+const alignRunStartFailedSeparator = "；对齐 Run 启动失败："
+
 // blockerFromConflict turns an AlignConflictError into a structured blocker
 // and makes sure an alignment run exists, linking its ID so the UI can jump
 // to the auto-resolve run.
@@ -581,7 +586,7 @@ func (h *scheduleHandlers) blockerFromConflict(job domain.ScheduleJob, repo doma
 	}
 	if runID, err := h.startBaselineAlignRun(job, repo, conflict, responsibleUserID); err != nil {
 		log.Printf("baseline align run start failed: repo=%s: %v", repo.ID, err)
-		blocker.Reason = blocker.Reason + "；对齐 Run 启动失败：" + err.Error()
+		blocker.Reason = blocker.Reason + alignRunStartFailedSeparator + err.Error()
 	} else if runID != "" {
 		blocker.AlignRunID = runID
 	} else if runID, ok := h.activeAlignRunID(repo.ID); ok {

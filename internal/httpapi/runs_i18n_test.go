@@ -680,3 +680,34 @@ func TestScheduleStuckPrerequisiteReasonsHaveTranslations(t *testing.T) {
 		}
 	}
 }
+
+// When the alignment run for a baseline conflict fails to start, the stored
+// reason is the conflict reason plus a Chinese separator and the start error;
+// readers get every part in their display language, in the blocker and in the
+// job's lastError, and the stored text is unchanged.
+func TestScheduleBlockerAlignRunStartFailureFollowsDisplayLanguage(t *testing.T) {
+	reason := "仓库基线冲突，暂停自动触发" + alignRunStartFailedSeparator + "流水线已取消"
+	stored := []domain.ScheduleJobBlocker{{Kind: domain.ScheduleBlockerBaseline, RepositoryID: "repo", Reason: reason}}
+	want := map[locale.Language]string{
+		locale.Chinese:    reason,
+		locale.English:    "repository baseline is blocked; failed to start the alignment run: LOOP canceled.",
+		locale.Vietnamese: "baseline của kho đang bị chặn; không khởi động được Run căn chỉnh: LOOP đã bị huỷ.",
+	}
+	for lang, expected := range want {
+		if got := localizeScheduleBlockers(stored, lang)[0].Reason; got != expected {
+			t.Errorf("%s blocker reason = %q, want %q", lang, got, expected)
+		}
+		if got := localizeScheduleError(reason, stored, lang); got != expected {
+			t.Errorf("%s lastError = %q, want %q", lang, got, expected)
+		}
+	}
+	// An unknown start error stays as written; the platform copy around it is
+	// still translated.
+	stored[0].Reason = "仓库基线冲突，暂停自动触发" + alignRunStartFailedSeparator + "dial tcp: timeout"
+	if got := localizeScheduleBlockers(stored, locale.English)[0].Reason; got != "repository baseline is blocked; failed to start the alignment run: dial tcp: timeout" {
+		t.Errorf("en blocker reason with raw error = %q", got)
+	}
+	if stored[0].Reason != "仓库基线冲突，暂停自动触发"+alignRunStartFailedSeparator+"dial tcp: timeout" {
+		t.Fatalf("stored blocker changed: %q", stored[0].Reason)
+	}
+}

@@ -85,7 +85,26 @@ func localizeAssistantGeneration(lang locale.Language, g domain.AssistantGenerat
 	} else if locale.ContainsHan(g.Error) {
 		g.Error = localizedErrorMessage(lang, g.Error, http.StatusBadRequest)
 	}
+	g.WorkspaceWarning = localizeAssistantWorkspaceWarning(lang, g.WorkspaceWarning)
 	return g
+}
+
+// localizeAssistantWorkspaceWarning swaps the stored (content-language)
+// prefix of a workspace warning for the reader's; the error detail stays.
+func localizeAssistantWorkspaceWarning(lang locale.Language, warning string) string {
+	const zh = "工作区保存未完成，暂缓回收："
+	if !lang.IsEnglish() || warning == "" {
+		return warning
+	}
+	en, _ := locale.LocalizedMessage(locale.English, zh)
+	for _, prefix := range []string{zh, en} {
+		if prefix != "" && strings.HasPrefix(warning, prefix) {
+			if translated, ok := locale.LocalizedMessage(lang, zh); ok {
+				return translated + strings.TrimPrefix(warning, prefix)
+			}
+		}
+	}
+	return warning
 }
 
 // localizeAssistantDiagnosticTimeline translates platform-authored timeline

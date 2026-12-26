@@ -417,7 +417,9 @@ func (h *assistantHandlers) executeGeneration(parent context.Context, req assist
 			if recover() != nil {
 				rec.diagnostics.terminate("SERVER_PANIC", "服务端处理生成时发生未捕获异常", diagUser)
 				failure := &domain.AssistantFailure{Code: "INTERNAL_ERROR", Phase: "server", Message: "生成异常中断，请重试", Suggestion: "请携带诊断编号联系管理员排查服务端日志。"}
-				localized := localizeAssistantFailure(locale.FromContext(ctx), *failure)
+				// Stored with the generation: content language; readers get
+				// their display language at the exit point.
+				localized := localizeAssistantFailure(locale.FromContext(ctx).Content(), *failure)
 				sink("error", gin.H{"error": localized.Message, "failure": &localized})
 			}
 		}()
@@ -443,7 +445,7 @@ func (h *assistantHandlers) executeGeneration(parent context.Context, req assist
 	workspaceWarning := ""
 	if req.workspaceToken != "" {
 		if result, err := h.engine.EndConversationWorkspaceUseAsync(ctx, req.RunID, req.workspaceToken); err != nil {
-			workspaceWarning = locale.FromContext(ctx).Text("工作区保存未完成，暂缓回收：", "Workspace snapshot pending; reclamation is deferred: ") + err.Error()
+			workspaceWarning = locale.FromContext(ctx).Content().Text("工作区保存未完成，暂缓回收：", "Workspace snapshot pending; reclamation is deferred: ") + err.Error()
 		} else {
 			trackAssistantWorkspaceSave(req.RunID, result)
 		}
@@ -474,7 +476,7 @@ func (h *assistantHandlers) executeGeneration(parent context.Context, req assist
 				g.Error = "会话工作区续租失败，生成已中断"
 				g.Failure = &domain.AssistantFailure{Code: "WORKSPACE_LEASE_LOST", Phase: "server", Message: g.Error, Suggestion: "检查已执行操作及工作区状态后再重试；可下载诊断信息排查。"}
 			} else if ctx.Err() == context.DeadlineExceeded {
-				failure := classifyAssistantFailure(ctx, ctx.Err())
+				failure := classifyAssistantFailure(locale.WithContext(ctx, locale.FromContext(ctx).Content()), ctx.Err())
 				failure.Message = "生成超时"
 				g.Error, g.Failure = failure.Message, &failure
 				rec.diagnostics.terminate(failure.Code, failure.Message, diagUser)

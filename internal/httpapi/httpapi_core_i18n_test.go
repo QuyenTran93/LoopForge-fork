@@ -225,3 +225,45 @@ func TestCodeBuddyCredentialRejectionTranslates(t *testing.T) {
 		}
 	}
 }
+
+// F3: a rejected Cursor key (cursor-agent prints "unauthorized") reaches the
+// probe as assistantCredentialError wrapped by modelListFailure; en/vi users
+// must not see the Chinese cause.
+func TestCursorKeyRejectionProbeErrorTranslates(t *testing.T) {
+	cause := assistantCredentialError{engine: runtime.AgentCLICursor}
+	for _, tt := range []struct{ language, want string }{
+		{"zh", "获取模型列表失败：Cursor CLI 拒绝了你的 API Key，请在「设置」里检查 Cursor CLI API Key 和 Base URL"},
+		{"en", "Couldn't load the model list: Cursor CLI rejected your API Key. Check the Cursor CLI API Key and Base URL in personal settings."},
+		{"vi", "Không lấy được danh sách mô hình: Cursor CLI đã từ chối API Key bạn đã cung cấp. Hãy kiểm tra Cursor CLI API Key và Base URL trong cấu hình cá nhân."},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("X-LoopForge-Language", tt.language)
+		c, _ := newI18nTestContext(req)
+		got := localizedProbeResult(c, cliModelProbeResult{Error: modelListFailure(c, cause)}).Error
+		if got != tt.want {
+			t.Fatalf("%s = %q, want %q", tt.language, got, tt.want)
+		}
+	}
+	for _, credential := range []assistantCredentialError{
+		{engine: runtime.AgentCLICursor, status: http.StatusUnauthorized},
+		{engine: runtime.AgentCLICursor, status: http.StatusForbidden},
+		{engine: runtime.AgentCLICursor, status: http.StatusForbidden, runnerLogin: true},
+	} {
+		for _, language := range []locale.Language{locale.English, locale.Vietnamese} {
+			if got := language.Message(credential.Error()); locale.ContainsHan(got) {
+				t.Errorf("%+v %s: %q still Chinese", credential, language, got)
+			}
+		}
+	}
+}
+
+// F4: English shared-key rejections read as one article plus the site name.
+func TestSharedCodeBuddyKeyRejectionEnglishWording(t *testing.T) {
+	for _, environment := range []string{"", "internal", "ioa"} {
+		zh := runtime.CodeBuddyCredentialRejectionMessage(runtime.CodeBuddyCredential{InternetEnvironment: environment, Sponsored: true}, http.StatusUnauthorized)
+		got := locale.English.Message(zh)
+		if strings.Contains(got, "The the") || strings.Contains(got, "The iOA") || locale.ContainsHan(got) {
+			t.Errorf("%q: %q", environment, got)
+		}
+	}
+}

@@ -35,7 +35,7 @@ var siteIndex = template.Must(template.New("preview sites").Funcs(template.FuncM
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>选择预览站点 · LoopForge</title>
+  <title data-i18n-key="doc-title">选择预览站点 · LoopForge</title>
 {{presentation}}
 </head>
 <body>
@@ -48,9 +48,9 @@ var siteIndex = template.Must(template.New("preview sites").Funcs(template.FuncM
             <g fill="none" stroke="url(#lfPreviewBrandGrad)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 27 A11.5 11.5 0 0 1 33.5 27 V45"/><circle cx="43.5" cy="45" r="10"/></g>
           </svg>
           <span>LoopForge</span>
-          <em>多仓库前端预览</em>
+          <em data-i18n-key="brand">多仓库前端预览</em>
         </div>
-        <button type="button" class="site-theme-btn" data-site-theme-toggle aria-label="切换明暗主题" title="切换明暗主题">
+        <button type="button" class="site-theme-btn" data-site-theme-toggle data-i18n-key="theme-toggle" aria-label="切换明暗主题" title="切换明暗主题">
           <svg class="icon-sun" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
           <svg class="icon-moon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
         </button>
@@ -58,13 +58,13 @@ var siteIndex = template.Must(template.New("preview sites").Funcs(template.FuncM
       <header class="site-picker-head">
         <div class="site-picker-title-row">
           <h1 data-i18n-key="title">选择预览站点</h1>
-          <span class="site-picker-count" data-site-count="{{len .}}">{{len .}} 个站点</span>
+          <span class="site-picker-count" data-site-count="{{len .}}" data-i18n-key="count">{{len .}} 个站点</span>
         </div>
         <p class="site-picker-desc" data-i18n-key="desc">本次运行已构建多个前端仓库，选择任意站点即可进入对应预览。</p>
       </header>
       {{if searchable (len .)}}<label class="site-picker-search">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
-        <input type="search" data-site-search placeholder="搜索仓库名称或目录…" aria-label="搜索预览站点">
+        <input type="search" data-site-search data-i18n-key="search" placeholder="搜索仓库名称或目录…" aria-label="搜索预览站点">
       </label>{{end}}
       <ul class="site-grid">
         {{range $i, $s := .}}<li class="site-item">
@@ -87,7 +87,7 @@ var siteIndex = template.Must(template.New("preview sites").Funcs(template.FuncM
         </li>
         {{end}}
       </ul>
-      <p class="site-picker-empty" data-site-empty hidden>没有匹配的预览站点</p>
+      <p class="site-picker-empty" data-site-empty data-i18n-key="empty" hidden>没有匹配的预览站点</p>
     </div>
   </main>
 </body>

@@ -1,0 +1,137 @@
+# LoopForge MCP — Cài đặt / Khởi tạo / Kiểm tra
+
+Khóa truy cập nằm ở "Cài đặt → Khóa truy cập" của phiên bản LoopForge này.
+
+**Phạm vi áp dụng**: Cursor, Claude Code, CodeBuddy, Codex. Tự chọn cấu hình phù hợp với agent đang chạy; không hỏi lại người dùng đang dùng client nào.
+
+**Mục tiêu**: kết nối LoopForge vào client hiện tại như một máy chủ MCP Streamable HTTP tên `agentflow`, và xác nhận nó trả về danh sách công cụ.
+
+**Nguyên tắc an toàn**:
+
+- Prompt của người dùng đã có ENDPOINT và API_TOKEN. Dùng trực tiếp, không yêu cầu người dùng dán lại.
+- Đọc và sao lưu cấu hình hiện có trước. Chỉ thêm hoặc cập nhật `agentflow`; không ghi đè cài đặt hay máy chủ MCP khác.
+- Chỉ ghi API_TOKEN vào cấu hình MCP cấp người dùng, không ghi vào kho mã dự án, log hay câu trả lời cuối.
+- Sau khi sửa, kiểm tra lại cấu hình: không được còn placeholder như `<API_TOKEN>`, `<ENDPOINT>`.
+
+## Biến (chỉ sửa ở đây)
+
+| Biến | Giá trị |
+|------|----|
+| `API_TOKEN` | `<API_TOKEN>` |
+| `ENDPOINT` | `<ENDPOINT>` |
+
+## Cài đặt và khởi tạo
+
+Xác định client hiện tại trước, rồi làm theo mục tương ứng. Trên Windows, `~` trong đường dẫn nghĩa là `%USERPROFILE%`.
+
+### Cursor
+
+Tệp cấu hình: `~/.cursor/mcp.json`
+
+1. Nếu tệp đã tồn tại, tạo bản sao lưu có dấu thời gian trước.
+2. Giữ nguyên mọi trường của JSON hiện có và gộp mục `agentflow` dưới đây vào `mcpServers`:
+
+```json
+{
+  "mcpServers": {
+    "agentflow": {
+      "url": "<ENDPOINT>",
+      "headers": {
+        "Authorization": "Bearer <API_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+3. Kiểm tra cú pháp JSON, rồi xác nhận trong trang quản lý MCP của Cursor rằng `agentflow` đã bật.
+
+### Claude Code
+
+Ưu tiên dùng CLI chính thức, không ghi đè `~/.claude.json` bằng tay:
+
+```bash
+claude mcp add --transport http --scope user agentflow "<ENDPOINT>" \
+  --header "Authorization: Bearer <API_TOKEN>"
+```
+
+Nếu đã có máy chủ cùng tên, đọc cấu hình hiện tại trước, rồi chỉ cập nhật `agentflow`. Xong thì chạy:
+
+```bash
+claude mcp get agentflow
+claude mcp list
+```
+
+### CodeBuddy
+
+Trong CodeBuddy IDE, mở cấu hình người dùng từ trang quản lý MCP. Với CodeBuddy Code, cập nhật tệp đầu tiên đã tồn tại theo thứ tự `~/.codebuddy/.mcp.json`, `~/.codebuddy/mcp.json`, `~/.codebuddy.json`. Cấu hình lần đầu thì dùng `~/.codebuddy/.mcp.json`.
+
+1. Nếu tệp đã tồn tại, tạo bản sao lưu có dấu thời gian trước.
+2. Giữ nguyên mọi trường của JSON hiện có và gộp mục `agentflow` dưới đây vào `mcpServers`:
+
+```json
+{
+  "mcpServers": {
+    "agentflow": {
+      "url": "<ENDPOINT>",
+      "headers": {
+        "Authorization": "Bearer <API_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+3. Kiểm tra cú pháp JSON, rồi xác nhận trong trang quản lý MCP của CodeBuddy rằng `agentflow` đã bật.
+
+### Codex
+
+Tệp cấu hình: `~/.codex/config.toml`
+
+1. Nếu tệp đã tồn tại, tạo bản sao lưu có dấu thời gian trước.
+2. Giữ nguyên cấu hình TOML hiện có và các máy chủ MCP khác, chỉ thêm hoặc cập nhật đoạn sau:
+
+```toml
+[mcp_servers.agentflow]
+url = "<ENDPOINT>"
+http_headers = { Authorization = "Bearer <API_TOKEN>" }
+```
+
+3. Kiểm tra cú pháp TOML và chạy:
+
+```bash
+codex mcp list
+```
+
+## Kiểm tra kết nối chung
+
+Sau khi cấu hình client, dùng yêu cầu dưới đây để kiểm tra LoopForge trả về danh sách công cụ MCP:
+
+```bash
+API_TOKEN="<API_TOKEN>"
+ENDPOINT="<ENDPOINT>"
+
+curl -sS "$ENDPOINT" \
+  -H "Authorization: Bearer $API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+```
+
+Chỉ coi là kết nối thành công khi kết quả có danh sách `tools` không rỗng. Nếu client đang chạy, khởi động lại hoặc tải lại MCP rồi kiểm tra lại danh sách công cụ.
+
+## Xử lý lỗi
+
+- **401 / token invalid**: kiểm tra header Authorization có dạng `Bearer <API_TOKEN>`, khóa không có dấu nháy, khoảng trắng hay xuống dòng thừa. Vẫn lỗi thì thu hồi khóa cũ ở "Cài đặt → Khóa truy cập" và tạo khóa mới.
+- **404 / không kết nối được**: kiểm tra ENDPOINT là địa chỉ `/mcp` đầy đủ, không nối `/mcp` hai lần.
+- **Client không có công cụ**: kiểm tra cú pháp tệp cấu hình, phạm vi cấu hình và tên máy chủ; khởi động lại client rồi thử lại.
+- **Mất cấu hình cũ**: khôi phục ngay từ bản sao lưu có dấu thời gian, rồi làm lại bước "chỉ gộp agentflow".
+- **Không tìm thấy lệnh**: trước hết xác nhận client tương ứng đã được cài, rồi dùng cách cài chính thức của client đó; không tự ý cài phần mềm không liên quan.
+
+## Báo cáo
+
+Làm xong chỉ báo cáo cho người dùng:
+
+> Client | Tệp cấu hình đã sửa hoặc phạm vi CLI | Có giữ cấu hình cũ không | tools/list có thành công không | Có cần khởi động lại không
+
+Token phải được che; không in giá trị đầy đủ trong câu trả lời cuối.

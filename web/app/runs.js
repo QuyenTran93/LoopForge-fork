@@ -308,7 +308,7 @@ function runYieldPending(r){return r?.status==='running'&&Boolean(r?.yieldReques
 function runYielded(r){return normalizeRunStatus(r?.status)==='queued'&&Number(r?.yieldCount||0)>0}
 function runPriorityChipHTML(r,cls='run-chip'){
   if(!runIsUrgent(r))return '';
-  return `<span class="${cls} run-chip-urgent" title="${escapeHTML('紧急需求：优先获得运行名额，必要时其他运行在节点之间让出名额')}">${runIconSlot('priority-bolt',11,'run-chip-glyph')}紧急</span>`;
+  return `<span class="${cls} run-chip-urgent" title="${escapeHTML('紧急需求：优先获得运行名额，必要时其他运行在节点之间让出名额')}">${runIconSlot('priority-bolt',11,'run-chip-glyph')}<span>紧急</span></span>`;
 }
 function runStatusTone(r){
   if(r?.pauseRequested||r?.status==='paused')return 'warn';

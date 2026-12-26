@@ -13,6 +13,9 @@ import (
 	"runtime/debug"
 	"strings"
 	"time"
+
+	"agentflow/internal/locale"
+	"golang.org/x/text/language"
 )
 
 var studioReleaseVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
@@ -133,6 +136,113 @@ func injectBuildCommit(html string) string {
 	return strings.Replace(html, "</body>", label, 1)
 }
 
+// mcpSetupLanguage picks the MCP setup guide for a request: the explicit
+// X-LoopForge-Language header, then the page language cookie, then
+// Accept-Language. It returns "vi", "en" or "zh". A request that names no
+// supported language (agents that curl the guide send none) gets the
+// deployment default (LOOPFORGE_DEFAULT_LANGUAGE): Chinese upstream, English
+// where the deployment chose it.
+// locale.Request only knows zh/en, so the Vietnamese choice lives here until
+// the backend learns vi.
+func mcpSetupLanguage(r *http.Request) string {
+	pick := func(value string, allowed ...string) string {
+		value = strings.ToLower(strings.TrimSpace(value))
+		for _, lang := range allowed {
+			if value == lang {
+				return lang
+			}
+		}
+		return ""
+	}
+	if lang := pick(r.Header.Get("X-LoopForge-Language"), "vi", "en", "zh"); lang != "" {
+		return lang
+	}
+	if c, err := r.Cookie("loopforge_ui_lang"); err == nil {
+		if lang := pick(c.Value, "vi", "en"); lang != "" {
+			return lang
+		}
+	}
+	if c, err := r.Cookie("loopforge_lang"); err == nil {
+		if lang := pick(c.Value, "en", "zh"); lang != "" {
+			return lang
+		}
+	}
+	tags, _, err := language.ParseAcceptLanguage(r.Header.Get("Accept-Language"))
+	if err == nil {
+		for _, tag := range tags {
+			base, _, _ := tag.Raw()
+			switch base.String() {
+			case "mul", "und":
+				continue
+			case "vi", "en", "zh":
+				return base.String()
+			default:
+				return string(locale.Default())
+			}
+		}
+	}
+	return string(locale.Default())
+}
+
+// serveMCPSetup answers /mcp-setup.txt in the request language. mcp-setup.txt
+// stays the Chinese original; mcp-setup.<lang>.txt are its translations. A
+// missing translation falls back to the deployment default, then Chinese.
+func serveMCPSetup(static fs.FS, w http.ResponseWriter, r *http.Request) bool {
+	name := "mcp-setup.txt"
+	for _, lang := range []string{mcpSetupLanguage(r), string(locale.Default())} {
+		if lang == "zh" {
+			break
+		}
+		if _, err := fs.Stat(static, "mcp-setup."+lang+".txt"); err == nil {
+			name = "mcp-setup." + lang + ".txt"
+			break
+		}
+	}
+	raw, err := fs.ReadFile(static, name)
+	if err != nil {
+		return false
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Vary", "Accept-Language, Cookie, X-LoopForge-Language")
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(raw)
+	}
+	return true
+}
+
+// extensionNLSBundles maps the page language cookie (loopforge_ui_lang) to the
+// package.nls.<lang>.json bundle the workspace extension ships besides the
+// English package.nls.json.
+var extensionNLSBundles = map[string]string{"vi": "vi", "zh": "zh-cn"}
+
+// serveExtensionNLS answers package.nls.json in the page language. VS Code for
+// the Web only reads package.nls.json for extensions given by location
+// (additionalBuiltinExtensions) and never the package.nls.<lang>.json files.
+// The extension URL cannot carry the language (a query breaks extension
+// identification and activation), so the loopforge_ui_lang cookie picks the
+// bundle. English or an unknown language gets package.nls.json as usual.
+func serveExtensionNLS(static fs.FS, w http.ResponseWriter, r *http.Request) bool {
+	w.Header().Add("Vary", "Cookie")
+	c, err := r.Cookie("loopforge_ui_lang")
+	if err != nil {
+		return false
+	}
+	bundle, ok := extensionNLSBundles[strings.ToLower(strings.TrimSpace(c.Value))]
+	if !ok {
+		return false
+	}
+	raw, err := fs.ReadFile(static, "extensions/agentflow-workspace/package.nls."+bundle+".json")
+	if err != nil {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+	return true
+}
+
 func studioFileServer(static fs.FS) http.Handler {
 	const chatPath = "/chatbot/"
 	files := http.FileServer(http.FS(static))
@@ -153,6 +263,9 @@ func studioFileServer(static fs.FS) http.Handler {
 				}
 			}
 			nativeFiles.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == "/mcp-setup.txt" && serveMCPSetup(static, w, r) {
 			return
 		}
 		if r.URL.Path == "/login.html" {
@@ -189,6 +302,9 @@ func studioFileServer(static fs.FS) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/extensions/agentflow-workspace/") ||
 			r.URL.Path == "/vscode.js" || r.URL.Path == "/vscode.css" {
 			w.Header().Set("Cache-Control", "no-store")
+		}
+		if r.URL.Path == "/extensions/agentflow-workspace/package.nls.json" && serveExtensionNLS(static, w, r) {
+			return
 		}
 		files.ServeHTTP(w, r)
 	})

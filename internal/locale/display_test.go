@@ -143,3 +143,15 @@ func TestRestoreTranscriptNotesFromStored(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeTranscriptNotes(t *testing.T) {
+	note := "[此尝试未完成，以上思考未用于最终回复。]"
+	for _, lang := range []Language{English, Vietnamese} {
+		if got := NormalizeTranscriptNotes("a" + lang.Transcript(note) + "b" + note); got != "a"+note+"b"+note {
+			t.Fatalf("%s normalized = %q", lang, got)
+		}
+	}
+	if got := NormalizeTranscriptNotes("plain"); got != "plain" {
+		t.Fatalf("plain = %q", got)
+	}
+}

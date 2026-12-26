@@ -276,3 +276,22 @@ func RestoreTranscriptNotesFrom(text, stored string) string {
 	}
 	return text
 }
+
+// NormalizeTranscriptNotes replaces every English or Vietnamese translation
+// of the platform's transcript notes in text with the Chinese source, so a
+// transcript read in any display language compares equal to the stored one
+// when both are normalized. Use it only to compare; text that quotes a
+// translated note keeps its own words where it is stored.
+func NormalizeTranscriptNotes(text string) string {
+	if text == "" {
+		return text
+	}
+	for _, note := range transcriptNotes {
+		for _, lang := range []Language{English, Vietnamese} {
+			if translated := lang.ExactMessage(note); translated != note {
+				text = strings.ReplaceAll(text, translated, note)
+			}
+		}
+	}
+	return text
+}

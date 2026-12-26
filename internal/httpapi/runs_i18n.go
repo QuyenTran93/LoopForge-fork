@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"sort"
 	"strings"
@@ -42,8 +43,8 @@ func localizeRunNodes(run domain.Run, lang locale.Language) domain.Run {
 			cp.RecoveryState = n.EffectiveRecoveryState()
 			cp.FailureKind = n.RecoveryKind()
 			cp.Error = lang.DisplayFreeText(cp.Error)
-			cp.Activity = lang.Display(cp.Activity)
-			cp.SkipReason = lang.Display(cp.SkipReason)
+			cp.Activity = lang.DisplayFreeText(cp.Activity)
+			cp.SkipReason = lang.DisplayFreeText(cp.SkipReason)
 			cp.Feedback = lang.Transcript(cp.Feedback)
 			cp.Output = lang.Transcript(cp.Output)
 			cp.OutputTail = lang.Transcript(cp.OutputTail)
@@ -59,6 +60,28 @@ func localizeRunNodes(run domain.Run, lang locale.Language) domain.Run {
 	return run
 }
 
+// nodeNameEventTypes are run events whose whole message is a node name
+// followed by short engine copy ("%s 开始执行", "%s 已完成",
+// "%s 启动子流程 %s"). Only these go through such short suffix or infix
+// catalog patterns; any other event message may carry a reviewer's note, a
+// tool's error or an agent's words, so it only gets exact or anchored
+// catalog copy (locale.DisplayFreeText).
+var nodeNameEventTypes = map[string]bool{
+	"node.started":   true,
+	"node.succeeded": true,
+	"sop.started":    true,
+}
+
+// localizeRunEvent translates one run event message for lang.
+func localizeRunEvent(event domain.RunEvent, lang locale.Language) domain.RunEvent {
+	if nodeNameEventTypes[event.Type] {
+		event.Message = lang.Display(event.Message)
+	} else {
+		event.Message = lang.DisplayFreeText(event.Message)
+	}
+	return event
+}
+
 // localizeRunEvents returns a translated copy of run events for lang.
 func localizeRunEvents(events []domain.RunEvent, lang locale.Language) []domain.RunEvent {
 	if !lang.IsEnglish() || len(events) == 0 {
@@ -66,8 +89,7 @@ func localizeRunEvents(events []domain.RunEvent, lang locale.Language) []domain.
 	}
 	out := make([]domain.RunEvent, len(events))
 	for i, event := range events {
-		event.Message = lang.Display(event.Message)
-		out[i] = event
+		out[i] = localizeRunEvent(event, lang)
 	}
 	return out
 }
@@ -90,24 +112,70 @@ func localizeTelemetryEvent(event domain.TelemetryEvent, lang locale.Language) d
 		return event
 	}
 	if !agentTelemetryCategories[event.Category] {
-		event.Message = lang.Display(event.Message)
+		event.Message = lang.DisplayFreeText(event.Message)
 	}
 	event.Message = lang.Transcript(event.Message)
 	return event
 }
 
 // transcriptJSON encodes payload and replaces the platform's transcript
-// notes for lang. The notes and their translations contain no characters
-// JSON escapes, so the replacement keeps the encoding valid.
+// notes for lang. Only platform copy is translated: a user message (an
+// object with role "user" and content) is what a person typed, so a note it
+// quotes stays as written. Payloads that carry no note are returned as
+// encoded.
 func transcriptJSON(payload any, lang locale.Language) ([]byte, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
-	if lang.IsEnglish() {
-		raw = []byte(lang.Transcript(string(raw)))
+	if !lang.IsEnglish() || !containsTranscriptNote(raw) {
+		return raw, nil
 	}
-	return raw, nil
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var tree any
+	if err := decoder.Decode(&tree); err != nil {
+		return nil, err
+	}
+	return json.Marshal(translateTranscriptTree(tree, lang))
+}
+
+func containsTranscriptNote(raw []byte) bool {
+	for _, note := range locale.TranscriptNotes() {
+		if bytes.Contains(raw, []byte(note)) {
+			return true
+		}
+	}
+	return false
+}
+
+// translateTranscriptTree replaces transcript notes in the string values of a
+// decoded JSON value, skipping user messages.
+func translateTranscriptTree(value any, lang locale.Language) any {
+	switch v := value.(type) {
+	case string:
+		return lang.Transcript(v)
+	case []any:
+		for i, item := range v {
+			v[i] = translateTranscriptTree(item, lang)
+		}
+		return v
+	case map[string]any:
+		if isUserMessage(v) {
+			return v
+		}
+		for k, item := range v {
+			v[k] = translateTranscriptTree(item, lang)
+		}
+		return v
+	}
+	return value
+}
+
+func isUserMessage(object map[string]any) bool {
+	role, _ := object["role"].(string)
+	_, hasContent := object["content"]
+	return role == "user" && hasContent
 }
 
 // writeTranscriptJSON writes payload as a JSON response with the transcript
@@ -140,7 +208,7 @@ func localizeScheduleBlockers(blockers []domain.ScheduleJobBlocker, lang locale.
 		if len(blocker.Stuck) > 0 {
 			stuck := make([]domain.ScheduleBlockerStuck, len(blocker.Stuck))
 			for j, st := range blocker.Stuck {
-				st.Reason = lang.Display(st.Reason)
+				st.Reason = lang.DisplayFreeText(st.Reason)
 				stuck[j] = st
 			}
 			blocker.Stuck = stuck
@@ -161,9 +229,9 @@ func displayBlockerReason(reason string, lang locale.Language) string {
 	}
 	head, cause, found := strings.Cut(reason, alignRunStartFailedSeparator)
 	if !found {
-		return lang.Display(reason)
+		return lang.DisplayFreeText(reason)
 	}
-	return lang.Display(head) + lang.ExactMessage(alignRunStartFailedSeparator) + lang.DisplayFreeText(cause)
+	return lang.DisplayFreeText(head) + lang.ExactMessage(alignRunStartFailedSeparator) + lang.DisplayFreeText(cause)
 }
 
 // localizeScheduleError returns a schedule job's lastError (or an
@@ -249,27 +317,43 @@ func splitBlockerReasons(text string, blockers []domain.ScheduleJobBlocker) ([]s
 // restoreTranscriptNotes returns messages with the platform's transcript
 // notes back in their Chinese source, so a client saving a transcript it read
 // in English or Vietnamese, or sending the next turn on it, matches and
-// stores the Chinese source. Only assistant messages carry the notes (in
-// their reply and reasoning activity); user messages are left as typed.
-// stored is the transcript the server keeps for the conversation (nil when
-// there is none): a message with a stored counterpart gets back only the
-// notes that counterpart carries, so a reply that merely quotes a translated
-// note still matches the stored transcript.
+// stores the Chinese source. stored is the transcript the server keeps for
+// the conversation (nil when there is none). A message that equals its stored
+// counterpart once the notes are normalized on both sides is the stored
+// message read in another language, so the stored message is kept as is:
+// that covers user messages and replies that quote a note or its
+// translation. Other assistant messages (new ones, or ones the client
+// changed) get the notes back; user messages are left as typed.
 func restoreTranscriptNotes(messages, stored []domain.AssistantMessage) []domain.AssistantMessage {
 	var out []domain.AssistantMessage
-	for i, message := range messages {
-		if message.Role != "assistant" {
-			continue
+	set := func(i int, message domain.AssistantMessage) {
+		if out == nil {
+			out = append([]domain.AssistantMessage(nil), messages...)
 		}
+		out[i] = message
+	}
+	for i, message := range messages {
 		raw, err := json.Marshal(message)
 		if err != nil {
 			continue
 		}
 		var source string
-		if i < len(stored) && stored[i].Role == "assistant" {
+		if i < len(stored) && stored[i].Role == message.Role {
 			if storedRaw, err := json.Marshal(stored[i]); err == nil {
 				source = string(storedRaw)
 			}
+		}
+		if source != "" {
+			if string(raw) == source {
+				continue
+			}
+			if locale.NormalizeTranscriptNotes(string(raw)) == locale.NormalizeTranscriptNotes(source) {
+				set(i, stored[i])
+				continue
+			}
+		}
+		if message.Role != "assistant" {
+			continue
 		}
 		restored := locale.RestoreTranscriptNotesFrom(string(raw), source)
 		if restored == string(raw) {
@@ -279,10 +363,7 @@ func restoreTranscriptNotes(messages, stored []domain.AssistantMessage) []domain
 		if err := json.Unmarshal([]byte(restored), &cp); err != nil {
 			continue
 		}
-		if out == nil {
-			out = append([]domain.AssistantMessage(nil), messages...)
-		}
-		out[i] = cp
+		set(i, cp)
 	}
 	if out == nil {
 		return messages

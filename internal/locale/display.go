@@ -234,14 +234,44 @@ func (l Language) Transcript(text string) string {
 // transcript a client saves after reading it through Transcript. Stored
 // transcripts keep the Chinese source.
 func RestoreTranscriptNotes(text string) string {
+	return RestoreTranscriptNotesFrom(text, "")
+}
+
+// RestoreTranscriptNotesFrom is RestoreTranscriptNotes for text that is a
+// translated view of stored, the Chinese source the server keeps. Only notes
+// the stored text actually carries are put back: text that merely quotes a
+// translated note (an agent or a user writing those words) stays as written,
+// so it still matches stored. With stored empty (no stored counterpart) every
+// translated note is put back.
+func RestoreTranscriptNotesFrom(text, stored string) string {
 	if text == "" {
 		return text
 	}
-	for _, note := range transcriptNotes {
+	if stored != "" {
+		if text == stored {
+			return text
+		}
 		for _, lang := range []Language{English, Vietnamese} {
-			if translated := lang.ExactMessage(note); translated != note && strings.Contains(text, translated) {
-				text = strings.ReplaceAll(text, translated, note)
+			if lang.Transcript(stored) == text {
+				return stored
 			}
+		}
+	}
+	for _, note := range transcriptNotes {
+		if stored != "" && !strings.Contains(stored, note) {
+			continue
+		}
+		for _, lang := range []Language{English, Vietnamese} {
+			translated := lang.ExactMessage(note)
+			if translated == note || !strings.Contains(text, translated) {
+				continue
+			}
+			if stored != "" && strings.Contains(stored, translated) {
+				// stored holds both the note and a quote of its translation;
+				// which occurrence is which cannot be told apart here.
+				continue
+			}
+			text = strings.ReplaceAll(text, translated, note)
 		}
 	}
 	return text

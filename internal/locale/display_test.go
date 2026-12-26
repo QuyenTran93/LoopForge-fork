@@ -124,3 +124,22 @@ func TestRestoreTranscriptNotes(t *testing.T) {
 		}
 	}
 }
+
+// Restoring against a stored copy puts back only notes the copy carries.
+func TestRestoreTranscriptNotesFromStored(t *testing.T) {
+	note := TranscriptNotes()[0]
+	for _, lang := range []Language{English, Vietnamese} {
+		translated := lang.Transcript(note)
+		quoted := `{"content":"quote ` + translated + `"}`
+		if got := RestoreTranscriptNotesFrom(quoted, quoted); got != quoted {
+			t.Errorf("%s quote rewritten: %q", lang, got)
+		}
+		stored := `{"content":"想法` + note + `"}`
+		if got := RestoreTranscriptNotesFrom(lang.Transcript(stored), stored); got != stored {
+			t.Errorf("%s note not restored: %q", lang, got)
+		}
+		if got := RestoreTranscriptNotesFrom("x"+translated, ""); got != "x"+note {
+			t.Errorf("%s no stored copy: %q", lang, got)
+		}
+	}
+}

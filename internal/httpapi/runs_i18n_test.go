@@ -287,6 +287,7 @@ func TestScheduleToggleResponseLocalizesBlockers(t *testing.T) {
 		Kind: domain.ScheduleBlockerBaseline, RepositoryID: "repo", Reason: "流水线已取消",
 		Stuck: []domain.ScheduleBlockerStuck{{IssueID: "login", Reason: "流水线已取消"}},
 	}}
+	job.LastStatus, job.LastError = "waiting", "流水线已取消"
 	if err := st.PutScheduleJob(job); err != nil {
 		t.Fatal(err)
 	}
@@ -306,9 +307,112 @@ func TestScheduleToggleResponseLocalizesBlockers(t *testing.T) {
 		if len(got.Blockers) != 1 || got.Blockers[0].Reason != want || got.Blockers[0].Stuck[0].Reason != want {
 			t.Fatalf("%s toggle blockers = %+v, want %q", lang, got.Blockers, want)
 		}
+		if got.LastError != want {
+			t.Fatalf("%s toggle lastError = %q, want %q", lang, got.LastError, want)
+		}
 	}
-	if stored, _ := st.ScheduleJob(created.ID); stored.Blockers[0].Reason != "流水线已取消" {
-		t.Fatalf("stored blocker changed: %+v", stored.Blockers)
+	if stored, _ := st.ScheduleJob(created.ID); stored.Blockers[0].Reason != "流水线已取消" || stored.LastError != "流水线已取消" {
+		t.Fatalf("stored blocker changed: %+v %q", stored.Blockers, stored.LastError)
+	}
+}
+
+// A job waiting on a baseline stores its blockers' reasons joined with "; "
+// as lastError; each part reaches the reader in their language.
+func TestLocalizeScheduleErrorWhileWaitingOnBaseline(t *testing.T) {
+	conflict := (&engine.AlignConflictError{Integrate: "agentflow/integration", Default: "main", Files: []string{"a.go"}}).Error()
+	stored := "仓库基线冲突，暂停自动触发; 流水线已取消"
+	cases := map[string]string{
+		"zh": stored,
+		"en": "repository baseline is blocked; LOOP canceled.",
+		"vi": "baseline của kho đang bị chặn; LOOP đã bị huỷ.",
+	}
+	for lang, want := range cases {
+		if got := localizeScheduleError(stored, locale.Language(lang)); got != want {
+			t.Errorf("%s lastError = %q, want %q", lang, got, want)
+		}
+	}
+	if got := localizeScheduleError(conflict, locale.Vietnamese); !strings.HasPrefix(got, "Nhánh tích hợp agentflow/integration xung đột với nhánh mặc định main (a.go).") {
+		t.Errorf("vi conflict = %q", got)
+	}
+	if got := localizeScheduleError(conflict, locale.English); got != conflict {
+		t.Errorf("en conflict = %q", got)
+	}
+	free := "git fetch failed; exit status 128"
+	if got := localizeScheduleError(free, locale.English); got != free {
+		t.Errorf("free text rewritten: %q", got)
+	}
+}
+
+// An assistant reply that quotes the translated note (the agent wrote those
+// words itself) is left as stored, so the transcript still matches; a note
+// the stored message carries in Chinese is restored.
+func TestRestoreTranscriptNotesFollowsStoredTranscript(t *testing.T) {
+	for _, lang := range []string{"en", "vi"} {
+		note := reasoningNoteTranslations[lang]
+		quoted := domain.AssistantMessage{Role: "assistant", Content: "The CLI writes " + note}
+		stored := []domain.AssistantMessage{quoted}
+		if got := restoreTranscriptNotes([]domain.AssistantMessage{quoted}, stored); got[0].Content != quoted.Content {
+			t.Fatalf("%s quoted reply rewritten: %q", lang, got[0].Content)
+		}
+		withNote := []domain.AssistantMessage{{Role: "assistant", Content: "答复", Activity: []domain.AssistantActivityEvent{{Kind: "thinking", Text: "想法" + reasoningNote}}}}
+		read := []domain.AssistantMessage{{Role: "assistant", Content: "答复", Activity: []domain.AssistantActivityEvent{{Kind: "thinking", Text: "想法" + note}}}}
+		if got := restoreTranscriptNotes(read, withNote); got[0].Activity[0].Text != "想法"+reasoningNote {
+			t.Fatalf("%s note not restored: %+v", lang, got[0])
+		}
+		// Both a real note and a quote of its translation: the translated view
+		// of the stored message is mapped back exactly.
+		both := []domain.AssistantMessage{{Role: "assistant", Content: "quote: " + note, Activity: []domain.AssistantActivityEvent{{Kind: "thinking", Text: "想法" + reasoningNote}}}}
+		view := []domain.AssistantMessage{{Role: "assistant", Content: "quote: " + note, Activity: []domain.AssistantActivityEvent{{Kind: "thinking", Text: "想法" + note}}}}
+		got := restoreTranscriptNotes(view, both)
+		if got[0].Content != "quote: "+note || got[0].Activity[0].Text != "想法"+reasoningNote {
+			t.Fatalf("%s mixed restore = %+v", lang, got[0])
+		}
+	}
+}
+
+// A conversation whose reply quotes the translated reasoning note keeps
+// working: the next turn sent on the transcript read in English or
+// Vietnamese matches the stored transcript instead of failing with 409.
+func TestAssistantTurnAfterReplyQuotingReasoningNote(t *testing.T) {
+	for _, lang := range []string{"zh", "en", "vi"} {
+		t.Run(lang, func(t *testing.T) {
+			h, owner := workbenchFixture(t)
+			h.generate = func(context.Context, string, domain.User) (string, error) {
+				return `{"message":"回复","drafts":[]}`, nil
+			}
+			id := "reasoning-note-quote"
+			quote := "The note reads " + reasoningNoteTranslations["en"]
+			session := domain.AssistantSession{ID: id, ProjectID: "workbench", Messages: []domain.AssistantMessage{
+				{Role: "user", Content: "what does the note say?", CreatedAt: time.Now().UTC()},
+				{Role: "assistant", Content: quote, CreatedAt: time.Now().UTC()},
+			}}
+			if err := h.repo.PutAssistantSession(owner.ID, session); err != nil {
+				t.Fatal(err)
+			}
+			c, rec := workbenchContext(owner, http.MethodGet, "/api/assistant/sessions/"+id, bytes.NewBuffer(nil))
+			c.Request.Header.Set("X-LoopForge-Language", lang)
+			c.Params = gin.Params{{Key: "id", Value: id}}
+			h.session(c)
+			var opened domain.AssistantSession
+			if err := json.Unmarshal(rec.Body.Bytes(), &opened); err != nil || rec.Code != http.StatusOK {
+				t.Fatalf("open: %d %s", rec.Code, rec.Body.String())
+			}
+			messages := append(opened.Messages, domain.AssistantMessage{Role: "user", Content: "继续"})
+			body, err := json.Marshal(gin.H{"projectId": "workbench", "sessionId": id, "clientRequestId": "quote-" + lang, "messages": messages})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, rec = workbenchContext(owner, http.MethodPost, "/api/assistant/generations", bytes.NewBuffer(body))
+			c.Request.Header.Set("X-LoopForge-Language", lang)
+			h.startGeneration(c)
+			if rec.Code != http.StatusAccepted {
+				t.Fatalf("send: %d %s", rec.Code, rec.Body.String())
+			}
+			stored := waitForCompletedGeneration(t, h, owner.ID, id)
+			if len(stored.Messages) < 3 || stored.Messages[1].Content != quote {
+				t.Fatalf("stored transcript = %+v", stored.Messages)
+			}
+		})
 	}
 }
 
@@ -317,7 +421,7 @@ func TestScheduleToggleResponseLocalizesBlockers(t *testing.T) {
 func TestRestoreTranscriptNotesBeforeSaving(t *testing.T) {
 	for lang, note := range reasoningNoteTranslations {
 		messages := []domain.AssistantMessage{{Role: "assistant", Content: "答复", Activity: []domain.AssistantActivityEvent{{Kind: "thinking", Text: "想法" + note}}}}
-		got := restoreTranscriptNotes(messages)
+		got := restoreTranscriptNotes(messages, nil)
 		if got[0].Activity[0].Text != "想法"+reasoningNote || got[0].Content != "答复" {
 			t.Fatalf("%s restored = %+v", lang, got[0])
 		}
@@ -410,7 +514,7 @@ func TestAssistantTurnAfterTranslatedSessionRestoresReasoningNote(t *testing.T) 
 func TestRestoreTranscriptNotesKeepsUserMessages(t *testing.T) {
 	typed := "why " + reasoningNoteTranslations["en"]
 	messages := []domain.AssistantMessage{{Role: "user", Content: typed}}
-	if got := restoreTranscriptNotes(messages); got[0].Content != typed {
+	if got := restoreTranscriptNotes(messages, nil); got[0].Content != typed {
 		t.Fatalf("user message changed: %q", got[0].Content)
 	}
 }

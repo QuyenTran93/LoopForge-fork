@@ -62,9 +62,6 @@ func (h *assistantHandlers) startGeneration(c *gin.Context) {
 			return
 		}
 	}
-	// A transcript read in English or Vietnamese carries translated notes;
-	// compare and store it with the Chinese source.
-	req.Messages = restoreTranscriptNotes(req.Messages)
 	if req.SessionID == "" {
 		req.SessionID = newAssistantSessionID()
 	}
@@ -77,6 +74,10 @@ func (h *assistantHandlers) startGeneration(c *gin.Context) {
 		c.JSON(403, gin.H{"error": err.Error()})
 		return
 	}
+	// A transcript read in English or Vietnamese carries translated notes;
+	// compare and store it with the Chinese source.
+	prior, _ := h.repo.AssistantSession(ownerID, req.SessionID)
+	req.Messages = restoreTranscriptNotes(req.Messages, prior.Messages)
 	if err := h.bindSOPDesignerTranscript(ownerID, &req); err != nil {
 		c.JSON(409, gin.H{"error": err.Error()})
 		return

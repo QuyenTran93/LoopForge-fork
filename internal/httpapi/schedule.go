@@ -284,6 +284,7 @@ func (h *scheduleHandlers) scheduleJobs(c *gin.Context) {
 			return
 		}
 		stored.Blockers = localizeScheduleBlockers(stored.Blockers, locale.Request(c.Request))
+		stored.LastError = localizeScheduleError(stored.LastError, locale.Request(c.Request))
 		c.JSON(200, stored)
 	}
 }
@@ -335,6 +336,7 @@ func (h *scheduleHandlers) bindScheduleRunAs(c *gin.Context, job *domain.Schedul
 			return true
 		}
 		stored.Blockers = localizeScheduleBlockers(stored.Blockers, locale.Request(c.Request))
+		stored.LastError = localizeScheduleError(stored.LastError, locale.Request(c.Request))
 		c.JSON(200, stored)
 		return true
 	}
@@ -463,6 +465,7 @@ func (h *scheduleHandlers) scheduleJobEnabled(c *gin.Context) {
 		return
 	}
 	saved.Blockers = localizeScheduleBlockers(saved.Blockers, locale.Request(c.Request))
+	saved.LastError = localizeScheduleError(saved.LastError, locale.Request(c.Request))
 	c.JSON(200, withScheduleNextRun(saved))
 }
 
@@ -492,6 +495,7 @@ func (h *scheduleHandlers) scheduleJobRun(c *gin.Context) {
 		return
 	}
 	job.Blockers = localizeScheduleBlockers(job.Blockers, locale.Request(c.Request))
+	job.LastError = localizeScheduleError(job.LastError, locale.Request(c.Request))
 	c.JSON(http.StatusAccepted, job)
 }
 

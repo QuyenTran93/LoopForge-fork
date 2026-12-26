@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"strings"
 
 	"agentflow/internal/domain"
 	"agentflow/internal/locale"
@@ -148,12 +149,38 @@ func localizeScheduleBlockers(blockers []domain.ScheduleJobBlocker, lang locale.
 	return out
 }
 
+// localizeScheduleError returns a schedule job's lastError (or an
+// execution's error) in the display language. A job waiting on a baseline
+// stores its blockers' reasons joined with "; ", so each part is translated
+// on its own; other errors are a tool's or the platform's message and only
+// go through exact or anchored catalog copy. The stored text is not modified.
+func localizeScheduleError(text string, lang locale.Language) string {
+	if !lang.IsEnglish() || strings.TrimSpace(text) == "" {
+		return text
+	}
+	if translated := lang.DisplayFreeText(text); translated != text {
+		return translated
+	}
+	parts := strings.Split(text, "; ")
+	if len(parts) == 1 {
+		return text
+	}
+	for i, part := range parts {
+		parts[i] = lang.DisplayFreeText(part)
+	}
+	return strings.Join(parts, "; ")
+}
+
 // restoreTranscriptNotes returns messages with the platform's transcript
 // notes back in their Chinese source, so a client saving a transcript it read
 // in English or Vietnamese, or sending the next turn on it, matches and
 // stores the Chinese source. Only assistant messages carry the notes (in
 // their reply and reasoning activity); user messages are left as typed.
-func restoreTranscriptNotes(messages []domain.AssistantMessage) []domain.AssistantMessage {
+// stored is the transcript the server keeps for the conversation (nil when
+// there is none): a message with a stored counterpart gets back only the
+// notes that counterpart carries, so a reply that merely quotes a translated
+// note still matches the stored transcript.
+func restoreTranscriptNotes(messages, stored []domain.AssistantMessage) []domain.AssistantMessage {
 	var out []domain.AssistantMessage
 	for i, message := range messages {
 		if message.Role != "assistant" {
@@ -163,7 +190,13 @@ func restoreTranscriptNotes(messages []domain.AssistantMessage) []domain.Assista
 		if err != nil {
 			continue
 		}
-		restored := locale.RestoreTranscriptNotes(string(raw))
+		var source string
+		if i < len(stored) && stored[i].Role == "assistant" {
+			if storedRaw, err := json.Marshal(stored[i]); err == nil {
+				source = string(storedRaw)
+			}
+		}
+		restored := locale.RestoreTranscriptNotesFrom(string(raw), source)
 		if restored == string(raw) {
 			continue
 		}

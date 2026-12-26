@@ -445,7 +445,7 @@ func (h *assistantHandlers) session(c *gin.Context) {
 			return
 		}
 		conv := body.assistantConversation
-		conv.Messages = restoreTranscriptNotes(conv.Messages)
+		conv.Messages = restoreTranscriptNotes(conv.Messages, existing.Messages)
 		if !restoreAssistantActivities(conv.Messages, existing.Messages) {
 			c.JSON(409, gin.H{"error": "The session run record has been updated; reopen it before saving"})
 			return

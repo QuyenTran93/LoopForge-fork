@@ -86,6 +86,7 @@ func (h *scheduleHandlers) visibleScheduleJobs(r *http.Request, jobs []domain.Sc
 			}
 			job.LastSessionGone = false
 			job.Blockers = localizeScheduleBlockers(job.Blockers, locale.Request(r))
+			job.LastError = localizeScheduleError(job.LastError, locale.Request(r))
 			job = withScheduleNextRun(job)
 			if job.LastSessionID != "" && job.LastStatus != "running" {
 				sessionIDs = append(sessionIDs, job.LastSessionID)

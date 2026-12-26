@@ -73,6 +73,7 @@
   "CodeBuddy 命令为空": "Lệnh CodeBuddy đang trống",
   "Codex 个人 API Key 未配置": "Chưa cấu hình API Key cá nhân cho Codex",
   "External work item is closed; reopen it in the external system first": "Yêu cầu bên ngoài đã đóng; hãy mở lại trong hệ thống bên ngoài trước",
+  "Integration branch %s conflicts with default branch %s (%s). Scheduled dispatch for this repository is paused; the alignment Agent is resolving and merging into the baseline automatically, and scheduled tasks will resume afterward": "Nhánh tích hợp %s xung đột với nhánh mặc định %s (%s). Việc tự động điều phối theo lịch cho kho này đang tạm dừng; Agent căn chỉnh đang tự giải quyết và hợp nhất vào baseline, các tác vụ theo lịch sẽ tiếp tục sau đó",
   "LOOP 不存在": "Không tìm thấy LOOP.",
   "LOOP 嵌套超过 %d 层": "LOOP lồng nhau vượt quá giới hạn %d cấp.",
   "LOOP 嵌套链出现循环": "Phát hiện LOOP lồng nhau theo vòng tròn.",

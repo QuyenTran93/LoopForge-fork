@@ -66,6 +66,7 @@ import { groupSessionHistory, scheduledSession, sessionProjectName } from "./ses
 import { runSessionState, sessionName, sessionReplyStatus, sessionTooltip, sidebarReplyStatus } from "./session-status.js";
 import { displayCopy, displayProjectName, uiText } from "./display-copy.js";
 import { unreadReply, useReadReplies } from "./session-unread.js";
+import { isGenerationFailedText, isGenerationStoppedText } from "./unfinished-outcome.js";
 import ReferenceInput from "./ReferenceInput";
 import Participants, { Avatar, authorFor } from "./Participants";
 import IssueContext from "./IssueContext";
@@ -263,8 +264,8 @@ function ReplyHeading({ message, steps, deferredActivity, outcome }) {
 }
 function AssistantTurn({ message, steps, deferredActivity, assets, projectId, sessionId, local, readOnly, onCLIInstall }) {
   const reply = parseReply(message);
-  const outcome = message.failure || message.unfinished === "AI 助手生成失败，请稍后重试" ? "failed"
-    : message.unfinished === "生成已停止" ? "cancelled"
+  const outcome = message.failure || isGenerationFailedText(message.unfinished) ? "failed"
+    : isGenerationStoppedText(message.unfinished) ? "cancelled"
     : message.unfinished ? "interrupted"
     : reply.stopped ? "cancelled"
     : message.generationId && !local ? "completed" : "";

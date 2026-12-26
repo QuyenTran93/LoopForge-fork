@@ -151,6 +151,7 @@ func (h *assistantHandlers) bindSOPDesignerTranscript(ownerID int64, req *assist
 	}
 	// A background generation stores the bound transcript before it runs
 	// the turn; that transcript already extends the stored one.
+	restoreAssistantFailures(req.Messages, old.Messages)
 	if len(req.Messages) >= len(old.Messages) && sharedTranscriptPrefix(old.Messages, req.Messages) {
 		return nil
 	}

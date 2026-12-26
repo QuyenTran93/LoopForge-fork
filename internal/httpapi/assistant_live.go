@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"github.com/gin-gonic/gin"
 )
 
@@ -112,7 +113,7 @@ func (l *assistantLiveGeneration) signal() <-chan struct{} {
 	return l.changed
 }
 func writeAssistantSSE(c *gin.Context, g domain.AssistantGeneration) {
-	raw, _ := json.Marshal(g)
+	raw, _ := json.Marshal(localizeAssistantGeneration(locale.Request(c.Request), g))
 	_, _ = c.Writer.Write(append(append([]byte("event: generation\ndata: "), raw...), []byte("\n\n")...))
 	c.Writer.Flush()
 }

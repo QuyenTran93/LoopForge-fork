@@ -873,8 +873,11 @@ type RunnerRepository struct {
 	// to merge the work branch into that existing shared branch and push it
 	// directly (no Gongfeng MR). It is empty for ordinary pushes.
 	SharedPushTarget string `json:"sharedPushTarget,omitempty"`
-	// DefaultBranch is set only on align_baseline: the branch merged into
-	// IntegrateBranch.
+	// DefaultBranch is the repository's default branch. On align_baseline it
+	// is the branch merged into IntegrateBranch; on a checkout it is set only
+	// when Ref is a protected base branch (an epic branch, neither the default
+	// nor the scheduled integration branch), which is never recreated when it
+	// is missing on origin.
 	DefaultBranch string `json:"defaultBranch,omitempty"`
 }
 

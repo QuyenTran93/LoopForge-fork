@@ -228,6 +228,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	e.SetRunnerControlNotify(api.runners.runnerControls.sendControl)
 	sched := schedule.New(s, syncSvc, api.schedule.dispatchScheduled)
 	sched.SetBaselineGuard(api.schedule.guardScheduledBaseline)
+	sched.SetBaselineExempt(func(issues []domain.Issue) map[string]bool { return epicChildIDs(api.schedule.deps, issues) })
 	sched.SetRunDispatcher(api.schedule.dispatchScheduledRun)
 	// deps are shared by all areas. After the schedule service is ready, it is backfilled once and is globally visible.
 	d.schedule = sched

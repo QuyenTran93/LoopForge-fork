@@ -144,6 +144,54 @@ func shouldShallowClone(repository domain.RepositoryContext) bool {
 	return !repository.ReadOnly && !repository.RequireExistingWorkBranch && existingDevelopmentBranch(repository)
 }
 
+// missingBaseBranchError explains a clone that failed because a base branch
+// other than the default branch (for example an epic branch) is missing on
+// origin. Such a branch is never recreated from the default branch: that would
+// silently drop the work already merged into it. Any other failure, and a
+// missing default branch, is returned unchanged.
+func missingBaseBranchError(repository domain.RepositoryContext, baseBranch string, err error) error {
+	if !protectedBaseBranch(repository, baseBranch) {
+		return err
+	}
+	return gitwork.WrapMissingBaseBranch(baseBranch, repository.DefaultBranch, err)
+}
+
+// protectedBaseBranch reports a base branch that must never be recreated when
+// it is missing on origin: a branch other than the default branch that is not
+// the scheduled integration branch (which may still be seeded from the default
+// branch). In practice this is a child issue's epic branch.
+func protectedBaseBranch(repository domain.RepositoryContext, baseBranch string) bool {
+	baseBranch, defaultBranch := strings.TrimSpace(baseBranch), strings.TrimSpace(repository.DefaultBranch)
+	return baseBranch != "" && defaultBranch != "" && baseBranch != defaultBranch && !shouldSeedIntegrateBranch(repository, baseBranch)
+}
+
+// runnerCheckoutDefaultBranch is the DefaultBranch sent with a runner checkout:
+// set only for a protected base branch, so the runner reports a missing
+// integration branch as the plain, recoverable clone error it always was.
+func runnerCheckoutDefaultBranch(repository domain.RepositoryContext) string {
+	if !protectedBaseBranch(repository, repositoryBaseBranch(repository)) {
+		return ""
+	}
+	return strings.TrimSpace(repository.DefaultBranch)
+}
+
+// runHasProtectedBaseBranch reports a run that checks out a protected (epic)
+// base branch. Its checkout failures are never handed to the first agent, even
+// on an execution machine that predates the missing base branch error and so
+// cannot tell a missing epic branch from another checkout failure: the agent
+// could recreate the epic branch from the default branch.
+func runHasProtectedBaseBranch(run domain.Run) bool {
+	if protectedBaseBranch(run.Repository, repositoryBaseBranch(run.Repository)) && strings.TrimSpace(run.Repository.CloneURL) != "" {
+		return true
+	}
+	for _, rc := range run.RepositoryContexts() {
+		if protectedBaseBranch(rc, repositoryBaseBranch(rc)) {
+			return true
+		}
+	}
+	return false
+}
+
 func prepareRepository(ctx context.Context, workspace string, repository domain.RepositoryContext) error {
 	if repository.RepositoryID == "" {
 		return nil
@@ -243,20 +291,24 @@ func prepareRepository(ctx context.Context, workspace string, repository domain.
 			return err
 		}
 		if gitwork.UsesSSH(ctx) && !localIsGit {
-			return err
+			return missingBaseBranchError(repository, baseBranch, err)
 		}
 		if clearErr := reset(workspace); clearErr != nil {
 			return clearErr
 		}
 		if retryErr := clone(baseBranch, false); retryErr != nil {
 			if gitwork.UsesSSH(ctx) {
-				return retryErr // An SSH checkout never initializes a remote branch.
+				// An SSH checkout never initializes a remote branch.
+				return missingBaseBranchError(repository, baseBranch, retryErr)
 			}
 			if seeded, seedErr := seedEmptyRepository(ctx, workspace, cloneRemoteForGit(ctx, remote), repository.DefaultBranch, baseBranch, reset); seeded {
 				if seedErr != nil {
 					return seedErr
 				}
 			} else if !shouldSeedIntegrateBranch(repository, baseBranch) {
+				if missing := missingBaseBranchError(repository, baseBranch, retryErr); missing != retryErr {
+					return missing
+				}
 				return err
 			} else {
 				if mk := reset(workspace); mk != nil {

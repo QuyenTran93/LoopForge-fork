@@ -46,6 +46,19 @@ type dispatchPlan struct {
 	waitingRerun map[string]bool
 	promoted     map[string][]domain.ScheduleBlockerPromotion
 	stuck        map[string][]domain.ScheduleBlockerStuck
+	// epicSkipped are the dependency blockers of epic children the dispatcher
+	// refused in this execution (see epicSkippedBlocker).
+	epicSkipped []domain.ScheduleJobBlocker
+}
+
+// markEpicSkipped records an epic child the job skipped, once per issue.
+func (p *dispatchPlan) markEpicSkipped(blocker domain.ScheduleJobBlocker) {
+	for _, b := range p.epicSkipped {
+		if b.IssueID == blocker.IssueID {
+			return
+		}
+	}
+	p.epicSkipped = append(p.epicSkipped, blocker)
 }
 
 func (p *dispatchPlan) issues() []domain.Issue {

@@ -834,7 +834,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		}
 		return nil
 	}); err != nil {
-		if ctx.Err() != nil || errors.Is(err, gitwork.ErrWorkBranchExists) || !firstRepositoryAgent(wf, node) {
+		if ctx.Err() != nil || !gitwork.AgentCanRecoverCheckout(err) || runHasProtectedBaseBranch(current) || !firstRepositoryAgent(wf, node) {
 			failNode(err, nodeRejects(node))
 			return
 		}
@@ -948,7 +948,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		if preparationErr != nil {
 			// A remote execution machine prepares its own checkout. Let its
 			// first Agent recover a checkout failure there as well.
-			if e.defaultExecutionRunner(current) == "" || !firstRepositoryAgent(wf, node) || !strings.Contains(preparationErr.Error(), "repositories") || ctx.Err() != nil {
+			if e.defaultExecutionRunner(current) == "" || !firstRepositoryAgent(wf, node) || !strings.Contains(preparationErr.Error(), "repositories") || !gitwork.AgentCanRecoverCheckout(preparationErr) || runHasProtectedBaseBranch(current) || ctx.Err() != nil {
 				failNode(preparationErr, nodeRejects(node))
 				return
 			}

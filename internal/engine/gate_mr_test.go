@@ -256,3 +256,56 @@ func TestMRGateRunsInTheNodeLoop(t *testing.T) {
 		t.Fatal("the MR gate did not run")
 	}
 }
+
+// A child issue's run targets its parent's epic branch, so the mode=mr gate
+// looks up MRs work → epic: an MR into the default branch does not count. The
+// parent run continues the epic branch and looks up epic → default branch.
+func TestVerifyRunMRsTargetsTheEpicBranch(t *testing.T) {
+	t.Parallel()
+	pending := func(domain.RepositoryContext) (pushedWork, error) { return pushedWork{Tip: "tip", Ahead: 1}, nil }
+	byTarget := map[string][]domain.DeliveryMR{}
+	var looked []string
+	e := &Engine{FindBranchMRsInto: func(q domain.BranchMRQuery) ([]domain.DeliveryMR, error) {
+		looked = append(looked, q.SourceBranch+"->"+q.TargetBranch)
+		return byTarget[q.TargetBranch], nil
+	}}
+	child := domain.Run{ExecutionContext: domain.TelemetryContext{ProjectID: "proj"}, Repositories: []domain.RepositoryContext{
+		{RepositoryID: "app", Name: "app", GongfengProjectID: "github:o/app", WorkspaceDir: "app", WorkBranch: "feature/child-8", BaseBranch: "feature/epic-7", DefaultBranch: "main"},
+	}}
+
+	// Only an MR into main exists: the child's MR into the epic is missing.
+	byTarget["main"] = []domain.DeliveryMR{{URL: "pr/1", State: "opened", HeadSHA: "tip"}}
+	if err := e.verifyRunMRs(child, "", pending); err == nil || !strings.Contains(err.Error(), "feature/child-8 → feature/epic-7 No MR/PR") {
+		t.Fatalf("an MR into main satisfied the child gate: %v", err)
+	}
+	if strings.Join(looked, ",") != "feature/child-8->feature/epic-7" {
+		t.Fatalf("child gate looked up %v, want work → epic", looked)
+	}
+	// An open MR into the epic at the tip passes the review gate.
+	byTarget["feature/epic-7"] = []domain.DeliveryMR{{URL: "pr/2", State: "opened", HeadSHA: "tip"}}
+	if err := e.verifyRunMRs(child, "", pending); err != nil {
+		t.Fatalf("open MR into the epic at the tip: %v", err)
+	}
+	// Merged into the epic at the tip (verify-merged) passes; merged earlier
+	// does not.
+	byTarget["feature/epic-7"] = []domain.DeliveryMR{{URL: "pr/2", State: "merged", HeadSHA: "tip"}}
+	if err := e.verifyRunMRs(child, "", pending); err != nil {
+		t.Fatalf("MR merged into the epic at the tip: %v", err)
+	}
+	byTarget["feature/epic-7"] = []domain.DeliveryMR{{URL: "pr/2", State: "merged", HeadSHA: "old"}}
+	if err := e.verifyRunMRs(child, "", pending); err == nil || !strings.Contains(err.Error(), "Only merged MR pr/2") {
+		t.Fatalf("an earlier merge into the epic satisfied the gate: %v", err)
+	}
+
+	looked = nil
+	parent := domain.Run{ExecutionContext: domain.TelemetryContext{ProjectID: "proj"}, Repositories: []domain.RepositoryContext{
+		{RepositoryID: "app", Name: "app", GongfengProjectID: "github:o/app", WorkspaceDir: "app", WorkBranch: "feature/epic-7", RequireExistingWorkBranch: true, BaseBranch: "main", DefaultBranch: "main"},
+	}}
+	byTarget["main"] = []domain.DeliveryMR{{URL: "pr/9", State: "opened", HeadSHA: "tip"}}
+	if err := e.verifyRunMRs(parent, "", pending); err != nil {
+		t.Fatalf("parent epic MR into main: %v", err)
+	}
+	if strings.Join(looked, ",") != "feature/epic-7->main" {
+		t.Fatalf("parent gate looked up %v, want epic → main", looked)
+	}
+}

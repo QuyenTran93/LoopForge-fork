@@ -61,6 +61,7 @@ type Service struct {
 	dispatch       Dispatcher
 	runDispatch    RunDispatcher
 	guard          BaselineGuard
+	baselineExempt func([]domain.Issue) map[string]bool
 	assistant      AssistantPrep
 	assistantRun   AssistantSessionPrep
 	mu             sync.Mutex
@@ -83,6 +84,14 @@ func New(st *repo.Store, sy *tracker.Service, d Dispatcher) *Service {
 
 func (s *Service) SetBaselineGuard(g BaselineGuard) {
 	s.guard = g
+}
+
+// SetBaselineExempt sets the hook that returns, for the issues of one
+// execution, the IDs of those that do not run on the repository's integration
+// baseline (epic children run on their parent's epic branch), so a baseline
+// blocker never holds them back. It is called once per execution.
+func (s *Service) SetBaselineExempt(fn func([]domain.Issue) map[string]bool) {
+	s.baselineExempt = fn
 }
 
 func (s *Service) SetAssistantPrep(fn AssistantPrep) {
@@ -416,8 +425,8 @@ func (s *Service) executeJob(job domain.ScheduleJob, triggerOrigin string, exec 
 		return finish(job, err)
 	}
 	job.LastDispatched = dispatched
-	dependencyBlockers := capDependencyBlockers(plan.dependencyBlockers(job))
-	job.DependencyWaitingTotal = len(scan.waiting)
+	dependencyBlockers := capDependencyBlockers(append(plan.dependencyBlockers(job), plan.epicSkipped...))
+	job.DependencyWaitingTotal = len(scan.waiting) + len(plan.epicSkipped)
 	// Waiting for unfinished prerequisites is normal: only baseline blockers
 	// make the job wait, and only they explain LastError.
 	if len(blocked) > 0 {
@@ -450,6 +459,7 @@ func (s *Service) dispatchMatched(job domain.ScheduleJob, matched []domain.Issue
 			return scan, plan, nil, 0, err
 		}
 	}
+	exempt := s.baselineExemptIDs(plan.issues())
 	lang := locale.Language(job.Language)
 	counted := 0
 	limit := job.DispatchLimit()
@@ -461,17 +471,32 @@ func (s *Service) dispatchMatched(job domain.ScheduleJob, matched []domain.Issue
 			plan.markStuck(item, lang.Text("本次执行已达到单次最多触发数（maxDispatch）", "maxDispatch reached in this execution"))
 			continue
 		}
-		if issueBlocked(s.repo, item.issue, blocked) {
+		if !exempt[item.issue.ID] && issueBlocked(s.repo, item.issue, blocked) {
 			if item.promoted() {
 				plan.markStuck(item, lang.Text("仓库基线冲突，暂停自动触发", "repository baseline is blocked"))
 			}
 			continue
+		}
+		if exempt[item.issue.ID] {
+			// The baseline guard skips epic children, so it no longer turns a
+			// missing responsible user into a blocker for them; skip such a
+			// child here instead of letting its dispatch error fail the job.
+			if _, responsibleErr := s.repo.ResponsibleUser(item.issue); responsibleErr != nil {
+				if item.promoted() {
+					plan.markStuck(item, responsibleErr.Error())
+				}
+				plan.markEpicSkipped(issueSkippedBlocker(item.issue, responsibleErr))
+				continue
+			}
 		}
 		runID, dispatchErr := s.dispatchIssue(job, item.issue, triggerOrigin)
 		if dispatchErr != nil {
 			if skippableDispatchError(dispatchErr) {
 				if item.promoted() {
 					plan.markStuck(item, dispatchErr.Error())
+				}
+				if epicDispatchRefusal(dispatchErr) {
+					plan.markEpicSkipped(s.epicSkippedBlocker(item.issue, dispatchErr))
 				}
 				continue
 			}
@@ -718,7 +743,8 @@ func capDependencyBlockers(waiting []domain.ScheduleJobBlocker) []domain.Schedul
 
 // skippableDispatchError reports a dispatch refusal the job skips instead of
 // failing: the issue already ran (e.g. automatic start reran a deferred LOOP
-// between eligibleIssues and dispatch) or its clarification is not met. The
+// between eligibleIssues and dispatch), its clarification is not met, or it is
+// an epic child whose parent epic branch cannot receive it. The
 // dispatcher lives in httpapi, so its conflict messages are matched here.
 func skippableDispatchError(err error) bool {
 	msg := err.Error()
@@ -731,7 +757,61 @@ func skippableDispatchError(err error) bool {
 			return true
 		}
 	}
+	return epicDispatchRefusal(err)
+}
+
+// epicDispatchMarkers identify the refusals of an epic child
+// (internal/httpapi/dispatch_epic.go): the child waits until its parent epic
+// is fixed; other issues still dispatch.
+var epicDispatchMarkers = []string{
+	"has no epic branch for repository", "as its epic branch for repository",
+	"its epic branch no longer receives child merge requests", "is the parent's epic branch",
+}
+
+// epicDispatchRefusal reports a dispatch refused because the issue is an epic
+// child its parent's epic branch cannot receive.
+func epicDispatchRefusal(err error) bool {
+	msg := err.Error()
+	for _, marker := range epicDispatchMarkers {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
 	return false
+}
+
+// epicSkippedBlocker reports an epic child the job skipped, so the job shows
+// why it did not run: the parent is listed as stuck with the refusal. It is a
+// dependency blocker because the child waits for its parent epic to be fixed.
+func (s *Service) epicSkippedBlocker(issue domain.Issue, err error) domain.ScheduleJobBlocker {
+	blocker := issueSkippedBlocker(issue, err)
+	if parentID := strings.TrimSpace(issue.ParentID); parentID != "" {
+		stuck := domain.ScheduleBlockerStuck{IssueID: parentID, Reason: err.Error()}
+		if parent, ok := s.repo.Issue(parentID); ok {
+			stuck.IssueNumber = parent.Number
+		}
+		blocker.Stuck = []domain.ScheduleBlockerStuck{stuck}
+	}
+	return blocker
+}
+
+// issueSkippedBlocker reports an issue the job skipped because of err.
+func issueSkippedBlocker(issue domain.Issue, err error) domain.ScheduleJobBlocker {
+	return domain.ScheduleJobBlocker{
+		Kind:        domain.ScheduleBlockerDependency,
+		IssueID:     issue.ID,
+		IssueNumber: issue.Number,
+		IssueTitle:  issue.Title,
+		Reason:      err.Error(),
+	}
+}
+
+// baselineExemptIDs asks the exempt hook once for the issues of an execution.
+func (s *Service) baselineExemptIDs(issues []domain.Issue) map[string]bool {
+	if s.baselineExempt == nil || len(issues) == 0 {
+		return nil
+	}
+	return s.baselineExempt(issues)
 }
 
 // issueBlocked reports whether the issue must wait: a multi-repository issue

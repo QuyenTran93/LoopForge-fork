@@ -1,0 +1,141 @@
+package httpapi
+
+import (
+	"bytes"
+	"encoding/json"
+	"testing"
+
+	"agentflow/internal/domain"
+	"agentflow/internal/locale"
+
+	"github.com/gin-gonic/gin"
+)
+
+// Every route that answers with the session shows its saved failures and
+// unfinished-turn notes in the reader's display language; the stored copy
+// stays in the content language.
+func TestAssistantSessionRoutesLocalizeSavedFailures(t *testing.T) {
+	failure := domain.AssistantFailure{Code: "EXECUTION_TIMEOUT", Phase: "execution", Message: "The assistant timed out.", Suggestion: "Check any operations already completed before retrying. Download the diagnostics if the problem persists."}
+	routes := []struct {
+		name   string
+		status int
+		body   func(domain.AssistantSession) any
+		call   func(*assistantHandlers) gin.HandlerFunc
+	}{
+		{"repository", 200, func(domain.AssistantSession) any {
+			return map[string]string{"repositoryId": "chat-repo-a", "repositoryPath": ""}
+		}, func(h *assistantHandlers) gin.HandlerFunc { return h.sessionRepository }},
+		{"knowledge", 200, func(domain.AssistantSession) any { return map[string]any{"knowledgeRefs": []any{}} }, func(h *assistantHandlers) gin.HandlerFunc { return h.sessionKnowledge }},
+		{"project-credentials", 200, func(domain.AssistantSession) any { return map[string]any{"projectCredentialIds": []string{}} }, func(h *assistantHandlers) gin.HandlerFunc { return h.sessionProjectCredentials }},
+		{"fork", 201, func(s domain.AssistantSession) any {
+			return map[string]any{"messageIndex": 2, "content": "edited", "updatedAt": s.UpdatedAt}
+		}, func(h *assistantHandlers) gin.HandlerFunc { return h.forkSession }},
+	}
+	for _, route := range routes {
+		for _, lang := range []string{"zh", "en", "vi"} {
+			t.Run(route.name+"/"+lang, func(t *testing.T) {
+				h, user, s := chatRepositoryFixture(t)
+				stored, ok := h.repo.AssistantSession(user.ID, s.ChatSessionID)
+				if !ok {
+					t.Fatal("chat session missing")
+				}
+				saved := failure
+				stored.Messages = []domain.AssistantMessage{
+					{Role: "user", Content: "hello"},
+					{Role: "assistant", Content: `{"message":"partial","stopped":true}`, Failure: &saved, Unfinished: assistantReplyStoppedEnglish},
+					{Role: "user", Content: "again"},
+				}
+				if err := h.repo.PutAssistantSession(user.ID, stored); err != nil {
+					t.Fatal(err)
+				}
+				stored, _ = h.repo.AssistantSession(user.ID, s.ChatSessionID)
+				payload, _ := json.Marshal(route.body(stored))
+				c, rec := workbenchContext(user, "PUT", "/", bytes.NewBuffer(payload))
+				c.Request.Header.Set("X-LoopForge-Language", lang)
+				c.Params = gin.Params{{Key: "id", Value: s.ChatSessionID}}
+				route.call(h)(c)
+				var view domain.AssistantSession
+				if rec.Code != route.status || json.Unmarshal(rec.Body.Bytes(), &view) != nil || len(view.Messages) < 2 || view.Messages[1].Failure == nil {
+					t.Fatalf("%d %s", rec.Code, rec.Body.String())
+				}
+				got := view.Messages[1]
+				wantMessage, wantUnfinished := failure.Message, assistantReplyStoppedEnglish
+				if lang == "vi" {
+					wantMessage = assistantFailureVietnameseMessages["EXECUTION_TIMEOUT"]
+					wantUnfinished = assistantReplyStoppedVietnamese
+				}
+				if got.Failure.Message != wantMessage || got.Unfinished != wantUnfinished {
+					t.Fatalf("failure %q unfinished %q, want %q / %q", got.Failure.Message, got.Unfinished, wantMessage, wantUnfinished)
+				}
+				after, _ := h.repo.AssistantSession(user.ID, s.ChatSessionID)
+				if after.Messages[1].Failure == nil || *after.Messages[1].Failure != failure || after.Messages[1].Unfinished != assistantReplyStoppedEnglish {
+					t.Fatalf("stored copy changed: %+v", after.Messages[1])
+				}
+			})
+		}
+	}
+}
+
+// The unfinished-turn note is translated like the live generation error.
+func TestLocalizeAssistantUnfinished(t *testing.T) {
+	cases := []struct {
+		text   string
+		lang   locale.Language
+		want   string
+		differ bool
+	}{
+		{"生成未完成", locale.Chinese, "生成未完成", false},
+		{"生成未完成", locale.English, "Generation did not complete.", false},
+		{"生成未完成", locale.Vietnamese, "Lượt tạo chưa hoàn tất.", false},
+		{assistantReplyStoppedEnglish, locale.English, assistantReplyStoppedEnglish, false},
+		{assistantReplyStoppedEnglish, locale.Vietnamese, assistantReplyStoppedVietnamese, false},
+		{"Server-side generation was interrupted; review what already ran, then retry", locale.Vietnamese, "", true},
+	}
+	for _, tc := range cases {
+		got := localizeAssistantUnfinished(tc.lang, tc.text)
+		if tc.differ {
+			if got == tc.text || looksEnglish(got) {
+				t.Fatalf("%s %q -> %q", tc.lang, tc.text, got)
+			}
+			continue
+		}
+		if got != tc.want {
+			t.Fatalf("%s %q -> %q, want %q", tc.lang, tc.text, got, tc.want)
+		}
+	}
+	messages := []domain.AssistantMessage{{Role: "assistant", Content: "x", Unfinished: "生成未完成"}}
+	out := localizeAssistantMessages(locale.Vietnamese, messages)
+	if out[0].Unfinished != "Lượt tạo chưa hoàn tất." || messages[0].Unfinished != "生成未完成" {
+		t.Fatalf("messages: %+v stored %+v", out, messages)
+	}
+}
+
+// Server-interrupted generations reach Vietnamese readers in Vietnamese.
+func TestAssistantInterruptedFailureReachesVietnamese(t *testing.T) {
+	failure := domain.AssistantFailure{Code: "EXECUTION_INTERRUPTED", Phase: "server", Message: "Server-side generation was interrupted; review what already ran, then retry", Suggestion: "Review what already ran, then retry; you can download diagnostics for an admin."}
+	got := localizeAssistantFailure(locale.Vietnamese, failure)
+	if got.Message == failure.Message || got.Suggestion == failure.Suggestion || looksEnglish(got.Message) || looksEnglish(got.Suggestion) {
+		t.Fatalf("vi: %+v", got)
+	}
+	if en := localizeAssistantFailure(locale.English, failure); en != failure {
+		t.Fatalf("en changed: %+v", en)
+	}
+}
+
+// Echoed failures and unfinished notes are restored by index for every role;
+// a user message the client appends cannot carry a failure.
+func TestRestoreAssistantFailuresEveryRole(t *testing.T) {
+	stored := []domain.AssistantMessage{
+		{Role: "user", Content: "q", Failure: &domain.AssistantFailure{Code: "R", Message: "回执原文"}},
+		{Role: "assistant", Content: "a", Unfinished: "生成未完成"},
+	}
+	sent := []domain.AssistantMessage{
+		{Role: "user", Content: "q", Failure: &domain.AssistantFailure{Code: "R", Message: "receipt translated"}},
+		{Role: "assistant", Content: "a", Unfinished: "Lượt tạo chưa hoàn tất."},
+		{Role: "user", Content: "next", Failure: &domain.AssistantFailure{Code: "FAKE", Message: "forged"}},
+	}
+	restoreAssistantFailures(sent, stored)
+	if sent[0].Failure.Message != "回执原文" || sent[0].Failure == stored[0].Failure || sent[1].Unfinished != "生成未完成" || sent[2].Failure != nil {
+		t.Fatalf("restore: %+v", sent)
+	}
+}

@@ -242,6 +242,7 @@
   "生成已停止": "Generation stopped",
   "生成已取消或超时，请重试": "Generation was canceled or timed out. Try again.",
   "生成异常中断，请重试": "Generation was interrupted unexpectedly. Try again.",
+  "生成未完成": "Generation did not complete.",
   "生成未完成，请重试": "Generation did not complete. Try again.",
   "生成状态已变更为 %s": "The generation status changed to %s.",
   "生成超时": "Generation timed out.",

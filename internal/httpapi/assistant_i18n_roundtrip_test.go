@@ -23,6 +23,7 @@ func TestAssistantLocalizedFailureTranscriptCanBeSentBack(t *testing.T) {
 		"zh": {Code: "WORKSPACE_LEASE_LOST", Phase: "server", Message: "会话工作区续租失败，生成已中断", Suggestion: "检查已执行操作及工作区状态后再重试；可下载诊断信息排查。"},
 		"en": {Code: "EXECUTION_TIMEOUT", Phase: "execution", Message: "The assistant timed out.", Suggestion: "Check any operations already completed before retrying. Download the diagnostics if the problem persists."},
 	}
+	unfinished := map[string]string{"zh": "生成未完成", "en": assistantReplyStoppedEnglish}
 	for storedLang, failure := range stored {
 		for _, lang := range []string{"zh", "en", "vi"} {
 			t.Run(storedLang+"-stored/"+lang, func(t *testing.T) {
@@ -34,7 +35,7 @@ func TestAssistantLocalizedFailureTranscriptCanBeSentBack(t *testing.T) {
 				saved := failure
 				if err := h.repo.PutAssistantSession(owner.ID, domain.AssistantSession{ID: id, Title: "i18n", ProjectID: "workbench", Messages: []domain.AssistantMessage{
 					{Role: "user", Content: "hello"},
-					{Role: "assistant", Content: "partial", Failure: &saved},
+					{Role: "assistant", Content: "partial", Failure: &saved, Unfinished: unfinished[storedLang]},
 				}}); err != nil {
 					t.Fatal(err)
 				}
@@ -52,6 +53,9 @@ func TestAssistantLocalizedFailureTranscriptCanBeSentBack(t *testing.T) {
 				}
 				if lang != "zh" && lang != storedLang && view.Messages[1].Failure.Message == failure.Message {
 					t.Fatalf("GET did not localize the failure: %+v", view.Messages[1].Failure)
+				}
+				if lang != "zh" && lang != storedLang && view.Messages[1].Unfinished == unfinished[storedLang] {
+					t.Fatalf("GET did not localize the unfinished note: %q", view.Messages[1].Unfinished)
 				}
 				// Session save with the echoed transcript.
 				put, _ := json.Marshal(view)
@@ -75,7 +79,7 @@ func TestAssistantLocalizedFailureTranscriptCanBeSentBack(t *testing.T) {
 					time.Sleep(20 * time.Millisecond)
 				}
 				after, _ := h.repo.AssistantSession(owner.ID, id)
-				if len(after.Messages) < 3 || after.Messages[1].Failure == nil || *after.Messages[1].Failure != failure {
+				if len(after.Messages) < 3 || after.Messages[1].Failure == nil || *after.Messages[1].Failure != failure || after.Messages[1].Unfinished != unfinished[storedLang] {
 					t.Fatalf("stored failure changed: %+v", after.Messages)
 				}
 			})

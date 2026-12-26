@@ -99,6 +99,10 @@ var assistantEnglishOnlyVietnamese = func() map[string]string {
 		assistantFailureSuggestionEnglish:                              assistantFailureSuggestionVietnamese,
 		assistantReplyStoppedEnglish:                                   assistantReplyStoppedVietnamese,
 		"Check the CLI's authentication settings and provider access.": "Hãy kiểm tra cấu hình xác thực của CLI và quyền truy cập ở nhà cung cấp.",
+		// EXECUTION_INTERRUPTED copy written by internal/repo when a server
+		// stops heartbeating mid-generation.
+		"Server-side generation was interrupted; review what already ran, then retry":     "Lượt tạo phía máy chủ đã bị gián đoạn; hãy xem lại những gì đã chạy rồi thử lại",
+		"Review what already ran, then retry; you can download diagnostics for an admin.": "Hãy xem lại những gì đã chạy rồi thử lại; bạn có thể tải thông tin chẩn đoán để gửi quản trị viên.",
 	}
 	for code, en := range assistantFailureEnglishMessages {
 		if vi := assistantFailureVietnameseMessages[code]; vi != "" {
@@ -334,28 +338,52 @@ func localizeAssistantDiagnosticTimeline(lang locale.Language, timeline []domain
 	return events
 }
 
-// localizeAssistantMessages translates the failures saved on assistant
-// messages for an en|vi reader. The stored messages are not modified: the
-// slice and each changed failure are copied.
+// localizeAssistantMessages translates the failures and unfinished-turn
+// notes saved on messages for an en|vi reader. The stored messages are not
+// modified: the slice and each changed failure are copied.
 func localizeAssistantMessages(lang locale.Language, messages []domain.AssistantMessage) []domain.AssistantMessage {
 	if !lang.IsEnglish() {
 		return messages
 	}
 	var out []domain.AssistantMessage
 	for i := range messages {
-		if messages[i].Failure == nil {
+		unfinished := localizeAssistantUnfinished(lang, messages[i].Unfinished)
+		if messages[i].Failure == nil && unfinished == messages[i].Unfinished {
 			continue
 		}
 		if out == nil {
 			out = slices.Clone(messages)
 		}
-		failure := localizeAssistantFailure(lang, *messages[i].Failure)
-		out[i].Failure = &failure
+		out[i].Unfinished = unfinished
+		if messages[i].Failure != nil {
+			failure := localizeAssistantFailure(lang, *messages[i].Failure)
+			out[i].Failure = &failure
+		}
 	}
 	if out == nil {
 		return messages
 	}
 	return out
+}
+
+// localizeAssistantUnfinished translates the stop or error text saved on an
+// unfinished reply (the generation's error, stored in the content language)
+// the same way localizeAssistantGeneration translates the live error.
+// Client-parsed CLI install and API key sentences stay parseable.
+func localizeAssistantUnfinished(lang locale.Language, text string) string {
+	if !lang.IsEnglish() || strings.TrimSpace(text) == "" {
+		return text
+	}
+	if sentence, ok := assistantActionSentence(text); ok {
+		return sentence
+	}
+	if translated, ok := localizedAssistantCopy(lang, text); ok {
+		return translated
+	}
+	if locale.ContainsHan(text) {
+		return localizedErrorMessage(lang, text, http.StatusBadRequest)
+	}
+	return text
 }
 
 // assistantSessionForViewer prepares a stored conversation for the viewer:
@@ -367,21 +395,27 @@ func assistantSessionForViewer(r *http.Request, s domain.AssistantSession, viewe
 	return s
 }
 
-// restoreAssistantFailures puts back the stored failure of each assistant
-// message the client sends again. Failures are server-owned and reach the
-// client in its display language (assistantSessionForViewer), so the copy
-// a client echoes can differ from the stored one; restoring it keeps the
-// transcript comparisons byte-exact and never persists a translated or
-// client-edited failure.
+// restoreAssistantFailures puts back the stored failure and unfinished-turn
+// note of each message the client sends again, whatever its role. Both are
+// server-owned and reach the client in its display language
+// (assistantSessionForViewer), so the copy a client echoes can differ from
+// the stored one; restoring it keeps the transcript comparisons byte-exact
+// and never persists a translated or client-edited copy. User messages the
+// client appends carry no failure of their own.
 func restoreAssistantFailures(messages, stored []domain.AssistantMessage) {
 	for i := range messages {
 		if i >= len(stored) {
-			return
-		}
-		if messages[i].Failure == nil || stored[i].Failure == nil || messages[i].Role != "assistant" || stored[i].Role != "assistant" {
+			if messages[i].Role == "user" {
+				messages[i].Failure = nil
+			}
 			continue
 		}
-		failure := *stored[i].Failure
-		messages[i].Failure = &failure
+		if messages[i].Failure != nil && stored[i].Failure != nil {
+			failure := *stored[i].Failure
+			messages[i].Failure = &failure
+		}
+		if messages[i].Unfinished != "" && stored[i].Unfinished != "" {
+			messages[i].Unfinished = stored[i].Unfinished
+		}
 	}
 }

@@ -865,7 +865,7 @@ func (h *assistantHandlers) sessionKnowledge(c *gin.Context) {
 		return
 	}
 	saved, _ := h.repo.AssistantSession(owner, id)
-	c.JSON(200, saved)
+	c.JSON(200, assistantSessionForViewer(c.Request, saved, user.ID))
 }
 
 // sanitizeAssistantSessionForViewer strips the creator's personal knowledge

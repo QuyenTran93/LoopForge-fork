@@ -121,7 +121,7 @@ func (h *assistantHandlers) forkSession(c *gin.Context) {
 		return
 	}
 	saved, _ := h.repo.AssistantSession(user.ID, branch.ID)
-	c.JSON(201, saved)
+	c.JSON(201, assistantSessionForViewer(c.Request, saved, user.ID))
 }
 
 // Older forks stored the model and transcript without the source executor.

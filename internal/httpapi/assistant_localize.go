@@ -270,16 +270,109 @@ func assistantActionSentence(text string) (string, bool) {
 	if en, ok := sentences[text]; ok {
 		return en, true
 	}
-	if locale.ContainsHan(text) {
-		return "", false
+	han := locale.ContainsHan(text)
+	if !han {
+		for _, en := range sentences {
+			if en == text {
+				return text, true
+			}
+		}
 	}
-	for _, en := range sentences {
-		if en == text {
+	// Engines and binaries outside the table above (a configured binary
+	// path, an engine name the table does not enumerate) still produce the
+	// same sentences; match them by form so the catalog's Vietnamese
+	// translation of the Chinese source cannot replace them.
+	for _, p := range assistantActionSentencePatterns() {
+		if han {
+			if values, ok := p.zh.match(text); ok {
+				return p.en.fill(values), true
+			}
+		} else if _, ok := p.en.match(text); ok {
 			return text, true
 		}
 	}
 	return "", false
 }
+
+// Placeholders for the engine and binary of an action sentence template.
+const (
+	assistantActionEngine = "\x00"
+	assistantActionBinary = "\x01"
+)
+
+type assistantActionTemplate struct {
+	re     *regexp.Regexp
+	slots  []string // placeholder of each capture group, in order
+	format string
+}
+
+type assistantActionPattern struct{ zh, en assistantActionTemplate }
+
+func newAssistantActionTemplate(format string) assistantActionTemplate {
+	var expr strings.Builder
+	expr.WriteString(`(?s)^`)
+	var slots []string
+	last := 0
+	for i := 0; i < len(format); i++ {
+		if c := format[i : i+1]; c == assistantActionEngine || c == assistantActionBinary {
+			expr.WriteString(regexp.QuoteMeta(format[last:i]))
+			expr.WriteString(`(.+?)`)
+			slots = append(slots, c)
+			last = i + 1
+		}
+	}
+	expr.WriteString(regexp.QuoteMeta(format[last:]))
+	expr.WriteString(`$`)
+	return assistantActionTemplate{re: regexp.MustCompile(expr.String()), slots: slots, format: format}
+}
+
+// match returns the value of each placeholder; a placeholder used twice
+// must capture the same text both times.
+func (t assistantActionTemplate) match(text string) (map[string]string, bool) {
+	m := t.re.FindStringSubmatch(text)
+	if m == nil || len(t.slots) == 0 {
+		return nil, false
+	}
+	values := map[string]string{}
+	for i, slot := range t.slots {
+		if prev, ok := values[slot]; ok && prev != m[i+1] {
+			return nil, false
+		}
+		values[slot] = m[i+1]
+	}
+	return values, true
+}
+
+func (t assistantActionTemplate) fill(values map[string]string) string {
+	out := t.format
+	for slot, value := range values {
+		out = strings.ReplaceAll(out, slot, value)
+	}
+	return out
+}
+
+// assistantActionSentencePatterns are the generic forms of the sentences
+// in assistantActionSentences, built from the errors themselves with
+// placeholder engine and binary names (an unknown engine is labelled by
+// its own name).
+var assistantActionSentencePatterns = sync.OnceValue(func() []assistantActionPattern {
+	var out []assistantActionPattern
+	add := func(zh, en string) {
+		if zh == en || !strings.Contains(en, assistantActionEngine) && !strings.Contains(en, assistantActionBinary) {
+			return
+		}
+		out = append(out, assistantActionPattern{zh: newAssistantActionTemplate(zh), en: newAssistantActionTemplate(en)})
+	}
+	missing := assistantCLIMissingError{engine: assistantActionEngine, binary: assistantActionBinary}
+	add(missing.Error(), missing.english())
+	for _, status := range []int{0, http.StatusUnauthorized, http.StatusForbidden} {
+		for _, runnerLogin := range []bool{false, true} {
+			credential := assistantCredentialError{engine: assistantActionEngine, status: status, runnerLogin: runnerLogin}
+			add(credential.Error(), credential.english())
+		}
+	}
+	return out
+})
 
 // localizeAssistantGeneration translates the failure and error of a
 // generation for an en|vi reader. The stored generation is not modified.

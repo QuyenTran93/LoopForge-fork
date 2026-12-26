@@ -491,8 +491,11 @@ func (h *runsHandlers) runEvalJob(ctx context.Context, job *runEvalJob, rec doma
 	}
 	result, err := exec(ctx, rec, run, user, emit)
 	if err != nil {
-		h.failRunEval(rec, err.Error())
-		job.publish("error", map[string]string{"error": err.Error()})
+		// The stored and streamed error bypasses the HTTP error writer, so
+		// catalog copy (e.g. a rejected CodeBuddy key) is translated here.
+		message := lang.Message(err.Error())
+		h.failRunEval(rec, message)
+		job.publish("error", map[string]string{"error": message})
 		return
 	}
 	if saved, ok := h.repo.RunEval(rec.ID); ok {

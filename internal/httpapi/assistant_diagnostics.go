@@ -89,6 +89,9 @@ func (d *assistantDiagnosticsCollector) checkpointSnapshot(g domain.AssistantGen
 }
 
 func (d *assistantDiagnosticsCollector) fail(ctx context.Context, err error, user domain.User) domain.AssistantFailure {
+	// The failure is stored with the generation and its diagnostic report, so
+	// it is written in the content language (Vietnamese readers get English).
+	ctx = locale.WithContext(ctx, locale.FromContext(ctx).Content())
 	f := classifyAssistantFailure(ctx, err)
 	if f.Code == "CONVERSATION_STATE_ERROR" {
 		f.Message = sanitizeAssistantDiagnostic(f.Message, user, 2048)

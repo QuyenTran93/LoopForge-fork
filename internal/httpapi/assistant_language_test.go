@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"testing"
 
 	"agentflow/internal/locale"
@@ -34,5 +35,13 @@ func TestAssistantRequestVietnameseUsesEnglishPrompts(t *testing.T) {
 	}
 	if zh := newReq(locale.Chinese); zh.language != locale.Chinese || zh.uiLanguage() != locale.Chinese {
 		t.Fatalf("zh request languages = %q/%q", zh.language, zh.uiLanguage())
+	}
+}
+
+func TestVietnameseContextBuildsEnglishApprovalPolicy(t *testing.T) {
+	vi := approvalPolicy(locale.WithContext(context.Background(), locale.Vietnamese))
+	en := approvalPolicy(locale.WithContext(context.Background(), locale.English))
+	if vi != en {
+		t.Fatalf("vi approval policy differs from en")
 	}
 }

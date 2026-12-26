@@ -109,7 +109,7 @@ func (h *assistantHandlers) scheduleAssistantTitle(ctx context.Context, ownerID 
 		} else {
 			title, err = summarizeAssistantTitle(runCtx, user, model, prompt, shared)
 		}
-		if locale.FromContext(ctx).IsEnglish() && locale.ContainsHan(title) {
+		if locale.FromContext(ctx).Content().IsEnglish() && locale.ContainsHan(title) {
 			return
 		}
 		if err != nil || strings.TrimSpace(title) == "" {
@@ -206,14 +206,14 @@ func runAssistantTitleSummary(ctx context.Context, user domain.User, model, effo
 		Prompt:       redactAgentToolResult(string(payload), user),
 		Model:        model,
 		Effort:       effort,
-		SystemPrompt: locale.FromContext(ctx).Text(assistantTitleSummaryPolicy, englishAssistantTitlePolicy),
+		SystemPrompt: locale.FromContext(ctx).Content().Text(assistantTitleSummaryPolicy, englishAssistantTitlePolicy),
 		SessionRoot:  root,
 		ReviewOnly:   true,
 	}, user, nil)
 	if err != nil {
 		return "", err
 	}
-	return decodeAssistantTitleSummary(raw, locale.FromContext(ctx))
+	return decodeAssistantTitleSummary(raw, locale.FromContext(ctx).Content())
 }
 
 func decodeAssistantTitleSummary(raw string, languages ...locale.Language) (string, error) {

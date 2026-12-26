@@ -223,7 +223,7 @@ func (h *streamHandlers) startClarifyJob(issue domain.Issue, request chatClarify
 
 	message := strings.TrimSpace(request.Message)
 	if message == "" {
-		message = clarifyMessageText(request.language, domain.ClarificationKickoff)
+		message = clarifyMessageText(request.language.Content(), domain.ClarificationKickoff)
 	}
 	request.Message = message
 	if err := h.markIssueAnalyzing(issue.ID, message, request); err != nil {

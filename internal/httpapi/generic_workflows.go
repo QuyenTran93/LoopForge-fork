@@ -153,7 +153,7 @@ func (h *catalogHandlers) cloneGenericTemplateRules(sources []domain.RuleDefinit
 		rule := source
 		rule.Name = lang.Message(rule.Name)
 		rule.Description = lang.Message(rule.Description)
-		rule.Content = lang.Message(rule.Content)
+		rule.Content = lang.ExactMessage(rule.Content)
 		rule.ID = h.availableGenericRuleID(source.ID, projectID)
 		rule.ProjectID = projectID
 		rule.Shared = false

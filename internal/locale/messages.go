@@ -242,11 +242,17 @@ func lookupPattern(lang Language, text string) (string, bool) {
 	return translated, ok
 }
 
+// maxPatternInput bounds the text run through the catalog's regex patterns.
+// Platform messages are short; longer text (an error echoing a large request
+// value, say) skips pattern matching so callers fall back to an exact key or
+// their generic copy instead of paying for every regex.
+const maxPatternInput = 4 << 10
+
 // matchPattern returns the most specific matching pattern's translation and
 // the length of its literal text.
 func matchPattern(lang Language, text string) (string, int, bool) {
 	c := catalogs[lang]
-	if c == nil || text == "" {
+	if c == nil || text == "" || len(text) > maxPatternInput {
 		return "", 0, false
 	}
 	for _, p := range c.patterns {
@@ -344,6 +350,27 @@ func LocalizedMessage(lang Language, message string) (string, bool) {
 		return Lookup(English, message)
 	}
 	return "", false
+}
+
+// ExactMessage translates text only when the catalog has it as an exact key
+// (Vietnamese falls back to the English exact key) and otherwise returns it
+// unchanged. Use it for prompts, scripts, gate commands and rule content:
+// fmt patterns would rewrite parts of text an administrator edited.
+func (l Language) ExactMessage(text string) string {
+	switch l {
+	case Vietnamese:
+		if translated, ok := lookupExact(Vietnamese, text); ok {
+			return translated
+		}
+		if translated, ok := lookupExact(English, text); ok {
+			return translated
+		}
+	case English:
+		if translated, ok := lookupExact(English, text); ok {
+			return translated
+		}
+	}
+	return text
 }
 
 // Message translates recognized platform copy and preserves unknown text.

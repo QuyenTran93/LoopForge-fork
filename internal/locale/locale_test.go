@@ -305,3 +305,32 @@ func TestVietnameseTextKeepsLabelSpacing(t *testing.T) {
 		t.Fatalf("keepEdgeSpace doubled the space: %q", got)
 	}
 }
+
+func TestExactMessageNeverAppliesPatterns(t *testing.T) {
+	const command = `grep -q "报告 必须包含 结论" out.md`
+	if English.Message(command) == command {
+		t.Fatalf("fixture no longer matches a catalog pattern; pick another")
+	}
+	for _, lang := range []Language{English, Vietnamese, Chinese} {
+		if got := lang.ExactMessage(command); got != command {
+			t.Fatalf("%s ExactMessage rewrote %q to %q", lang, command, got)
+		}
+	}
+	if got := Vietnamese.ExactMessage("补充信息，重跑当前节点"); got == "补充信息，重跑当前节点" || ContainsHan(got) {
+		t.Fatalf("exact keys must still translate, got %q", got)
+	}
+}
+
+func TestPatternMatchingSkipsOversizedText(t *testing.T) {
+	short := "报告 必须包含 结论"
+	if _, ok := Lookup(English, short); !ok {
+		t.Fatalf("fixture %q should match a pattern", short)
+	}
+	long := "报告 必须包含 " + strings.Repeat("结", maxPatternInput)
+	if got, ok := Lookup(English, long); ok {
+		t.Fatalf("oversized text was pattern-matched: %.40q", got)
+	}
+	if got, ok := LocalizedMessage(Vietnamese, long); ok {
+		t.Fatalf("oversized text was pattern-matched for vi: %.40q", got)
+	}
+}

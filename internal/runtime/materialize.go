@@ -120,7 +120,7 @@ func materializeInvocationForDriver(workspace, invocationID string, ex domain.Ex
 		for i := range assets.Rules {
 			rule := &assets.Rules[i]
 			rule.Name = lang.Message(rule.Name)
-			rule.Content = lang.Message(rule.Content)
+			rule.Content = lang.ExactMessage(rule.Content)
 		}
 	}
 	ruleLines, err := materializeAgentRules(workspace, bindingRoot, assets.Rules)

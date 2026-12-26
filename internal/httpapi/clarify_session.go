@@ -360,7 +360,7 @@ func classifyClarifyProtocolError(err error) string {
 }
 
 func clarifySystemPrompt(lang locale.Language, intro, mcpStep, focus string) string {
-	if lang == locale.English {
+	if lang.IsEnglish() {
 		return fmt.Sprintf(`%s
 1. Use Read/Grep/Glob to examine the code in the current workspace and identify the existing behavior and where the change belongs.
 %s

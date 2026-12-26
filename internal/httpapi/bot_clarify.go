@@ -273,7 +273,7 @@ func (h *assistantHandlers) openBotClarify(lang locale.Language, bot domain.Noti
 		return lang.Text("需求 ", "Work item ") + h.botIssueTitle(lang, issue) + lang.Text(" 正在平台上澄清，请等这一轮结束后再试。", " is being clarified on the platform. Try again after this round.")
 	}
 	kickoff := clarifyMessageText(lang, domain.ClarificationKickoff)
-	sess, err := h.repo.CreateBotClarifySession(domain.BotClarifySession{ConfigID: bot.ID, ProjectID: bot.ProjectID, ConversationID: conv.ID, ChatType: conv.ChatType, ChatID: conv.ChatID, IssueID: issue.ID, StarterSender: item.SenderID, StarterUserID: user.ID, Status: domain.BotClarifyAnalyzing, RoundMessage: kickoff, Language: string(lang)})
+	sess, err := h.repo.CreateBotClarifySession(domain.BotClarifySession{ConfigID: bot.ID, ProjectID: bot.ProjectID, ConversationID: conv.ID, ChatType: conv.ChatType, ChatID: conv.ChatID, IssueID: issue.ID, StarterSender: item.SenderID, StarterUserID: user.ID, Status: domain.BotClarifyAnalyzing, RoundMessage: kickoff, Language: string(lang.Content())})
 	if errors.Is(err, repo.ErrBotClarifyActive) {
 		if sess.ConversationID == conv.ID {
 			if sess.IssueID == issue.ID {
@@ -298,8 +298,8 @@ func (h *assistantHandlers) openBotClarify(lang locale.Language, bot domain.Noti
 }
 
 func botClarifyError(lang locale.Language, err error) string {
-	if lang == locale.English {
-		return englishErrorMessage(err.Error(), 500)
+	if lang.IsEnglish() {
+		return localizedErrorMessage(lang, err.Error(), 500)
 	}
 	return err.Error()
 }
@@ -957,7 +957,7 @@ func (h *assistantHandlers) botClarifySave(ctx context.Context, bot domain.Notif
 			lines = append(lines, lang.Text("LOOP 没有启动：", "Could not start the LOOP: ")+truncateRunes(botClarifyError(lang, err), 200)+lang.Text("。可以在平台手动启动。", ". You can start it from the platform."))
 		} else {
 			runLabel := botRunLabel(runID)
-			if lang == locale.English && runID != "" {
+			if lang.IsEnglish() && runID != "" {
 				runLabel = " (run " + runID + ")"
 			}
 			lines = append(lines, lang.Text("已启动 LOOP", "LOOP started")+runLabel+lang.Text("，失败、等待处理和完成时会发在这里。", ". Failures, requests for input, and completion will be posted here."))

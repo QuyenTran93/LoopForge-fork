@@ -62,6 +62,23 @@ curl -H "Authorization: Bearer $AGENTFLOW_TOKEN" "$AGENTFLOW_URL/api/health"
 
 注意：底层存储/引擎的大多数错误当前映射为 `400`，不是 `500`。部分 `PUT` 注册接口要求 `id`，缺失时当前实现可能返回空的 `200`；调用方仍应将 `id` 视为必填。
 
+### 显示语言
+
+服务端按显示语言返回面向用户的文案（错误 `error` 字段、提示、通知等），支持 `zh`、`en`、`vi`。优先级从高到低：
+
+1. 请求头 `X-LoopForge-Language: zh|en|vi`（API 调用推荐显式传）。
+2. Cookie `loopforge_lang=zh|en|vi`（Web 界面按当前界面语言写入）。
+3. `Accept-Language` 中第一个明确的语言：`zh*` → `zh`，`vi*` → `vi`，其它 → `en`；`*` 与 `und` 跳过。
+4. 都没有时使用部署默认语言 `LOOPFORGE_DEFAULT_LANGUAGE`（未设置时为 `zh`）。
+
+`/api/` 响应带 `Content-Language: zh-CN|en|vi`，并带 `Vary: Accept-Language, Cookie, X-LoopForge-Language`。
+
+- `zh`：返回源文案原文。
+- `en`：JSON 错误的 `error` 字段按英文目录翻译（精确匹配 → `%s/%d/%v/%q` 模式匹配 → 已知格式 → 按状态码的通用句）。
+- `vi`：只是显示语言。文案先查越南语目录，缺失时回退英文，不会返回中文源文案；保存的内容语言（运行、定时任务、助手任务、需求分析、Bot 会话）和发给 AI 的提示词使用 `en`。
+
+只改写错误响应的 `error` 字段；错误码等其它字段、成功响应、流式事件、文件和代理响应保持原样。
+
 ## API 索引
 
 ### 通用

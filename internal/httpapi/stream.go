@@ -311,7 +311,8 @@ func stripGitCLINoise(s string) string {
 
 // Returns (dir, analyzed, reason).
 func (h *streamHandlers) prepareClarifyRepo(ctx context.Context, repo domain.Repository, baseBranch string, responsibleUserID int64, refresh bool) (string, bool, string) {
-	lang := locale.FromContext(ctx)
+	// The reason is quoted in the clarify prompt: use the content language.
+	lang := locale.FromContext(ctx).Content()
 	dirName := sanitizeDirName(repo.Name, repo.ID)
 	resolvedBranch := strings.TrimSpace(baseBranch)
 	if resolvedBranch == "" {
@@ -361,8 +362,8 @@ func (h *streamHandlers) prepareClarifyRepo(ctx context.Context, repo domain.Rep
 			return cacheDir, true, ""
 		}
 		detail := stripGitCLINoise(err.Error())
-		if lang == locale.English && locale.ContainsHan(detail) {
-			detail = englishErrorMessage(detail, 400)
+		if lang.IsEnglish() && locale.ContainsHan(detail) {
+			detail = localizedErrorMessage(lang, detail, 400)
 		}
 		return "", false, lang.Text("仓库代码拉取失败：", "Could not fetch repository code. ") + detail
 	}
@@ -438,9 +439,12 @@ func (h *streamHandlers) executeClarify(ctx context.Context, issue domain.Issue,
 	if emit == nil {
 		emit = func(string, any) {}
 	}
-	lang := locale.FromContext(ctx)
+	// display is the reader's language for status events; lang is the content
+	// language the prompt and stored analysis are written in (vi reads en).
+	display := locale.FromContext(ctx)
+	lang := display.Content()
 	emitStatus := func(zh, en string) {
-		emit("thought", map[string]string{"kind": "status", "text": lang.Text(zh, en)})
+		emit("thought", map[string]string{"kind": "status", "text": display.Text(zh, en)})
 	}
 	emitStatus("正在准备分析…", "Preparing analysis…")
 	responsible, responsibleErr := h.clarifyUser(issue, request)
@@ -758,7 +762,7 @@ func (h *streamHandlers) executeClarify(ctx context.Context, issue domain.Issue,
 	emit("open", map[string]any{"repository": repoInfo, "model": modelID, "sessionId": sessionID})
 	emitStatus("正在分析需求…", "Analyzing the work item…")
 	emitModelThought := func(event string, payload any) {
-		if lang == locale.English {
+		if lang.IsEnglish() {
 			if thought, ok := payload.(map[string]string); ok && thought["kind"] == "thinking" && locale.ContainsHan(thought["text"]) {
 				return
 			}
@@ -776,7 +780,7 @@ func (h *streamHandlers) executeClarify(ctx context.Context, issue domain.Issue,
 			SessionRoot: invocationRoot, SessionID: sessionID, Resume: resume, Native: true, MCPConfig: toolFiles.MCPConfig,
 		}, responsible, func(event assistantStreamEvent) {
 			if event.Kind == "tool" && event.Tool != "" {
-				emit("thought", map[string]string{"kind": "tool", "tool": event.Tool, "text": lang.Text("正在调用 ", "Calling ") + event.Tool})
+				emit("thought", map[string]string{"kind": "tool", "tool": event.Tool, "text": display.Text("正在调用 ", "Calling ") + event.Tool})
 			} else if event.Kind == "thinking" && event.Text != "" {
 				emitModelThought("thought", map[string]string{"kind": "thinking", "text": redactAssistantSecrets(event.Text, responsible)})
 			}

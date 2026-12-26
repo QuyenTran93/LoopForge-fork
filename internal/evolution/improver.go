@@ -119,7 +119,7 @@ func BuildImproverPrompt(lang locale.Language, kind, name, content string, findi
 		label = lang.Text("规则正文", "Rule body")
 	}
 	var b strings.Builder
-	if lang == locale.English {
+	if lang.IsEnglish() {
 		b.WriteString(`You improve a LoopForge role prompt or rule using the supplied evidence while preserving behavior that already works.
 Consider a minimal fix to missing constraints, steps, or checks and a broader rewrite of the domain procedure. Prefer the smallest effective change. Preserve structure, headings, placeholders such as {{input}} and {{repository}}, and requirements unrelated to the problem.
 Use general rules that apply beyond the examples. Do not hard-code sample filenames, IDs, branches, or answers, reduce security, permission, approval, or gate requirements, fabricate outcomes, or direct external writes. When toolTrace is available, address duplicate, failed, slow, and heavy calls with specific strategies such as combining queries, narrowing the search first, and limiting output.
@@ -174,7 +174,7 @@ func BuildRefinePrompt(
 		label = lang.Text("规则正文", "Rule body")
 	}
 	var b strings.Builder
-	if lang == locale.English {
+	if lang.IsEnglish() {
 		b.WriteString(`Revise a LoopForge role prompt or rule after a candidate failed replay validation. Identify the cause from the verdict, metrics, and tool traces. Make a targeted change starting from the current production baseline. Do not repeat the failed change or return the previous candidate or baseline verbatim.
 For regressions and errors, look for over-aggressive rules or missing steps. If the outcome held steady but the highest efficiency goal was missed, use the trace to reduce redundant calls, output, or steps.
 Preserve the baseline's structure, headings, placeholders such as {{input}} and {{repository}}, and requirements unrelated to the problem. Do not hard-code sample filenames or IDs or weaken security, approval, or gate requirements.

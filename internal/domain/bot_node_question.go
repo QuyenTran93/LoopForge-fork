@@ -7,7 +7,7 @@ import "agentflow/internal/locale"
 // The hint always starts with "回答方式：" or, in English, "How to reply:";
 // botinteraction consumers match those prefixes.
 func NodeAnswerHint(channel, chatType string, languages ...locale.Language) string {
-	if len(languages) > 0 && languages[0] == locale.English {
+	if len(languages) > 0 && languages[0].IsEnglish() {
 		hint := "Send “Answer: your answer”"
 		if chatType == "group" {
 			hint = "Mention the bot and send “Answer: your answer”"

@@ -78,7 +78,7 @@ func (h *scheduleHandlers) scheduleJobs(c *gin.Context) {
 		if flags.PromotePrerequisites == nil && existingJob.ID != "" {
 			job.PromotePrerequisites = existingJob.PromotePrerequisites
 		}
-		job.Language = string(locale.Request(c.Request))
+		job.Language = string(locale.Request(c.Request).Content())
 		if job.ProjectID == "" {
 			job.ProjectID = "platform"
 		}
@@ -98,7 +98,7 @@ func (h *scheduleHandlers) scheduleJobs(c *gin.Context) {
 			return
 		}
 		if !job.SkipDispatch && strings.TrimSpace(job.Name) == "" {
-			job.Name = locale.Request(c.Request).Text("触发配置", "LOOP trigger")
+			job.Name = locale.Request(c.Request).Content().Text("触发配置", "LOOP trigger")
 		}
 		if strings.TrimSpace(job.Name) == "" {
 			c.JSON(400, map[string]string{"error": "name is required"})

@@ -103,7 +103,7 @@ func (h *evolutionHandlers) findingForAsset(lang locale.Language, projectID stri
 		}
 		return h.repo.EvoLevel(kind, id)
 	})
-	input.Language = lang
+	input.Language = lang.Content()
 	found := evolution.Diagnose(input)
 	for _, f := range found {
 		if f.AssetKind == asset.Kind && f.AssetID == asset.ID {
@@ -130,7 +130,7 @@ func (h *evolutionHandlers) failProposal(p domain.EvoProposal, msg string) {
 	p.Status = domain.EvoProposalFailed
 	p.Error = msg
 	lang := locale.Language(p.Language)
-	if lang == locale.English && locale.ContainsHan(msg) {
+	if lang.IsEnglish() && locale.ContainsHan(msg) {
 		p.Error = englishErrorMessage(msg, http.StatusInternalServerError)
 	}
 	if p.CandidateContent == "" {

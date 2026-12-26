@@ -1037,7 +1037,7 @@ func catalogAgents(agents []domain.AgentDefinition, languages ...locale.Language
 	}
 	out := make([]domain.AgentDefinition, len(agents))
 	for i, agent := range agents {
-		if lang == locale.English && isBuiltInTemplateAgent(agent) {
+		if lang.IsEnglish() && isBuiltInTemplateAgent(agent) {
 			agent = agent.LocalizedTemplateRole(lang)
 		}
 		out[i] = domain.AgentDefinition{

@@ -1,0 +1,207 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"agentflow/internal/domain"
+	"agentflow/internal/engine"
+	"agentflow/internal/locale"
+	"agentflow/internal/repo"
+	"agentflow/internal/runtime"
+	"agentflow/internal/tracker"
+)
+
+const reasoningNote = "[此尝试未完成，以上思考未用于最终回复。]"
+
+var reasoningNoteTranslations = map[string]string{
+	"zh": reasoningNote,
+	"en": "[This attempt did not finish. The reasoning above was not used in the final reply.]",
+	"vi": "[Lần thử này chưa hoàn tất. Phần suy luận ở trên không được dùng cho câu trả lời cuối cùng.]",
+}
+
+func i18nRunFixture(now time.Time) domain.Run {
+	return domain.Run{
+		ID: "run-i18n", WorkflowID: "wf", Status: "cancelled", CreatedAt: now,
+		ExecutionContext: domain.TelemetryContext{ProjectID: "platform", Language: "zh"},
+		WorkflowSnapshot: domain.WorkflowDefinition{ID: "wf", CollaborationMode: "group", Nodes: []domain.WorkflowNode{{ID: "build", Type: "agent"}}},
+		Events: []domain.RunEvent{
+			{ID: "e1", RunID: "run-i18n", NodeID: "build", Type: "node.started", Message: "构建 开始执行", Timestamp: now},
+			{ID: "e2", RunID: "run-i18n", Type: "run.cancelled", Message: "流水线已取消", Timestamp: now},
+		},
+		Nodes: map[string]*domain.NodeRun{"build": {
+			NodeID: "build", Status: "failed",
+			Error:  "流水线已取消",
+			Output: "先分析\n\n" + reasoningNote + "\n\n继续",
+		}},
+		Telemetry: []domain.TelemetryEvent{
+			{ID: "t1", RunID: "run-i18n", Sequence: 1, Category: "reasoning", Name: "thinking", Message: "思考\n\n" + reasoningNote, Context: domain.TelemetryContext{RunID: "run-i18n", NodeID: "build"}},
+			{ID: "t2", RunID: "run-i18n", Sequence: 2, Category: "lifecycle", Name: "run.cancelled", Message: "流水线已取消", Context: domain.TelemetryContext{RunID: "run-i18n"}},
+			{ID: "t3", RunID: "run-i18n", Sequence: 3, Category: "tool", Name: "tool.call", Message: "流水线已取消", Context: domain.TelemetryContext{RunID: "run-i18n", NodeID: "build"}},
+		},
+	}
+}
+
+func requestWithLanguage(t *testing.T, h http.Handler, path, lang string) []byte {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Header.Set("X-LoopForge-Language", lang)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s (%s): status %d, body %s", path, lang, rec.Code, rec.Body.String())
+	}
+	return rec.Body.Bytes()
+}
+
+// Run events, node errors and the reasoning note of the transcript follow the
+// reader's display language; the stored run keeps its Chinese copy.
+func TestRunViewTranslatesPlatformCopyForDisplayLanguage(t *testing.T) {
+	s, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	h := New(s, engine.New(s, runtime.NewManager(t.TempDir())), tracker.NewService(), "", "")
+	run := i18nRunFixture(time.Now().UTC())
+	if err := s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]struct{ started, cancelled string }{
+		"zh": {"构建 开始执行", "流水线已取消"},
+		"en": {"构建 started", "LOOP canceled."},
+		"vi": {"构建 bắt đầu chạy", "LOOP đã bị huỷ."},
+	}
+	for lang, expected := range want {
+		t.Run(lang, func(t *testing.T) {
+			var detail domain.Run
+			if err := json.Unmarshal(requestWithLanguage(t, h, "/api/runs/"+run.ID, lang), &detail); err != nil {
+				t.Fatal(err)
+			}
+			if len(detail.Events) != 2 || detail.Events[0].Message != expected.started || detail.Events[1].Message != expected.cancelled {
+				t.Fatalf("events = %+v, want %q / %q", detail.Events, expected.started, expected.cancelled)
+			}
+			node := detail.Nodes["build"]
+			if node == nil || node.Error != expected.cancelled {
+				t.Fatalf("node error = %+v, want %q", node, expected.cancelled)
+			}
+			if wantOutput := "先分析\n\n" + reasoningNoteTranslations[lang] + "\n\n继续"; node.Output != wantOutput {
+				t.Fatalf("node output = %q, want %q", node.Output, wantOutput)
+			}
+
+			var page struct {
+				Events []domain.TelemetryEvent `json:"events"`
+			}
+			if err := json.Unmarshal(requestWithLanguage(t, h, "/api/runs/"+run.ID+"/telemetry?expanded=true", lang), &page); err != nil {
+				t.Fatal(err)
+			}
+			messages := map[string]string{}
+			for _, event := range page.Events {
+				messages[event.ID] = event.Message
+			}
+			if got := messages["t1"]; got != "思考\n\n"+reasoningNoteTranslations[lang] {
+				t.Fatalf("reasoning telemetry = %q", got)
+			}
+			if got := messages["t2"]; got != expected.cancelled {
+				t.Fatalf("lifecycle telemetry = %q, want %q", got, expected.cancelled)
+			}
+			// Tool output is the agent's own text and stays as recorded.
+			if got := messages["t3"]; got != "流水线已取消" {
+				t.Fatalf("tool telemetry = %q", got)
+			}
+		})
+	}
+	stored, ok := s.RunState(run.ID)
+	if !ok {
+		t.Fatal("run state is unavailable")
+	}
+	if stored.Events[1].Message != "流水线已取消" || stored.Nodes["build"].Error != "流水线已取消" || !strings.Contains(stored.Nodes["build"].Output, reasoningNote) {
+		t.Fatalf("stored run changed: %+v", stored)
+	}
+}
+
+// A Vietnamese reader of an en run (Vietnamese content is stored in English)
+// sees the copy in Vietnamese; the live SSE view follows the same rules.
+func TestLiveRunTranslatesEnglishRunCopyForVietnamese(t *testing.T) {
+	now := time.Now().UTC()
+	run := i18nRunFixture(now)
+	run.ExecutionContext.Language = "en"
+	run.Events = []domain.RunEvent{{ID: "failed", RunID: run.ID, Type: domain.RunEventFailed, Message: "LOOP canceled.", Timestamp: now}}
+	run.Nodes["build"].Error = "LOOP canceled."
+	run.ExecutionContext.ExecutionPool = domain.ExecutionPoolProjectAuto
+	run.Status = "failed"
+	for lang, want := range map[locale.Language]string{locale.Chinese: "LOOP canceled.", locale.English: "LOOP canceled.", locale.Vietnamese: "LOOP đã bị huỷ."} {
+		live := publicLiveRun(run, lang)
+		if len(live.Events) != 1 || live.Events[0].Message != want {
+			t.Fatalf("%s live events = %+v, want %q", lang, live.Events, want)
+		}
+		if live.Nodes["build"].Error != want {
+			t.Fatalf("%s live node error = %q, want %q", lang, live.Nodes["build"].Error, want)
+		}
+		if got := live.Nodes["build"].Output; !strings.Contains(got, reasoningNoteTranslations[string(lang)]) {
+			t.Fatalf("%s live output = %q", lang, got)
+		}
+		delta := localizeTelemetryEvent(slimTelemetryEvent(run.Telemetry[0]), lang)
+		if !strings.HasSuffix(delta.Message, reasoningNoteTranslations[string(lang)]) {
+			t.Fatalf("%s telemetry delta = %q", lang, delta.Message)
+		}
+	}
+	if run.Events[0].Message != "LOOP canceled." || run.Nodes["build"].Error != "LOOP canceled." {
+		t.Fatal("localizing the live view mutated the source run")
+	}
+	// Without a reader language the view keeps the stored copy.
+	if live := publicLiveRun(run); live.Events[0].Message != "LOOP canceled." {
+		t.Fatalf("unlocalized live view = %+v", live.Events)
+	}
+}
+
+// Assistant transcripts (generation JSON and SSE frames) carry the reasoning
+// note inside encoded events; it is replaced for en and vi readers.
+func TestTranscriptJSONReplacesReasoningNote(t *testing.T) {
+	g := domain.AssistantGeneration{ID: "g1", Events: []domain.AssistantGenerationEvent{{Sequence: 1, Data: json.RawMessage(`{"kind":"thinking","text":"想法` + reasoningNote + `"}`)}}}
+	for lang, note := range reasoningNoteTranslations {
+		raw, err := transcriptJSON(g, locale.Language(lang))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded domain.AssistantGeneration
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("%s: %v", lang, err)
+		}
+		var event map[string]string
+		if err := json.Unmarshal(decoded.Events[0].Data, &event); err != nil {
+			t.Fatalf("%s: %v", lang, err)
+		}
+		if event["text"] != "想法"+note {
+			t.Fatalf("%s: thinking = %q", lang, event["text"])
+		}
+	}
+}
+
+// A schedule job stores its dependency blocker in the job's content language;
+// readers get the reason in their display language.
+func TestScheduleBlockerReasonFollowsDisplayLanguage(t *testing.T) {
+	unmet := []domain.IssuePrerequisite{{ID: "login", Number: 2, Title: "登录", Status: "in_progress", Relation: domain.IssuePrerequisiteDependency}}
+	stored := []domain.ScheduleJobBlocker{
+		{Kind: domain.ScheduleBlockerDependency, IssueID: "orders", Prerequisites: unmet, Reason: domain.IssuePrerequisitesBlockedReason(unmet, locale.Chinese)},
+		{Kind: domain.ScheduleBlockerBaseline, RepositoryID: "repo", Reason: "仓库基线冲突，暂停自动触发"},
+	}
+	want := map[locale.Language][2]string{
+		locale.Chinese:    {"前置需求未完成：#2 登录（进行中）", "仓库基线冲突，暂停自动触发"},
+		locale.English:    {"Prerequisites not completed: #2 登录 (In progress)", "repository baseline is blocked"},
+		locale.Vietnamese: {"Yêu cầu tiên quyết chưa hoàn tất: #2 登录 (Đang thực hiện)", "baseline của kho đang bị chặn"},
+	}
+	for lang, expected := range want {
+		got := localizeScheduleBlockers(stored, lang)
+		if got[0].Reason != expected[0] || got[1].Reason != expected[1] {
+			t.Errorf("%s reasons = %q / %q, want %q", lang, got[0].Reason, got[1].Reason, expected)
+		}
+	}
+	if stored[0].Reason != "前置需求未完成：#2 登录（进行中）" {
+		t.Fatalf("stored blocker changed: %q", stored[0].Reason)
+	}
+}

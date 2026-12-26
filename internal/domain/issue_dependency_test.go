@@ -101,3 +101,43 @@ func TestValidateIssueRelationsBoundsPrerequisites(t *testing.T) {
 		t.Fatalf("normalize kept %v", issue.DependsOn)
 	}
 }
+
+func TestIssuePrerequisitesBlockedReasonFollowsDisplayLanguage(t *testing.T) {
+	all := dependencyFixture()
+	unmet := UnmetIssuePrerequisites(all[0], all)
+	unmet = append(UnmetIssuePrerequisites(all[3], all), unmet...)
+	want := map[locale.Language]string{
+		locale.Chinese:    "前置需求未完成：#2 登录（进行中）；子需求未完成：#2 登录（进行中）、#4 订单模块（待处理）",
+		locale.English:    "Prerequisites not completed: #2 登录 (In progress); Child requirements not completed: #2 登录 (In progress), #4 订单模块 (Todo)",
+		locale.Vietnamese: "Yêu cầu tiên quyết chưa hoàn tất: #2 登录 (Đang thực hiện); Yêu cầu con chưa hoàn tất: #2 登录 (Đang thực hiện), #4 订单模块 (Việc cần làm)",
+	}
+	for lang, expected := range want {
+		if got := IssuePrerequisitesBlockedReason(unmet, lang); got != expected {
+			t.Errorf("%s reason = %q, want %q", lang, got, expected)
+		}
+	}
+	// A reason stored in Chinese (a zh schedule job) reads in the display
+	// language where it leaves the server.
+	stored := IssuePrerequisitesBlockedReason(unmet[:1], locale.Chinese)
+	if got := locale.Vietnamese.Display(stored); got != "Yêu cầu tiên quyết chưa hoàn tất: #2 登录（进行中）" {
+		t.Errorf("vi display of stored reason = %q", got)
+	}
+	if got := locale.English.Display(stored); got != "Prerequisites not completed: #2 登录（进行中）" {
+		t.Errorf("en display of stored reason = %q", got)
+	}
+}
+
+func TestIssueRelationErrorsFollowDisplayLanguage(t *testing.T) {
+	all := dependencyFixture()
+	issue := all[3]
+	issue.ParentID = "missing"
+	for lang, want := range map[locale.Language]string{
+		locale.Chinese:    "父需求不存在或不属于当前项目：missing",
+		locale.English:    "The parent requirement does not exist in this project: missing",
+		locale.Vietnamese: "Yêu cầu cha không tồn tại trong dự án này: missing",
+	} {
+		if err := ValidateIssueRelations(issue, all, lang); err == nil || err.Error() != want {
+			t.Errorf("%s error = %v, want %q", lang, err, want)
+		}
+	}
+}

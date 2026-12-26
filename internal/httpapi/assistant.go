@@ -480,7 +480,7 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 		c.Status(200)
 		var mu sync.Mutex
 		emit = func(event string, payload any) {
-			data, err := json.Marshal(payload)
+			data, err := transcriptJSON(payload, req.uiLanguage())
 			if err != nil {
 				return
 			}

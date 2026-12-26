@@ -308,7 +308,7 @@ func (h *assistantHandlers) generation(c *gin.Context) {
 	if lang := locale.Request(c.Request); lang.IsEnglish() {
 		g = assistantGenerationInEnglish(g)
 	}
-	c.JSON(200, g)
+	writeTranscriptJSON(c, 200, g)
 }
 
 type generationHTTPWriter struct {

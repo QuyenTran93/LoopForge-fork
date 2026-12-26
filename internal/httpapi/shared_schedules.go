@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -84,6 +85,7 @@ func (h *scheduleHandlers) visibleScheduleJobs(r *http.Request, jobs []domain.Sc
 				job.References = resolver.resolveJobReferences(job.ProjectID, job.References)
 			}
 			job.LastSessionGone = false
+			job.Blockers = localizeScheduleBlockers(job.Blockers, locale.Request(r))
 			job = withScheduleNextRun(job)
 			if job.LastSessionID != "" && job.LastStatus != "running" {
 				sessionIDs = append(sessionIDs, job.LastSessionID)

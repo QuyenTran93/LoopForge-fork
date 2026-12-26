@@ -3,8 +3,10 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"agentflow/internal/locale"
@@ -125,4 +127,55 @@ func newI18nTestContext(req *http.Request) (*gin.Context, *httptest.ResponseReco
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = req
 	return c, rec
+}
+
+// F1: the CLI model probe answers in the display language. Its literals are
+// the Chinese catalog keys, so zh users get Chinese and en/vi get the catalog
+// copy; status code and the 200/400 result shape are unchanged.
+func TestCLIModelProbeErrorsFollowLanguageHeader(t *testing.T) {
+	f := cvBNewHTTPFixture(t)
+	path := "/api/users/" + strconv.FormatInt(f.user.ID, 10) + "/cli-models/probe"
+	cases := []struct {
+		name   string
+		body   any
+		status int
+		want   map[string]string
+	}{
+		{"unsupported cli", map[string]any{"engine": "nope"}, http.StatusBadRequest, map[string]string{
+			"zh": "不支持的 CLI：nope", "en": "Unsupported CLI: nope", "vi": "CLI không được hỗ trợ: nope"}},
+		{"api key first", map[string]any{"engine": "cursor"}, http.StatusOK, map[string]string{
+			"zh": "请先填写 Cursor CLI API Key", "en": "Enter the Cursor CLI API key first.", "vi": "Hãy nhập API Key của Cursor CLI trước."}},
+	}
+	for _, tc := range cases {
+		for _, language := range []string{"zh", "en", "vi"} {
+			rec := coreI18nRequest(t, f, http.MethodPost, path, tc.body, language)
+			var got cliModelProbeResult
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("%s/%s decode %q: %v", tc.name, language, rec.Body.String(), err)
+			}
+			want := tc.want[language]
+			if rec.Code != tc.status || got.Error != want {
+				t.Fatalf("%s/%s = %d %q, want %d %q", tc.name, language, rec.Code, got.Error, tc.status, want)
+			}
+		}
+	}
+}
+
+// F2: a model-list failure is one sentence in the display language, with its
+// Chinese cause (here a Gemini error) translated before it is joined.
+func TestModelListFailureTranslatesCause(t *testing.T) {
+	cause := fmt.Errorf("Gemini 模型接口返回 HTTP %d", 503)
+	for _, tt := range []struct{ language, want string }{
+		{"zh", "获取模型列表失败：Gemini 模型接口返回 HTTP 503"},
+		{"en", "Couldn't load the model list: Gemini model API returned HTTP 503"},
+		{"vi", "Không lấy được danh sách mô hình: API mô hình Gemini trả về HTTP 503"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("X-LoopForge-Language", tt.language)
+		c, _ := newI18nTestContext(req)
+		got := localizedProbeResult(c, cliModelProbeResult{Error: modelListFailure(c, cause)}).Error
+		if got != tt.want {
+			t.Fatalf("%s = %q, want %q", tt.language, got, tt.want)
+		}
+	}
 }

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -133,3 +134,95 @@ func TestClarifyStreamCopyInEachLanguage(t *testing.T) {
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+// A bare "/clarify LOOP-7" has no language of its own: in a chat that writes
+// Vietnamese it opens a Vietnamese session, and a WeCom quote of the
+// Vietnamese question card (quotes carry only its text) counts as an answer.
+func TestVietnameseChatClarifyByKeyAndWeComQuote(t *testing.T) {
+	f := newClarifyChatFixture(t, domain.BotChannelWeCom)
+	issue, _ := f.s.Issue("iss-7")
+	issue.Title = "Đăng nhập bằng số điện thoại"
+	if err := f.s.PutIssue(issue); err != nil {
+		t.Fatal(err)
+	}
+	f.rounds = []map[string]any{{"summary": "Confirm acceptance and SMS.", "ready": false, "questions": []any{
+		map[string]any{"id": "q1", "question": "How is it accepted?", "options": []any{"API", "Manual"}},
+		map[string]any{"id": "q2", "question": "SMS code?", "options": []any{"Yes", "No"}},
+	}}}
+	f.message(t, "group", "wr_vi", "ou_owner", "Chào bot, mình cần làm rõ yêu cầu đăng nhập")
+	reply, start := f.say(t, "group", "wr_vi", "ou_owner", "/clarify LOOP-7")
+	if locale.ContainsHan(reply) || !strings.Contains(reply, "Đã bắt đầu làm rõ cho LOOP-7") {
+		t.Fatalf("start reply: %s", reply)
+	}
+	conv := start.ConversationID
+	sess := f.waitStatus(t, conv, domain.BotClarifyAsking)
+	if sess.Language != string(locale.Vietnamese) {
+		t.Fatalf("stored session language: %q", sess.Language)
+	}
+	post := f.waitPosts(t, conv, 1)[0]
+	title := strings.SplitN(post.Content, "\n", 2)[0]
+	if !strings.Contains(title, "Vòng làm rõ 1") {
+		t.Fatalf("question title: %s", title)
+	}
+	item := domain.BotInteraction{ID: "wecom-vi-quote", BotID: f.bot.ID, SenderID: "ou_member", Content: "Cần mã SMS", Quote: title + "\nQ1 How is it accepted?"}
+	if _, err := f.s.EnqueueBotInteraction(item, "group", "wr_vi"); err != nil {
+		t.Fatal(err)
+	}
+	quoted, _ := f.s.BotInteraction(item.ID)
+	cconv, _ := f.s.BotConversation(quoted.ConversationID)
+	f.classes = []string{`{"question":0,"guess":0,"confidence":0.4}`}
+	reply, err := f.h.generateBotReply(context.Background(), f.bot, cconv, nil, quoted)
+	if err != nil || reply == "" || locale.ContainsHan(reply) {
+		t.Fatalf("quoted reply = %q %v", reply, err)
+	}
+	after, _ := f.s.ActiveBotClarifySession(conv)
+	if len(after.General) != 1 || after.General[0].Text != "Cần mã SMS" {
+		t.Fatalf("quote not recorded as an answer: %+v", after.General)
+	}
+}
+
+// Only chats whose latest message with a language is Vietnamese switch a bare
+// start command to Vietnamese; Chinese or language-free chats keep English.
+func TestBotClarifyNeutralStartLanguage(t *testing.T) {
+	for text, want := range map[string]bool{"/clarify": true, "/clarify LOOP-7": true, "clarify #12": true, "/clarify this issue": false, "please clarify LOOP-7": false, "澄清 LOOP-7": false} {
+		if got := botClarifyNeutralStart(text); got != want {
+			t.Errorf("botClarifyNeutralStart(%q) = %v", text, got)
+		}
+	}
+	f := newClarifyChatFixture(t, domain.BotChannelDingTalk)
+	cases := []struct {
+		chat    string
+		history []string
+		want    bool
+	}{
+		{"cid-none", nil, false},
+		{"cid-en", []string{"hello there"}, false},
+		{"cid-vi", []string{"Cảm ơn bạn", "ok"}, true},
+		{"cid-zh-last", []string{"Cảm ơn bạn", "你好"}, false},
+		{"cid-vi-last", []string{"你好", "Cảm ơn bạn"}, true},
+	}
+	for _, tc := range cases {
+		for _, text := range tc.history {
+			f.message(t, "single", tc.chat, "ou_owner", text)
+		}
+		cmd, conv := f.message(t, "single", tc.chat, "ou_owner", "/clarify LOOP-7")
+		if got := f.h.botConversationVietnamese(conv.ID, cmd.ID); got != tc.want {
+			t.Errorf("%s: vietnamese = %v, want %v", tc.chat, got, tc.want)
+		}
+	}
+}
+
+// WeCom quotes are recognised by the round / conclusion title in every
+// display language.
+func TestBotClarifyQuoteTitleMarkers(t *testing.T) {
+	for _, quote := range []string{"LOOP-7「x」 · 第 2 轮澄清", "LOOP-7 — x · Clarification round 2", "LOOP-7 — x · Vòng làm rõ 2", "LOOP-7「x」 · 澄清结论", "LOOP-7 — x · Clarification conclusion", "LOOP-7 — x · Kết luận làm rõ"} {
+		if !botClarifyQuoteHasTitle(quote) {
+			t.Errorf("not recognised: %q", quote)
+		}
+	}
+	for _, quote := range []string{"LOOP-7 — x", "Round 2 of something", "Vòng 2"} {
+		if botClarifyQuoteHasTitle(quote) {
+			t.Errorf("wrongly recognised: %q", quote)
+		}
+	}
+}

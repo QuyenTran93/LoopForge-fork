@@ -118,6 +118,43 @@ func botClarifyStart(text string) (string, bool) {
 	return strings.TrimSpace(m[1]), true
 }
 
+// botClarifyNeutralStart reports a bare start command ("/clarify",
+// "/clarify LOOP-7", "clarify #12") whose words say nothing about the
+// language of the chat.
+func botClarifyNeutralStart(text string) bool {
+	m := botClarifyEnglishStart.FindStringSubmatch(strings.TrimSpace(text))
+	if m == nil {
+		return false
+	}
+	ref := botClarifyCleanRef(m[1])
+	return ref == "" || botIssueKeyPattern.MatchString(ref) || botIssueNumPattern.MatchString(ref)
+}
+
+// botClarifyChatHistory is how many earlier messages of the chat are read
+// to tell its language when a command carries none.
+const botClarifyChatHistory = 10
+
+// botConversationVietnamese reports whether the latest earlier message of the
+// chat that shows a language (Chinese or Vietnamese letters) is Vietnamese.
+func (h *assistantHandlers) botConversationVietnamese(conversationID, currentID string) bool {
+	if conversationID == "" {
+		return false
+	}
+	recent, err := h.repo.RecentBotConversationMessages(conversationID, currentID, botClarifyChatHistory)
+	if err != nil {
+		return false
+	}
+	for _, msg := range recent {
+		switch locale.ForMessage(botClarifyText(msg.Content)) {
+		case locale.Vietnamese:
+			return true
+		case locale.Chinese:
+			return false
+		}
+	}
+	return false
+}
+
 // botClarifyText is the message without leading @mentions.
 func botClarifyText(content string) string {
 	text := strings.TrimSpace(content)
@@ -138,6 +175,11 @@ func (h *assistantHandlers) botClarifyMessage(ctx context.Context, bot domain.No
 	lang := locale.ForMessage(text)
 	if lang != locale.Vietnamese && (botClarifyEnglishStart.MatchString(text) || botClarifyEnglishPhrase.MatchString(text)) {
 		lang = locale.English
+	}
+	if lang == locale.English && botClarifyNeutralStart(text) && h.botConversationVietnamese(conv.ID, item.ID) {
+		// "/clarify LOOP-7" carries no language of its own: a chat that
+		// writes Vietnamese keeps Vietnamese replies.
+		lang = locale.Vietnamese
 	}
 	control := botClarifyControl(text)
 	ref, start := botClarifyStart(text)
@@ -569,10 +611,43 @@ func botClarifyCards(bot domain.NotificationBot) bool {
 func (h *assistantHandlers) botClarifyQuoted(bot domain.NotificationBot, sess domain.BotClarifySession, item domain.BotInteraction) bool {
 	if item.ReplyTo == "" {
 		quote := strings.TrimSpace(item.Quote)
-		return quote != "" && strings.Contains(quote, h.botClarifyIssueTitle(sess)) && (strings.Contains(quote, "轮澄清") || strings.Contains(quote, "澄清结论") || strings.Contains(quote, "Clarification round") || strings.Contains(quote, "Clarification conclusion"))
+		return quote != "" && strings.Contains(quote, h.botClarifyIssueTitle(sess)) && botClarifyQuoteHasTitle(quote)
 	}
 	post, ok := h.repo.BotInteractionByPlatformMessage(bot.ID, item.ReplyTo)
 	return ok && post.Action == botinteraction.ActionClarifyPost && post.DeliveryID == sess.ID
+}
+
+// botClarifyQuoteHasTitle reports whether quoted text carries the title of a
+// clarification round or conclusion in any display language (the session
+// may have posted Chinese, English or Vietnamese cards).
+func botClarifyQuoteHasTitle(quote string) bool {
+	for _, lang := range []locale.Language{locale.Chinese, locale.English, locale.Vietnamese} {
+		for _, marker := range botClarifyTitleMarkers(lang) {
+			if strings.Contains(quote, marker) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// botClarifyTitleMarkers are the fixed words of the round and conclusion
+// titles (botClarifyQuestionsText / botClarifyConclusionText) in lang: the
+// round title without its issue and round number, and the conclusion title.
+func botClarifyTitleMarkers(lang locale.Language) []string {
+	round := lang.Text("%s · 第 %d 轮澄清\n", "%s · Clarification round %d\n")
+	round = strings.TrimPrefix(strings.TrimSpace(round), "%s")
+	round = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(round), "·"))
+	var markers []string
+	for _, part := range strings.Split(round, "%d") {
+		if part = strings.TrimSpace(part); len([]rune(part)) > 1 {
+			markers = append(markers, part)
+		}
+	}
+	if conclusion := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lang.Text(" · 澄清结论\n", " · Clarification conclusion\n")), "·")); conclusion != "" {
+		markers = append(markers, conclusion)
+	}
+	return markers
 }
 
 type botClarifyAnswer struct {

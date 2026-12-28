@@ -79,6 +79,7 @@ function renderAssetGrid(){
   list.innerHTML=items.map(assetCardHTML).join('')||assetGridEmptyHTML();
   const exportAll=$('#exportAssets');
   if(exportAll){exportAll.hidden=!assetBundleType()||!items.length;exportAll.onclick=()=>exportAssetsBundle(assetFilteredItems())}
+  bindBundleImportButton($('#importAssetBundle'),assetBundleType(),!!assetBundleType());
   const emptyAction=list.querySelector('[data-empty-new]');
   if($('#newAsset'))$('#newAsset').hidden=scope!=='project'||!!emptyAction;
   emptyAction?.addEventListener('click',()=>openAssetDetail('__new__'));

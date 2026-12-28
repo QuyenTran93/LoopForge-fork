@@ -1582,6 +1582,7 @@ function bind(){
     if(e.target!==modal)return;
     if(modal.id==='requirementModal')return;
     if(modal.id==='confirmModal')return;
+    if(modal.id==='bundleImportModal')return;
     if(modal.id==='scheduleModal')return closeScheduleJobModal();
     if(modal.id==='issueModal')return cancelIssueEdit();
     modal.classList.remove('open');
@@ -1608,6 +1609,7 @@ function bind(){
       const open=[...$$('.modal.open')].pop();
       if(open?.id==='scheduleModal')return closeScheduleJobModal();
       if(open?.id==='agentModal')return closeAgentWizard();
+      if(open?.id==='bundleImportModal')return closeBundleImportWizard();
       if(open?.id==='issueModal')return cancelIssueEdit();
       if(open)return open.classList.remove('open');
       const panel=$('#flowSettingsPanel');

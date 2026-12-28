@@ -748,6 +748,7 @@ function sopCatalogEmptyMessage(scope, writable, hasDefault){
 function renderSOPCatalog(){
   const writable=issueProjectWritable(state.projectFilter);
   const create=$('#newSOP');if(create)create.hidden=!writable;
+  bindBundleImportButton($('#importSOPBundle'),'workflow');
   renderCatalogScopes();
   let workflows=scopedWorkflows();
   const metrics=new Map((state.data.workflowMetrics||[]).map(m=>[m.workflowId,m]));

@@ -110,7 +110,7 @@ agentflow MCP tools (bundles_*)  ──PublicOperations──┘            │
 |---|---|---|---|---|---|---|
 | D1 | Định dạng gói + Export (domain, API, MCP, OpenAPI, nút Export trên 5 loại tài sản) | L | todo | — | — | — |
 | D2 | Import backend: preview dry-run, skip/rename/overwrite, secret, atomic, round-trip test | L | todo | — | — | D1 |
-| D3 | Import UI: wizard nhập gói trên list/detail 5 loại tài sản + tài liệu | M | todo | — | — | D2 |
+| D3 | Import UI: wizard nhập gói trên list/detail 5 loại tài sản + tài liệu | M | in-review | — | — | D2 |
 | D4 | Sandbox profile trong gói | M | backlog | để giai đoạn sau (v2) — mặc định của yêu cầu; cần owner quyết có xuất Dockerfile/env native không | — | D2 |
 | D5 | Schedule job trong gói | M | backlog | để giai đoạn sau (v2) — mặc định của yêu cầu; job tham chiếu issue/user nên cần owner quyết phạm vi | — | D2 |
 | D6 | Gói zip/stream cho gói >64 MiB + ký số gói | M | backlog | tuỳ chọn / nice-to-have — chỉ cần khi có gói vượt giới hạn hoặc yêu cầu chống giả mạo | — | D2 |
@@ -190,7 +190,7 @@ Ghi chú tách D1/D2/D3: mỗi phần ước ~800–1100 dòng (kể cả test);
 - **Ngoài phạm vi:** UI import (D3), UI xem revision rule/skill/MCP (D7), sandbox/schedule (D4/D5).
 
 ### D3 — Import UI + tài liệu
-- **Trạng thái:** todo
+- **Trạng thái:** in-review (wizard trong `web/app/bundles.js` + `web/app/bundles.css`, tài liệu `docs/catalog-bundles.md`). Đã chốt khi làm: wizard dùng modal riêng `#bundleImportModal` (afOpenDialog chỉ là hộp xác nhận nhỏ, dùng cho xác nhận bỏ khi đóng); nút Import đặt ở page header của 4 trang (rule/skill dùng chung nút, ẩn ở sandbox); requirement MCP → trang MCP, credential → trang quản lý credential; sau import tải lại danh sách các loại đã ghi (danh sách là toàn cục, lọc theo project ở client).
 - **Goal:** người dùng nhập gói từ trang list/detail của 5 loại tài sản qua wizard: chọn file → chọn đích → xem preview và quyết định trùng → nhập secret → xác nhận.
 - **Acceptance Criteria:**
   1. Nút "Import" trên toolbar list của agent, LOOP (`#sopsView`), rule, skill, MCP mở cùng một wizard (`openBundleImportWizard({defaultType})`); dùng `hui-upload.js` nhận `.json`, đọc client-side và gửi `bundle` nguyên văn.

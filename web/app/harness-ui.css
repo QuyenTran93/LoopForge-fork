@@ -74,7 +74,7 @@ html[data-theme="dark"] {
  * 设置区视图（1200px 居中容器、页头与按钮映射）：
  *   #settingsView #botsView, #assistantView #projectsView #projectCredentialsView #runnersView #agentsView #mcpView #assetsView #evolutionView, #knowledgeView
  *   #metricsView #businessDomainsView #guideView #platformView #businessDomainManagementView
- * 弹窗：#agentModal #customMcpModal #scheduleModal #requirementModal（新建需求向导，布局见 requirement-wizard.css）
+ * 弹窗：#agentModal #customMcpModal #bundleImportModal #scheduleModal #requirementModal（#bundleImportModal 见 bundles.css；新建需求向导，布局见 requirement-wizard.css）
  * #flowView 与工作区其他页面不在列表内。
  */
 :is(#issuesView, #assetsView, #approvalsView, #observabilityView, #obsExpand, .obs-source-dialog, #mcpView, #botsView, #assistantView, #aiSchedulesView, #projectCredentialsView, #scheduleModal, #sharedSchedulePublishModal, #sharedScheduleVersionModal, #evolutionView, #knowledgeView, #kbDrawer, #kbConnDrawer, #requirementModal, .hui-select-panel, .issue-action-popover) {
@@ -168,7 +168,7 @@ html[data-theme="dark"] {
 :is(#issuesView, #assetsView, #approvalsView, #mcpView, #botsView, #assistantView, #aiSchedulesView, #projectCredentialsView, #scheduleModal, #sharedSchedulePublishModal, #sharedScheduleVersionModal) .button.small { height: 28px; min-height: 28px; padding: 0 10px; font-size: 12.5px; }
 :is(#issuesView, #assetsView, #approvalsView, #mcpView, #botsView, #assistantView, #aiSchedulesView, #projectCredentialsView, #scheduleModal, #sharedSchedulePublishModal, #sharedScheduleVersionModal) .button.hui-icon-button { width: 32px; padding: 0; }
 
-:is(#issuesView, #assetsView, #approvalsView, #mcpView, #botsView, #assistantView, #aiSchedulesView, #projectCredentialsView, #scheduleModal, #sharedSchedulePublishModal, #sharedScheduleVersionModal, #settingsView, #projectsView, #runnersView, #agentsView, #metricsView, #businessDomainsView, #guideView, #platformView, #businessDomainManagementView, #agentModal, #customMcpModal, #requirementModal, .pw-root) .button,
+:is(#issuesView, #assetsView, #approvalsView, #mcpView, #botsView, #assistantView, #aiSchedulesView, #projectCredentialsView, #scheduleModal, #sharedSchedulePublishModal, #sharedScheduleVersionModal, #settingsView, #projectsView, #runnersView, #agentsView, #metricsView, #businessDomainsView, #guideView, #platformView, #businessDomainManagementView, #agentModal, #customMcpModal, #bundleImportModal, #requirementModal, .pw-root) .button,
 :is(#evolutionView, #knowledgeView, #kbDrawer, #kbConnDrawer) .kb-btn {
   border: 1px solid var(--hui-border-strong);
   border-radius: 7px;
@@ -179,7 +179,7 @@ html[data-theme="dark"] {
   transform: none;
   transition: background-color .18s var(--hui-ease-flow), color .18s var(--hui-ease-flow), border-color .18s var(--hui-ease-flow);
 }
-:is(#issuesView, #assetsView, #approvalsView, #mcpView, #botsView, #assistantView, #aiSchedulesView, #projectCredentialsView, #scheduleModal, #sharedSchedulePublishModal, #sharedScheduleVersionModal, #settingsView, #projectsView, #runnersView, #agentsView, #metricsView, #businessDomainsView, #guideView, #platformView, #businessDomainManagementView, #agentModal, #customMcpModal, #requirementModal, .pw-root) .button:hover:not(:disabled),
+:is(#issuesView, #assetsView, #approvalsView, #mcpView, #botsView, #assistantView, #aiSchedulesView, #projectCredentialsView, #scheduleModal, #sharedSchedulePublishModal, #sharedScheduleVersionModal, #settingsView, #projectsView, #runnersView, #agentsView, #metricsView, #businessDomainsView, #guideView, #platformView, #businessDomainManagementView, #agentModal, #customMcpModal, #bundleImportModal, #requirementModal, .pw-root) .button:hover:not(:disabled),
 :is(#evolutionView, #knowledgeView, #kbDrawer, #kbConnDrawer) .kb-btn:hover:not(:disabled) {
   border-color: var(--hui-border-strong);
   background: var(--hui-canvas);
@@ -187,17 +187,17 @@ html[data-theme="dark"] {
   box-shadow: none;
   transform: none;
 }
-:is(#issuesView, #assetsView, #approvalsView, #mcpView, #botsView, #assistantView, #aiSchedulesView, #projectCredentialsView, #scheduleModal, #sharedSchedulePublishModal, #sharedScheduleVersionModal, #settingsView, #projectsView, #runnersView, #agentsView, #metricsView, #businessDomainsView, #guideView, #platformView, #businessDomainManagementView, #agentModal, #customMcpModal, #requirementModal, .pw-root) .button:focus-visible,
+:is(#issuesView, #assetsView, #approvalsView, #mcpView, #botsView, #assistantView, #aiSchedulesView, #projectCredentialsView, #scheduleModal, #sharedSchedulePublishModal, #sharedScheduleVersionModal, #settingsView, #projectsView, #runnersView, #agentsView, #metricsView, #businessDomainsView, #guideView, #platformView, #businessDomainManagementView, #agentModal, #customMcpModal, #bundleImportModal, #requirementModal, .pw-root) .button:focus-visible,
 :is(#evolutionView, #knowledgeView, #kbDrawer, #kbConnDrawer) .kb-btn:focus-visible,
 .credential-btn:focus-visible {
   outline: 2px solid var(--hui-focus-ring);
   outline-offset: 1px;
 }
-:is(#issuesView, #assetsView, #approvalsView, #mcpView, #botsView, #assistantView, #aiSchedulesView, #projectCredentialsView, #scheduleModal, #sharedSchedulePublishModal, #sharedScheduleVersionModal, #settingsView, #projectsView, #runnersView, #agentsView, #metricsView, #businessDomainsView, #guideView, #platformView, #businessDomainManagementView, #agentModal, #customMcpModal, #requirementModal, .pw-root) .button:disabled,
+:is(#issuesView, #assetsView, #approvalsView, #mcpView, #botsView, #assistantView, #aiSchedulesView, #projectCredentialsView, #scheduleModal, #sharedSchedulePublishModal, #sharedScheduleVersionModal, #settingsView, #projectsView, #runnersView, #agentsView, #metricsView, #businessDomainsView, #guideView, #platformView, #businessDomainManagementView, #agentModal, #customMcpModal, #bundleImportModal, #requirementModal, .pw-root) .button:disabled,
 :is(#evolutionView, #knowledgeView, #kbDrawer, #kbConnDrawer) .kb-btn:disabled { opacity: .45; cursor: not-allowed; }
 
 /* 实心强调：每页只有一个页面级主操作（弹窗/抽屉内另计） */
-:is(#issuesView, #assetsView, #approvalsView, #mcpView, #botsView, #assistantView, #aiSchedulesView, #projectCredentialsView, #scheduleModal, #sharedSchedulePublishModal, #sharedScheduleVersionModal, #settingsView, #projectsView, #runnersView, #agentsView, #metricsView, #businessDomainsView, #guideView, #platformView, #businessDomainManagementView, #agentModal, #customMcpModal, #requirementModal, .pw-root) :is(.button.primary, .button.dark),
+:is(#issuesView, #assetsView, #approvalsView, #mcpView, #botsView, #assistantView, #aiSchedulesView, #projectCredentialsView, #scheduleModal, #sharedSchedulePublishModal, #sharedScheduleVersionModal, #settingsView, #projectsView, #runnersView, #agentsView, #metricsView, #businessDomainsView, #guideView, #platformView, #businessDomainManagementView, #agentModal, #customMcpModal, #bundleImportModal, #requirementModal, .pw-root) :is(.button.primary, .button.dark),
 :is(#evolutionView, #knowledgeView, #kbDrawer, #kbConnDrawer) .kb-btn.primary,
 #issuesView #newIssue,
 .credential-btn.primary {
@@ -205,7 +205,7 @@ html[data-theme="dark"] {
   background: var(--hui-accent);
   color: var(--hui-on-accent);
 }
-:is(#issuesView, #assetsView, #approvalsView, #mcpView, #botsView, #assistantView, #aiSchedulesView, #projectCredentialsView, #scheduleModal, #sharedSchedulePublishModal, #sharedScheduleVersionModal, #settingsView, #projectsView, #runnersView, #agentsView, #metricsView, #businessDomainsView, #guideView, #platformView, #businessDomainManagementView, #agentModal, #customMcpModal, #requirementModal, .pw-root) :is(.button.primary, .button.dark):hover:not(:disabled),
+:is(#issuesView, #assetsView, #approvalsView, #mcpView, #botsView, #assistantView, #aiSchedulesView, #projectCredentialsView, #scheduleModal, #sharedSchedulePublishModal, #sharedScheduleVersionModal, #settingsView, #projectsView, #runnersView, #agentsView, #metricsView, #businessDomainsView, #guideView, #platformView, #businessDomainManagementView, #agentModal, #customMcpModal, #bundleImportModal, #requirementModal, .pw-root) :is(.button.primary, .button.dark):hover:not(:disabled),
 :is(#evolutionView, #knowledgeView, #kbDrawer, #kbConnDrawer) .kb-btn.primary:hover:not(:disabled),
 #issuesView #newIssue:hover,
 .credential-btn.primary:hover:not(:disabled) {
@@ -227,12 +227,12 @@ html[data-theme="dark"] {
 }
 
 /* 删除类：描边 */
-:is(#issuesView, #assetsView, #approvalsView, #mcpView, #botsView, #assistantView, #aiSchedulesView, #projectCredentialsView, #scheduleModal, #sharedSchedulePublishModal, #sharedScheduleVersionModal, #settingsView, #projectsView, #runnersView, #agentsView, #metricsView, #businessDomainsView, #guideView, #platformView, #businessDomainManagementView, #agentModal, #customMcpModal, #requirementModal, .pw-root) .button.danger-outline {
+:is(#issuesView, #assetsView, #approvalsView, #mcpView, #botsView, #assistantView, #aiSchedulesView, #projectCredentialsView, #scheduleModal, #sharedSchedulePublishModal, #sharedScheduleVersionModal, #settingsView, #projectsView, #runnersView, #agentsView, #metricsView, #businessDomainsView, #guideView, #platformView, #businessDomainManagementView, #agentModal, #customMcpModal, #bundleImportModal, #requirementModal, .pw-root) .button.danger-outline {
   border-color: color-mix(in srgb, var(--hui-error) 30%, var(--hui-border));
   background: var(--hui-surface);
   color: var(--hui-error);
 }
-:is(#issuesView, #assetsView, #approvalsView, #mcpView, #botsView, #assistantView, #aiSchedulesView, #projectCredentialsView, #scheduleModal, #sharedSchedulePublishModal, #sharedScheduleVersionModal, #settingsView, #projectsView, #runnersView, #agentsView, #metricsView, #businessDomainsView, #guideView, #platformView, #businessDomainManagementView, #agentModal, #customMcpModal, #requirementModal, .pw-root) .button.danger-outline:hover:not(:disabled) {
+:is(#issuesView, #assetsView, #approvalsView, #mcpView, #botsView, #assistantView, #aiSchedulesView, #projectCredentialsView, #scheduleModal, #sharedSchedulePublishModal, #sharedScheduleVersionModal, #settingsView, #projectsView, #runnersView, #agentsView, #metricsView, #businessDomainsView, #guideView, #platformView, #businessDomainManagementView, #agentModal, #customMcpModal, #bundleImportModal, #requirementModal, .pw-root) .button.danger-outline:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--hui-error) 30%, var(--hui-border));
   background: color-mix(in srgb, var(--hui-error) 6%, var(--hui-surface));
   color: var(--hui-error);

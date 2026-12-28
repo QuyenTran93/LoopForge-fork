@@ -38,6 +38,7 @@
   <link rel="stylesheet" href="/app/harness-motion.css">
   <link rel="stylesheet" href="/app/sliding-tabs.css">
   <link rel="stylesheet" href="/app/mcp.css">
+  <link rel="stylesheet" href="/app/bundles.css">
   <link rel="stylesheet" href="/app/knowledge-refs.css">
   <link rel="stylesheet" href="/app/knowledge.css">
   <link rel="stylesheet" href="/app/flow-canvas.css?v=20261207approver-roles">
@@ -434,7 +435,7 @@
           </div>
           <p class="eyebrow">生产流程</p><h1>LOOP 流程</h1><p class="sop-explainer"><b>LOOP</b> 是可复用的 AI 协作流程，由 Agent、脚本和人工审批节点组成：输入一条需求，按步骤产出文档、代码或 PR。</p><p>「本项目」的 LOOP 只在当前项目里用；共享后，其他项目可以在「团队共享」里选用；「内置」LOOP 由平台提供，复制到本项目后即可运行和修改。</p>
         </div>
-        <div class="heading-actions"><button id="refreshSOPs" class="button ghost" type="button">↻ 刷新</button><button id="newSOP" class="button primary" type="button">＋ 新建 LOOP</button></div>
+        <div class="heading-actions"><button id="refreshSOPs" class="button ghost" type="button">↻ 刷新</button><button id="importSOPBundle" class="button ghost" type="button" hidden></button><button id="newSOP" class="button primary" type="button">＋ 新建 LOOP</button></div>
       </div>
       <div class="sop-page">
         <div id="sopOverview" class="sop-overview"></div>
@@ -680,7 +681,7 @@
         <div>
           <h1>角色定义</h1><p>每个角色一套任务、产物和门禁。本项目角色可共享给其他项目；流程里只选角色，不在画布上改这些内容。</p>
         </div>
-        <button id="newAgent" class="button primary">＋ 新建角色</button>
+        <div class="heading-actions"><button id="importAgentBundle" class="button ghost" type="button" hidden></button><button id="newAgent" class="button primary">＋ 新建角色</button></div>
       </div>
       <div class="agent-toolbar">
         <div class="agent-tabs" data-scope-for="agent" role="tablist" aria-label="角色范围">
@@ -754,7 +755,7 @@
     <section id="mcpView" class="view page-view">
       <div class="page-heading mcp-page-heading">
         <div><p class="eyebrow">Agent 能力</p><h1>能力资产</h1><p>MCP 接入外部工具和数据，规则约束行为，技能复用任务步骤。</p></div>
-        <div class="heading-actions"><a class="button ghost" href="https://github.com/modelcontextprotocol/servers" target="_blank" rel="noopener noreferrer">浏览公共 MCP ↗</a><button id="importMcpConfig" class="button ghost" type="button" hidden></button><button id="newCustomMcp" class="button primary" type="button">＋ 添加 MCP</button></div>
+        <div class="heading-actions"><a class="button ghost" href="https://github.com/modelcontextprotocol/servers" target="_blank" rel="noopener noreferrer">浏览公共 MCP ↗</a><button id="importMcpBundle" class="button ghost" type="button" hidden></button><button id="importMcpConfig" class="button ghost" type="button" hidden></button><button id="newCustomMcp" class="button primary" type="button">＋ 添加 MCP</button></div>
       </div>
       <div class="asset-type-tabs" role="tablist" aria-label="能力资产类型" data-asset-type-group="capability"><button type="button" role="tab" data-asset-type-tab="mcp" class="active" aria-selected="true">MCP</button><button type="button" role="tab" data-asset-type-tab="rules" aria-selected="false" tabindex="-1">规则</button><button type="button" role="tab" data-asset-type-tab="skills" aria-selected="false" tabindex="-1">技能</button></div>
       <div class="mcp-toolbar">
@@ -791,7 +792,7 @@
       <div id="assetListPane" class="asset-list-pane">
         <div class="page-heading asset-heading">
           <div><p id="assetPageEyebrow" class="eyebrow">运行环境</p><h1 id="assetPageTitle">沙箱管理</h1><p id="assetPageDescription">维护当前项目的运行沙箱。</p></div>
-          <div class="heading-actions"><button id="exportAssets" type="button" class="button" hidden><svg class="agent-icon harness-icon" data-icon="download" width="14" height="14" aria-hidden="true" focusable="false"></svg><span>导出</span></button><button id="newAsset" type="button" class="button primary"><svg class="agent-icon harness-icon" data-icon="plus" width="14" height="14" aria-hidden="true" focusable="false"></svg><span id="newAssetLabel">新建配置</span></button></div>
+          <div class="heading-actions"><button id="importAssetBundle" type="button" class="button" hidden></button><button id="exportAssets" type="button" class="button" hidden><svg class="agent-icon harness-icon" data-icon="download" width="14" height="14" aria-hidden="true" focusable="false"></svg><span>导出</span></button><button id="newAsset" type="button" class="button primary"><svg class="agent-icon harness-icon" data-icon="plus" width="14" height="14" aria-hidden="true" focusable="false"></svg><span id="newAssetLabel">新建配置</span></button></div>
         </div>
         <div class="asset-type-tabs" role="tablist" aria-label="能力资产类型" data-asset-type-group="capability" hidden><button type="button" role="tab" data-asset-type-tab="mcp" aria-selected="false" tabindex="-1">MCP</button><button type="button" role="tab" data-asset-type-tab="rules" aria-selected="false" tabindex="-1">规则</button><button type="button" role="tab" data-asset-type-tab="skills" aria-selected="false" tabindex="-1">技能</button></div>
         <div id="assetScopeToolbar" class="asset-toolbar">
@@ -1031,6 +1032,7 @@
     </form>
   </div>
 
+  <div id="bundleImportModal" class="modal"><form id="bundleImportForm" class="modal-card bundle-import-card" role="dialog" aria-modal="true" aria-labelledby="bundleImportTitle" novalidate></form></div>
   <div id="sopCreateModal" class="modal"><form id="sopCreateForm" class="modal-card definition-wizard-card sop-wizard-card"><button type="button" class="modal-close sop-create-close">×</button><div class="wizard-head"><div><p class="eyebrow">新建 LOOP</p><h2>创建 LOOP 流程</h2><p>先确定用途和起点，再进入可视化流程设计器完善节点。</p></div><span class="pill">草稿</span></div><div class="wizard-steps" data-wizard-steps="sop"><button type="button" class="active" data-step-target="1"><i>1</i><span>流程信息</span></button><button type="button" data-step-target="2"><i>2</i><span>选择起点</span></button><button type="button" data-step-target="3"><i>3</i><span>确认创建</span></button></div><div class="wizard-body"><section class="wizard-pane active" data-step="1"><div class="wizard-intro"><b>这条 LOOP 解决什么问题？</b><p>清晰的用途能帮助团队快速选择正确流程。</p><p id="sopImportFromChatHint" data-i18n-data></p><button id="sopImportFromChat" type="button" class="button ghost small" data-i18n-data>从对话导入 SOP</button></div><div class="wizard-grid"><label class="wide">流程名称<input name="name" required placeholder="例如：服务端需求交付流程"></label><label>负责人<input name="owner" placeholder="团队或姓名"></label><label>标签<input name="tags" placeholder="需求, 后端, 生产"></label><label class="wide">流程说明<textarea name="description" rows="4" placeholder="适用范围、入口条件和预期交付"></textarea></label></div></section><section class="wizard-pane" data-step="2"><div class="wizard-intro"><b>选择一个流程起点</b><p>复制模板会保留节点、门禁和返工策略，之后仍可自由编辑。</p></div><div id="sopTemplateChoices" class="template-choice-grid"></div><div class="wizard-grid sop-sandbox-settings"><label class="wide" for="sopCreateSandbox">运行沙箱<select class="select" id="sopCreateSandbox" name="sandboxProfileId" aria-describedby="sopSandboxHint"></select></label><p id="sopSandboxHint" class="wide" role="status"></p><div class="wide sop-sandbox-actions"><a class="button ghost small" href="/#/sandboxes" target="_blank" rel="noopener">配置沙箱</a><button id="sopRefreshSandboxes" type="button" class="button ghost small">刷新沙箱</button></div></div></section><section class="wizard-pane" data-step="3"><div class="wizard-intro"><b>准备创建</b><p>创建后将进入流程设计器：绑定角色、连线、配置打回。任务书和门禁在角色定义里改。</p></div><div id="sopCreateSummary" class="create-summary"></div></section></div><div class="wizard-actions"><button id="sopPrev" type="button" class="button ghost" disabled>上一步</button><span id="sopStepHint">第 1 步，共 3 步</span><button id="sopNext" type="button" class="button primary">下一步</button><button id="sopFinish" type="submit" class="button primary" hidden>创建并设计流程</button></div></form></div>
 
   <div id="requirementModal" class="modal">

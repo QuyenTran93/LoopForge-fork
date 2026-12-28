@@ -309,6 +309,7 @@ function renderMCPManagement(){
     importButton.textContent=lfT('导入 mcp.json','Import mcp.json');
     importButton.onclick=()=>openCustomMCPModal(null,{importConfig:true});
   }
+  bindBundleImportButton($('#importMcpBundle'),'mcp');
   const scopeSelect=$('#mcpScopeSelect');if(scopeSelect&&scopeSelect.value!==state.mcpScope)scopeSelect.value=state.mcpScope;
   const project=currentProject(),installed=scopedMCPInstallations(),query=state.mcpQuery;
   const matchedInstalled=installed.filter(item=>mcpMatchesQuery(item,query));

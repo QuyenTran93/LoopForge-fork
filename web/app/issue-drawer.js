@@ -992,7 +992,7 @@ function conversationRepoCards(issue,data){
     const nameHTML=`${ns?`<span>${escapeHTML(ns)}</span>`:''}<b>${escapeHTML(c.name)}</b>`;
     const repoPath=c.path||c.name;
     const name=root&&root!=='#'?`<a class="conv-repo-name" href="${escapeHTML(root)}" ${newTab} title="${escapeHTML(lfT(`在${platform}打开仓库 ${repoPath}`,`Open repository ${repoPath} in ${platform}`))}">${nameHTML}</a>`:`<div class="conv-repo-name">${nameHTML}</div>`;
-    const badge=mr?`<span class="hui-badge" data-size="sm" data-tone="${conversationMRBadgeTone[state]||'neutral'}"><span class="hui-badge-label">${mrWord} ${escapeHTML(deliveryMRStateText[state]||'状态未知')}</span></span>`
+    const badge=mr?`<span class="hui-badge" data-size="sm" data-tone="${conversationMRBadgeTone[state]||'neutral'}"><span class="hui-badge-label">${mrWord} ${escapeHTML(deliveryMRIntoSelectedTarget(issue,mr)?'已合入目标分支':deliveryMRStateText[state]||'状态未知')}</span></span>`
       :`<span class="hui-badge" data-size="sm" data-tone="${directPush?'info':'muted'}"><span class="hui-badge-label">${directPush?'已直推':`未提交 ${mrWord}`}</span></span>`;
     const work=c.work?(links.tree?`<a class="conv-branch" href="${escapeHTML(safeURL(links.tree))}" ${newTab} data-i18n-data data-i18n-data-attrs="title" title="${escapeHTML(lfT(`在${platform}打开分支 ${c.work}`,`Open branch ${c.work} in ${platform}`))}">${escapeHTML(c.work)}</a>`:`<span class="conv-branch" data-i18n-data>${escapeHTML(c.work)}</span>`):'<span class="conv-branch is-empty">没有工作分支记录</span>';
     const tail=!target?'':target===c.work?'<span class="conv-flow-note">直接提交在这个分支上</span>':`<span class="conv-arrow" aria-hidden="true">→</span><span class="conv-branch is-base" title="目标分支">${escapeHTML(target)}</span>`;
@@ -1011,7 +1011,7 @@ function conversationHeadState(issue){
   if(issueTrackerClosed(issue)&&!issueMergedDelivery(issue))return{tone:'',label:st.label,hint:'外部工作项已关闭'};
   if(deliveryLocked(issue)){
     const merged=issueMergedDelivery(issue);
-    return{tone:merged?'closed':'',label:st.label,hint:st.label==='已合入基线'?'对话提交的 MR 已合入集成分支，尚未进默认分支':merged?'对话提交的 MR 已合入，需求已交付':'需求已结束，需要继续时先重新打开'};
+    return{tone:merged?'closed':'',label:st.label,hint:st.label==='已合入基线'?'对话提交的 MR 已合入集成分支，尚未进默认分支':deliveryMergedIntoSelectedTarget(issue)?'对话提交的 MR 已合入需求选定的 MR 目标分支':merged?'对话提交的 MR 已合入，需求已交付':'需求已结束，需要继续时先重新打开'};
   }
   const c=conversationIssueStage(issue);
   return{tone:c.ended?'':c.key,label:c.label,hint:c.hint};

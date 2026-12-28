@@ -49,7 +49,16 @@ Khi bật `AGENTFLOW_EPIC_BRANCHES`, issue con của epic luôn nhắm vào nhá
 - gắn issue đã chọn nhánh đích vào epic thì giá trị cũ bị xóa và response có cảnh báo (kể cả khi lần lưu
   gửi lại đúng giá trị đã lưu);
 - epic cấp cao nhất đã chọn nhánh đích `X` thì nhánh epic được tách từ `X`, không phải từ nhánh mặc định,
-  vì MR của chính epic nhắm vào `X`.
+  vì MR của chính epic nhắm vào `X`. Nguồn của nhánh epic (`epicBranchSources[].from`) được ghi là `X`
+  (để trống khi `X` là nhánh mặc định);
+- epic như vậy, có nhánh epic tách từ `X`, không chuyển được vào dưới epic khác: lưu trả về `409`
+  (`Issue #N keeps the epic branch ..., cut from a branch other than the default branch ...`), vì nhánh đó
+  mang thay đổi của `X`. Merge nếu cần, xóa nhánh trên remote rồi lưu với issue cha mới và
+  `clearEpicBranches: true`;
+- khi epic cấp cao nhất đã có nhánh epic, đổi nhánh đích sang nhánh khác với nhánh mà nhánh epic được tách
+  ra sẽ trả về `409` (`Issue #N keeps the epic branch ...; changing its MR target branch would ...`). Xóa
+  nhánh epic trên remote rồi lưu với nhánh đích mới và `clearEpicBranches: true` để tách nhánh epic mới từ
+  nhánh đích mới.
 
 Trong run theo lịch, issue có nhánh đích mà không dispatch được (không có người phụ trách, hoặc nhánh làm
 việc trùng nhánh đích) bị bỏ qua và được báo lại; job vẫn chạy tiếp các issue khác.

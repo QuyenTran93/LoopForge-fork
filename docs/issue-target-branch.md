@@ -54,7 +54,16 @@ With `AGENTFLOW_EPIC_BRANCHES` enabled, a child of an epic always targets its pa
 - moving an issue that has a target under an epic clears the old target, and the save response carries
   a warning about it (also when the save sends the stored target back unchanged);
 - a top-level epic that selected a target `X` cuts its epic branch from `X`, not from the repository
-  default branch, since its own MR targets `X`.
+  default branch, since its own MR targets `X`. The epic branch source (`epicBranchSources[].from`) is
+  recorded as `X` (empty when `X` is the default branch);
+- such an epic, with its epic branch cut from `X`, cannot be moved under another epic: the save returns
+  `409` (`Issue #N keeps the epic branch ..., cut from a branch other than the default branch ...`),
+  because that branch holds `X`'s work. Merge it if needed, delete it on the remote and save with the new
+  parent and `clearEpicBranches: true`;
+- once a top-level epic keeps an epic branch, changing its target to a branch other than the one the
+  epic branch was cut from returns `409` (`Issue #N keeps the epic branch ...; changing its MR target
+  branch would ...`). Delete the epic branch on the remote and save with the new target and
+  `clearEpicBranches: true` to cut a new one from the new target.
 
 In a scheduled job, an issue with a target that cannot be dispatched (no responsible user, or its
 work branch is its target) is skipped and reported; the job keeps dispatching its other issues.

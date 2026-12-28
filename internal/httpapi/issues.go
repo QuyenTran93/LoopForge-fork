@@ -369,6 +369,10 @@ func (h issuesHandlers) issues(c *gin.Context) {
 		if found {
 			restoredEpicBranches = h.keepRecordedEpicBranches(&v, existing, req.ClearEpicBranches, epicBranchClearHintSave)
 			clearedEpicBranches = h.clearReparentedEpicBranches(&v, existing, req.ClearEpicBranches)
+			if err := h.guardEpicTargetBranchChange(v, existing); err != nil {
+				respond(c, err)
+				return
+			}
 		}
 		if !h.bindIssueRunner(c, &v, req.ExecutionRunnerID, existing, found) {
 			return

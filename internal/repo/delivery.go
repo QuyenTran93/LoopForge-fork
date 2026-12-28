@@ -1276,6 +1276,8 @@ func (r *DeliveryRepo) buildDeliveries(filter domain.AnalyticsFilter, now time.T
 			acc.item.Title = issue.Title
 			acc.item.ProjectID = issue.ProjectID
 			acc.item.IssueNumber = issue.Number
+			acc.item.TargetBranches = issue.TargetBranches
+			acc.item.RepositoryIDs = issue.EffectiveRepositoryIDs()
 			acc.item.Source = issue.Source
 			if acc.item.Source == "" {
 				acc.item.Source = "local"

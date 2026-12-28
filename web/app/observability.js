@@ -1535,7 +1535,7 @@ function obsMRRefText(mr){
   const repo=String(mr?.project||'').replace(/^github:/,''),iid=Number(mr?.iid)||0;
   return [repo,iid?`${obsMRIsPR(mr)?'#':'!'}${iid}`:''].filter(Boolean).join(' ')||lfT('打开','Open');
 }
-function obsDeliveryMRHTML(it){return obsDeliveryMRs(it).map(mr=>`<a href="${escapeHTML(safeURL(mr.url))}" target="_blank" rel="noopener noreferrer">${escapeHTML(obsMRRefText(mr))}</a> · ${obsMrLabel(mr.state)}`).join('<br>')||'—'}
+function obsDeliveryMRHTML(it){return obsDeliveryMRs(it).map(mr=>`<a href="${escapeHTML(safeURL(mr.url))}" target="_blank" rel="noopener noreferrer">${escapeHTML(obsMRRefText(mr))}</a> · ${obsMrLabel(mr.state,it,mr)}`).join('<br>')||'—'}
 function obsDeliveryInProgress(it){
   if(it.delivered)return false;
   if(it.directDelivery)return obsDeliveryMRs(it).some(mr=>['opened','reopened'].includes(mr.state));
@@ -1550,8 +1550,8 @@ function obsDeliveryMatches(it,filter){
   if(filter==='direct')return !!it.directDelivery;
   if(filter==='done')return it.sopSucceeded||(!!it.directDelivery&&obsDeliveryMRs(it).length>0);
   if(filter==='withmr')return obsDeliveryMRs(it).length>0;
-  if(filter==='mr')return obsDeliveryMRs(it).some(mr=>mr.state==='merged');
-  if(filter==='baseline')return obsDeliveryMRs(it).some(mr=>mr.state==='integrated');
+  if(filter==='mr')return obsDeliveryMRs(it).some(mr=>mr.state==='merged'||(mr.state==='integrated'&&obsMRIntoSelectedTarget(it,mr)));
+  if(filter==='baseline')return obsDeliveryMRs(it).some(mr=>mr.state==='integrated'&&!obsMRIntoSelectedTarget(it,mr));
   if(filter==='github'||filter==='local'||filter==='gongfeng'||filter==='tapd')return (it.source||'local')===filter;
   if(filter&&filter.startsWith('user:'))return String(it.userId||'unassigned')===filter.slice(5);
   return true;
@@ -1638,7 +1638,10 @@ function obsOwnersCard(){
   const [delivered,active,undelivered]=[lfT('已交付','Delivered'),lfT('进行中','In progress'),lfT('未交付','Not delivered')];
   return obsCard('owners',lfT('按负责人','By owner'),lfT('已交付 / 进行中 / 未交付；点一人筛选明细','Delivered / in progress / not delivered; click a person to filter the details'),'',`<div class="obs-legend"><span><i style="background:var(--c1)"></i>${delivered}</span><span><i style="background:var(--c3)"></i>${active}</span><span><i style="background:var(--c4)"></i>${undelivered}</span></div>${chart}${table}`,{expand:true});
 }
-function obsMrLabel(s){return s==='merged'?`<span class="obs-mr merged">${lfT('已合入','Merged')}</span>`:s==='integrated'?`<span class="obs-mr integrated">${lfT('已合入基线','Merged into baseline')}</span>`:({opened:lfT('待合入','Pending merge'),reopened:lfT('重开','Reopened'),closed:lfT('已关闭','Closed'),none:lfT('无 PR','No PR'),unknown:lfT('待查合入','Merge pending check')}[s]||s||'—')}
+// An MR merged into the MR target branch the requirement selected is the
+// delivery it asked for, not a baseline merge (see deliveryMRIntoSelectedTarget).
+function obsMRIntoSelectedTarget(it,mr){return !!it&&deliveryMRIntoSelectedTarget({targetBranches:it.targetBranches,repositoryIds:it.repositoryIds},mr)}
+function obsMrLabel(s,it,mr){if(s==='integrated'&&obsMRIntoSelectedTarget(it,mr))return `<span class="obs-mr merged">${lfT('已合入目标分支','Merged into target branch')}</span>`;return s==='merged'?`<span class="obs-mr merged">${lfT('已合入','Merged')}</span>`:s==='integrated'?`<span class="obs-mr integrated">${lfT('已合入基线','Merged into baseline')}</span>`:({opened:lfT('待合入','Pending merge'),reopened:lfT('重开','Reopened'),closed:lfT('已关闭','Closed'),none:lfT('无 PR','No PR'),unknown:lfT('待查合入','Merge pending check')}[s]||s||'—')}
 // A conversation requirement has no LOOP status: its state is its MRs'.
 function obsDirectDeliveryText(it){
   if(it.delivered)return lfT('对话直接交付','Delivered from chat');

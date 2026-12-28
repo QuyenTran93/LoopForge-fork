@@ -133,4 +133,17 @@ assert.equal(dctx.deliveryLockedLabel(targeted([mr({repositoryId: "r1"})], {targ
 assert.equal(dctx.deliveryLockedLabel(targeted([mr({repositoryId: "r1"}), {url: "https://git.example/g/web/-/merge_requests/2", state: "merged", repositoryId: "r2"}], {repositoryIds: ["r1", "r2"]})), "MR 已合入");
 assert.match(en, /"已合入目标分支": ?"Merged into target branch"/);
 assert.match(vi, /"已合入目标分支": ?"Đã hợp nhất vào nhánh đích"/);
+// Review-auto F6: the other delivery views use the same label: the
+// conversation stage, and the delivery dashboard's MR label and filters.
+load(dctx, ["conversationIssueStage", "obsMRIntoSelectedTarget", "obsMrLabel", "obsDeliveryMRs", "obsDeliveryMatches"]);
+dctx.lfT = (zh) => zh;
+const stage = dctx.conversationIssueStage(targeted([mr({repositoryId: "r1", targetBranch: "release/1.2"})]));
+assert.equal(stage.label, "MR 已合入");
+assert.equal(dctx.conversationIssueStage(targeted([mr({repositoryId: "r1", targetBranch: "agentflow/integration"})])).label, "已合入基线");
+const item = {targetBranches: {r1: "release/1.2"}, repositoryIds: ["r1"], mrs: [mr({repositoryId: "r1", targetBranch: "release/1.2", project: "g/api", iid: 1})]};
+assert.match(dctx.obsMrLabel("integrated", item, item.mrs[0]), /已合入目标分支/);
+assert.match(dctx.obsMrLabel("integrated", {}, item.mrs[0]), /已合入基线/);
+assert.equal(dctx.obsDeliveryMatches(item, "mr"), true);
+assert.equal(dctx.obsDeliveryMatches(item, "baseline"), false);
+assert.equal(dctx.obsDeliveryMatches({...item, targetBranches: {}}, "baseline"), true);
 console.log("ok");

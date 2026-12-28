@@ -178,3 +178,69 @@ func issueTargetBranchContextLine(rc domain.RepositoryContext) string {
 	}
 	return fmt.Sprintf("\n  - MR target branch selected on this issue: %s; the work branch starts from origin/%s and its MR targets %s, not the repository default branch %s", rc.BaseBranch, rc.BaseBranch, rc.BaseBranch, rc.DefaultBranch)
 }
+
+// guardEpicTargetBranchChange refuses with 409 a save that changes the MR
+// target branch of a repository in which the top-level epic v keeps its epic
+// branch: that branch was cut from its recorded source (the default branch,
+// the MR target branch selected before, or a former parent's epic branch), so
+// merging it into the new target would carry that source's work along, and
+// the branch is not cut again for the new target. Clearing the epic branch
+// (clearEpicBranches: true after deleting it on the remote) or picking a
+// different branch lets the change through. A target equal to the recorded
+// source (e.g. the default branch for a branch cut from it) is allowed.
+// Children of an epic do not keep a target of their own (see
+// applyEpicChildTargetBranches) and are not checked.
+func (h issuesHandlers) guardEpicTargetBranchChange(v, existing domain.Issue) error {
+	if !h.epicBranchesEnabled || existing.Number <= 0 {
+		return nil
+	}
+	if _, child := h.epicTargetParent(v); child {
+		return nil
+	}
+	h.normalizeLegacyIssueBaseBranch(&existing)
+	hasChildren := h.issueHasChildren(v)
+	var list []string
+	for _, id := range h.issueBoundRepositoryIDs(v) {
+		before, after := existing.TargetBranchForRepository(id), v.TargetBranchForRepository(id)
+		if before == after {
+			continue
+		}
+		branch := v.WorkBranchForRepository(id)
+		if branch == "" || branch != existing.WorkBranchForRepository(id) {
+			continue
+		}
+		from, known := existing.EpicBranchIntentFor(id, branch)
+		if !known {
+			// An epic branch the platform did not record a source for was
+			// cut from the default branch while the epic was top-level.
+			if !hasChildren || !recordedEpicBranchName(existing.Number, branch) {
+				continue
+			}
+			from = ""
+		}
+		repository, ok := h.repo.Repository(id)
+		if !ok {
+			continue
+		}
+		source := after
+		if source == strings.TrimSpace(repository.DefaultBranch) {
+			source = ""
+		}
+		if source == from {
+			continue
+		}
+		cut, next := from, after
+		if cut == "" {
+			cut = "the default branch " + strings.TrimSpace(repository.DefaultBranch)
+		}
+		if next == "" {
+			next = "the default branch " + strings.TrimSpace(repository.DefaultBranch)
+		}
+		list = append(list, fmt.Sprintf("%s (repository %s, cut from %s; new MR target %s)", branch, epicRepositoryName(repository), cut, next))
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	sort.Strings(list)
+	return HTTPError{http.StatusConflict, fmt.Sprintf("Issue #%d keeps the epic branch %s; changing its MR target branch would merge the work of the branch it was cut from into the new target, and the epic branch is not cut again. Keep the MR target branch, or merge the epic branch if needed, delete it on the remote and save with the new MR target branch and clearEpicBranches: true to cut a new one from the new target (or pick a different branch)", existing.Number, strings.Join(list, ", "))}
+}

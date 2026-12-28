@@ -304,6 +304,12 @@ type AnalyticsDelivery struct {
 	// MRs retains every associated MR; the singular fields are compatibility / primary-link fields.
 	MRs       []DeliveryMR `json:"mrs,omitempty"`
 	Delivered bool         `json:"delivered"`
+	// TargetBranches and RepositoryIDs copy the requirement's selected MR
+	// target branches and bound repositories, so the dashboard labels an MR
+	// merged into the selected target as delivered instead of "integrated"
+	// (merged into the baseline).
+	TargetBranches map[string]string `json:"targetBranches,omitempty"`
+	RepositoryIDs  []string          `json:"repositoryIds,omitempty"`
 
 	// Aggregated result of all runs linked to this requirement (including failures and rework).
 	RunCount   int `json:"runCount"`

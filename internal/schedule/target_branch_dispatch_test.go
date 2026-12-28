@@ -60,13 +60,20 @@ func TestRunJobSkipsTargetBranchIssuesItCannotDispatch(t *testing.T) {
 	if strings.Join(dispatched, ",") != "plain" || result.LastStatus == "failed" {
 		t.Fatalf("dispatched=%v result=%+v", dispatched, result)
 	}
-	found := false
+	found, conflict := false, false
 	for _, b := range result.Blockers {
 		if b.IsDependency() && b.IssueID == "targeted" && strings.Contains(b.Reason, "no Owner") {
 			found = true
 		}
+		// Review-auto F4: the target/work-branch conflict is reported too.
+		if b.IsDependency() && b.IssueID == "conflict" && b.IssueNumber == 10 && strings.Contains(b.Reason, "is the issue's MR target branch") {
+			conflict = true
+		}
 	}
 	if !found {
 		t.Fatalf("targeted issue without responsible user not reported: blockers=%+v", result.Blockers)
+	}
+	if !conflict {
+		t.Fatalf("target/work-branch conflict not reported: blockers=%+v", result.Blockers)
 	}
 }

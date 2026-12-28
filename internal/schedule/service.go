@@ -498,6 +498,10 @@ func (s *Service) dispatchMatched(job domain.ScheduleJob, matched []domain.Issue
 				}
 				if epicDispatchRefusal(dispatchErr) {
 					plan.markEpicSkipped(s.epicSkippedBlocker(item.issue, dispatchErr))
+				} else if targetBranchDispatchRefusal(dispatchErr) {
+					// Only this issue waits for its MR target branch or
+					// work branch to change: report why it did not run.
+					plan.markEpicSkipped(issueSkippedBlocker(item.issue, dispatchErr))
 				}
 				continue
 			}
@@ -753,15 +757,30 @@ func skippableDispatchError(err error) bool {
 		"已经跑过", "already ran",
 		"has already gone through LOOP", "has already been run", "has already been rerun",
 		"澄清未达标", "clarification not met",
-		// The work branch (selected, or pushed by a deferred run) is the
-		// issue's MR target branch: only that issue waits for a fix.
-		"is the issue's MR target branch",
 	} {
 		if strings.Contains(msg, marker) {
 			return true
 		}
 	}
-	return epicDispatchRefusal(err)
+	return epicDispatchRefusal(err) || targetBranchDispatchRefusal(err)
+}
+
+// targetBranchWorkConflictMarker identifies the dispatch refusal of an issue
+// whose work branch (selected, or pushed by a deferred run) is its MR target
+// branch (internal/httpapi issueTargetBranchWorkConflict): only that issue
+// waits for a fix, and the job reports it as skipped.
+const targetBranchWorkConflictMarker = "is the issue's MR target branch"
+
+// IsTargetBranchDispatchRefusal reports whether err is the dispatch refusal
+// of an issue whose work branch is its MR target branch, which a scheduled job
+// skips and reports instead of failing. The dispatcher's tests check its
+// refusal against it.
+func IsTargetBranchDispatchRefusal(err error) bool { return targetBranchDispatchRefusal(err) }
+
+// targetBranchDispatchRefusal reports a dispatch refused because the issue's
+// work branch is its own MR target branch.
+func targetBranchDispatchRefusal(err error) bool {
+	return err != nil && strings.Contains(err.Error(), targetBranchWorkConflictMarker)
 }
 
 // epicDispatchMarkers identify the refusals of an epic child

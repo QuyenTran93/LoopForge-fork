@@ -11,6 +11,7 @@ import (
 	"agentflow/internal/engine"
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
+	"agentflow/internal/schedule"
 	"agentflow/internal/tracker"
 )
 
@@ -375,5 +376,69 @@ func TestIssueTargetBranchDispatchPromptContinuedWorkBranch(t *testing.T) {
 	want := "MR target branch selected on this issue: release/1.2; the run continues the existing work branch feature/mine and its MR targets release/1.2, not the repository default branch main"
 	if strings.Count(run.Input, want) != 1 || strings.Contains(run.Input, "starts from origin/release/1.2") {
 		t.Fatalf("prompt for a continued work branch:\n%s", run.Input)
+	}
+}
+
+// Review-auto F2: once a top-level epic keeps an epic branch, changing its MR
+// target branch is refused with 409 (the branch was cut from its recorded
+// source and is not cut again); keeping the target, or setting one equal to
+// the recorded source, still saves.
+func TestEpicTargetBranchChangeRefusedWhileEpicBranchKept(t *testing.T) {
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	branch := fmt.Sprintf("feature/epic-%d", parent.Number)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "targetBranches": map[string]string{"epic-api": "release/1.2"}}, http.StatusOK)
+	if len(stub.created) != 1 {
+		t.Fatalf("epic branch not created: %+v", stub.created)
+	}
+
+	for _, targets := range []map[string]string{{"epic-api": "release/2.0"}, {}, {"epic-api": "main"}} {
+		got := requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", map[string]any{"id": parent.ID, "title": "epic", "targetBranches": targets}, http.StatusConflict)
+		if !strings.Contains(got["error"], branch) || !strings.Contains(got["error"], "cut from release/1.2") {
+			t.Fatalf("target change %v error = %q", targets, got["error"])
+		}
+		if stored, _ := st.Issue(parent.ID); stored.TargetBranchForRepository("epic-api") != "release/1.2" {
+			t.Fatalf("refused target change %v was stored: %+v", targets, stored.TargetBranches)
+		}
+	}
+	// Unchanged or omitted targets still save.
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic v2", "targetBranches": map[string]string{"epic-api": "release/1.2"}}, http.StatusOK)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic v3"}, http.StatusOK)
+
+	// An epic branch cut from the default branch: selecting the default branch
+	// as target matches its source and saves; another target is refused.
+	st2, h2, _ := newEpicBranchTestHandler(t)
+	parent2 := putEpicFixture(t, st2, []string{"epic-api"}, nil)
+	saveEpicIssue(t, h2, map[string]any{"id": parent2.ID, "title": "epic"}, http.StatusOK)
+	saveEpicIssue(t, h2, map[string]any{"id": parent2.ID, "title": "epic", "targetBranches": map[string]string{"epic-api": "main"}}, http.StatusOK)
+	got := requestJSON[map[string]string](t, h2, http.MethodPut, "/api/issues", map[string]any{"id": parent2.ID, "title": "epic", "targetBranches": map[string]string{"epic-api": "release/1.2"}}, http.StatusConflict)
+	if !strings.Contains(got["error"], "cut from the default branch main") {
+		t.Fatalf("default-branch epic target change error = %q", got["error"])
+	}
+
+	// Deleting the epic branch on the remote and clearing it lets the target
+	// change through: a new epic branch is cut from the new target.
+	stub.mu.Lock()
+	delete(stub.existing, "epic-api/"+branch)
+	stub.mu.Unlock()
+	stub.reset()
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "repositoryBranches": map[string]string{"epic-api": ""}, "clearEpicBranches": true, "targetBranches": map[string]string{"epic-api": "release/2.0"}}, http.StatusOK)
+	if len(stub.created) != 1 || stub.created[0] != (epicBranchCall{"epic-api", branch, "release/2.0"}) {
+		t.Fatalf("epic branch must be cut again from the new target: %+v", stub.created)
+	}
+	if stored, _ := st.Issue(parent.ID); stored.TargetBranchForRepository("epic-api") != "release/2.0" || stored.WorkBranchForRepository("epic-api") != branch {
+		t.Fatalf("target change with clearEpicBranches not stored: %+v", stored)
+	}
+}
+
+// Review-auto F4: a scheduled job recognises the target/work-branch dispatch
+// refusal, so it skips and reports that issue instead of failing the job.
+func TestIssueTargetBranchWorkConflictIsScheduledSkip(t *testing.T) {
+	err := issueTargetBranchWorkConflict(domain.Repository{ID: "api", Name: "api"}, "release/1.2", "release/1.2")
+	if err == nil || !schedule.IsTargetBranchDispatchRefusal(err) {
+		t.Fatalf("conflict refusal %v is not recognised by the scheduler", err)
+	}
+	if issueTargetBranchWorkConflict(domain.Repository{ID: "api"}, "feature/x", "release/1.2") != nil {
+		t.Fatal("a different work branch must not conflict")
 	}
 }

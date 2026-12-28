@@ -403,7 +403,9 @@ function issueSelectedTargetBranches(i){
   return Object.entries(i?.targetBranches||{}).map(([id,b])=>[String(id).trim(),String(b||'').trim()]).filter(([id,b])=>id&&b);
 }
 function deliveryMRIntoSelectedTarget(i,mr){
-  if(String(mr?.state||'').toLowerCase()!=='integrated')return false;
+  // An MR of a repository the issue is not bound to never counts, even when
+  // its target branch has the selected name.
+  if(String(mr?.state||'').toLowerCase()!=='integrated'||mr?.unboundRepository)return false;
   const targets=issueSelectedTargetBranches(i);
   if(!targets.length)return false;
   const branch=String(mr?.targetBranch||'').trim(),repo=String(mr?.repositoryId||'').trim();

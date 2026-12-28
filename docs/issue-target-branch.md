@@ -67,6 +67,10 @@ With `AGENTFLOW_EPIC_BRANCHES` enabled, a child of an epic always targets its pa
   `clearEpicBranches: true` (branch fields may be omitted) to cut a new one from the new target; the
   save is refused again while the old branch still exists on the remote. Nested epics below that
   still record branches cut from the old epic branch are named in the save warnings.
+- if the epic's target changes (another save) while a save is creating its epic branch, the branch
+  is not created or not recorded, and the save warns `... because the MR target branch of issue #N
+  changed from X since the save started ...`; delete a branch already pushed (merge it first if
+  needed) and save the issue again to cut it from the new target.
 
 In a scheduled job, an issue with a target that cannot be dispatched (no responsible user, or its
 work branch is its target) is skipped and reported; the job keeps dispatching its other issues.

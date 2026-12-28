@@ -6093,7 +6093,7 @@ components:
                   warnings:
                     type: array
                     items: {type: string}
-                    description: Non-fatal save warnings, present only when non-empty. With AGENTFLOW_EPIC_BRANCHES enabled they name each repository whose epic branch could not be created, verified or recorded (including a missing source branch), was owned by another issue, already existed, was kept because the request left it blank, was skipped because a middle epic's parent has no usable epic branch for it, or was not recorded because the issue moved or its parent's epic branch changed while it was being created; a move or MR target change that clears (clearEpicBranches) or replaces the epic branch also names the nested epics below that still record branches cut from the old epic branch. A middle epic branch that already exists on the remote is only recorded when the platform created it for this issue from the same parent epic branch (see epicBranchSources; the source is stored as pending before the push, so a concurrent save or a retry after a failed record recognises it); otherwise it is reported and not recorded. A move or MR target change that clears or replaces an epic branch also marks the nested epics' recorded sources naming the old branch as cut from a recut parent epic branch (a fixed marker, never a branch name).
+                    description: Non-fatal save warnings, present only when non-empty. With AGENTFLOW_EPIC_BRANCHES enabled they name each repository whose epic branch could not be created, verified or recorded (including a missing source branch), was owned by another issue, already existed, was kept because the request left it blank, was skipped because a middle epic's parent has no usable epic branch for it, or was not created or not recorded because the issue moved, its parent was deleted or moved to another project, its parent's epic branch changed, or its own MR target branch (targetBranches) changed since the save started (`… because the MR target branch of issue #N changed from X since the save started …`); a move or MR target change that clears (clearEpicBranches) or replaces the epic branch also names the nested epics below that still record branches cut from the old epic branch. A middle epic branch that already exists on the remote is only recorded when the platform created it for this issue from the same parent epic branch (see epicBranchSources; the source is stored as pending before the push, so a concurrent save or a retry after a failed record recognises it); otherwise it is reported and not recorded. A move or MR target change that clears or replaces an epic branch also marks the nested epics' recorded sources naming the old branch as cut from a recut parent epic branch (a fixed marker, never a branch name).
     Workflow:
       description: Workflow definition
       content:
@@ -8545,6 +8545,8 @@ components:
         url: {type: string}
         state: {type: string, description: 'State of this individual MR, including merged or integrated'}
         targetBranch: {type: string}
+        repositoryId: {type: string, description: 'Bound repository of the requirement this MR belongs to, when known'}
+        unboundRepository: {type: boolean, description: 'Present and true when the MR''s project is none of the requirement''s bound repositories; such an MR never counts as merged into a selected MR target branch'}
     AnalyticsDelivery:
       type: object
       additionalProperties: true

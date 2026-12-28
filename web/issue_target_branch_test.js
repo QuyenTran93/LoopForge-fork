@@ -137,6 +137,10 @@ const closedMR = {url: "https://git.example/g/api/-/merge_requests/3", state: "c
 assert.equal(dctx.deliveryLockedLabel(targeted([closedMR, mr({repositoryId: "r1", targetBranch: "release/1.2"})])), "MR 已合入", "closed MR ignored");
 assert.equal(dctx.deliveryMergedIntoSelectedTarget(targeted([closedMR])), false, "only closed MRs");
 assert.equal(dctx.deliveryLockedLabel(targeted([closedMR, mr({repositoryId: "r1", targetBranch: "agentflow/integration"})])), "已合入基线");
+// Review-auto F18: an MR of a repository the issue is not bound to does not
+// count as merged into the selected target even when its branch name matches.
+assert.equal(dctx.deliveryMRIntoSelectedTarget(targeted([]), mr({targetBranch: "release/1.2", unboundRepository: true})), false, "unbound repository MR");
+assert.equal(dctx.deliveryLockedLabel(targeted([mr({targetBranch: "release/1.2", unboundRepository: true})])), "已合入基线", "unbound repository MR keeps the baseline label");
 assert.match(en, /"已合入目标分支": ?"Merged into target branch"/);
 assert.match(vi, /"已合入目标分支": ?"Đã hợp nhất vào nhánh đích"/);
 // Review-auto F6: the other delivery views use the same label: the

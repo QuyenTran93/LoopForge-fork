@@ -318,9 +318,10 @@ func (item AnalyticsDelivery) withSelectedTargetMerges(list []DeliveryMR) []Deli
 // web/app/issue-model.js: an MR naming its repository must match that
 // repository's target (its target branch, when recorded, must be it); an MR
 // naming only its target branch must match one of the targets; an MR naming
-// neither only counts for a requirement bound to at most one repository.
+// neither only counts for a requirement bound to at most one repository; an
+// MR of a repository the requirement is not bound to never counts.
 func DeliveryMRIntoSelectedTarget(targets map[string]string, repositoryIDs []string, mr DeliveryMR) bool {
-	if strings.ToLower(strings.TrimSpace(mr.State)) != "integrated" {
+	if strings.ToLower(strings.TrimSpace(mr.State)) != "integrated" || mr.UnboundRepository {
 		return false
 	}
 	selected := map[string]string{}

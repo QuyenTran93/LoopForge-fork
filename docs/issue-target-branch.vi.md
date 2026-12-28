@@ -61,6 +61,10 @@ Khi bật `AGENTFLOW_EPIC_BRANCHES`, issue con của epic luôn nhắm vào nhá
   với nhánh đích mới và `clearEpicBranches: true` (có thể bỏ trống các trường nhánh) để tách nhánh epic mới
   từ nhánh đích mới; lần lưu lại bị từ chối nếu nhánh cũ vẫn còn trên remote. Các epic lồng nhau bên dưới
   vẫn ghi nhánh tách từ nhánh epic cũ được nêu trong cảnh báo của lần lưu.
+- nếu nhánh đích của epic bị đổi (bởi một lần lưu khác) trong lúc một lần lưu đang tạo nhánh epic, nhánh đó
+  không được tạo hoặc không được ghi nhận, và lần lưu cảnh báo `... because the MR target branch of issue #N
+  changed from X since the save started ...`; xóa nhánh đã đẩy lên (merge trước nếu cần) rồi lưu lại issue để
+  tách nhánh epic từ nhánh đích mới.
 
 Trong run theo lịch, issue có nhánh đích mà không dispatch được (không có người phụ trách, hoặc nhánh làm
 việc trùng nhánh đích) bị bỏ qua và được báo lại; job vẫn chạy tiếp các issue khác.

@@ -160,6 +160,7 @@ func TestSummarizeDeliveriesCountsSelectedTargetMergesAsMerged(t *testing.T) {
 		{"unknown on single repository", map[string]string{"r1": "x"}, []string{"r1"}, DeliveryMR{State: "integrated"}, true},
 		{"merged is not integrated", map[string]string{"r1": "x"}, []string{"r1"}, DeliveryMR{RepositoryID: "r1", State: "merged"}, false},
 		{"no target", nil, []string{"r1"}, DeliveryMR{RepositoryID: "r1", State: "integrated"}, false},
+		{"unbound repository with matching branch", map[string]string{"r1": "x"}, []string{"r1"}, DeliveryMR{UnboundRepository: true, TargetBranch: "x", State: "integrated"}, false},
 	} {
 		if got := DeliveryMRIntoSelectedTarget(tc.targets, tc.repos, tc.mr); got != tc.want {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)

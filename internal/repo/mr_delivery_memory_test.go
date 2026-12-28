@@ -543,4 +543,27 @@ func TestDeliveryMRRepositoryID(t *testing.T) {
 	if !domain.DeliveryMRIntoSelectedTarget(issue.TargetBranches, issue.RepositoryIDs, mr) {
 		t.Fatal("repo A MR into its target not counted")
 	}
+	// Review-auto F18: an MR of an unbound repository whose target branch has
+	// the selected name never counts as merged into the selected target.
+	refC := mrRef{project: "org/c", iid: 1, url: "https://git.example.com/org/c/merge_requests/1"}
+	id, unbound := deliveryMRRepository(refC, nil, issue, repositories)
+	if id != "" || !unbound {
+		t.Fatalf("unbound repository = (%q, %v), want (\"\", true)", id, unbound)
+	}
+	mrC := domain.DeliveryMR{RepositoryID: id, UnboundRepository: unbound, State: "integrated", TargetBranch: "develop"}
+	if domain.DeliveryMRIntoSelectedTarget(issue.TargetBranches, issue.RepositoryIDs, mrC) {
+		t.Fatal("unbound repository MR counted as merged into the selected target")
+	}
+	if _, unbound := deliveryMRRepository(refB, nil, issue, repositories); unbound {
+		t.Fatal("bound repository MR marked unbound")
+	}
+	// A bound repository without a known project: the MR may be its, so it
+	// is not marked unbound.
+	partial := []domain.Repository{{ID: "repo-a", GongfengProjectID: "org/a"}, {ID: "repo-b"}}
+	if _, unbound := deliveryMRRepository(refC, nil, issue, partial); unbound {
+		t.Fatal("MR marked unbound while a bound repository has no known project")
+	}
+	if _, unbound := deliveryMRRepository(mrRef{iid: 1}, nil, issue, repositories); unbound {
+		t.Fatal("MR without a project marked unbound")
+	}
 }

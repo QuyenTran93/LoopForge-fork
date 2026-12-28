@@ -74,7 +74,8 @@ A Docker sandbox carries its Dockerfile and build-context files (inline text,
 at most 1 MiB per file and 8 MiB per sandbox, scanned for literal secrets like
 other text; in a Dockerfile also Docker's legacy `ENV NAME value` form,
 read across `\` continuation lines, when NAME ends with a credential word such
-as `API_TOKEN` or `SECRET_KEY`; `$NAME` references are fine). A native sandbox carries no Dockerfile; its environment travels
+as `API_TOKEN` or `SECRET_KEY`; `$NAME` references and an empty `ENV`/`ARG`
+`NAME=` followed by other variables are fine). A native sandbox carries no Dockerfile; its environment travels
 as placeholders (see Security). Privileged mode and CPU / memory / storage
 limits are listed as `sandbox` requirements: the destination runner must
 support them. The platform default sandbox (`generic-docker`) exists on every

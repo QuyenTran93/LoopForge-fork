@@ -344,6 +344,14 @@ func TestBundleDockerfileEnvSecretScan(t *testing.T) {
 		// Review 4d816afc F23: two empty variables do not hide a literal
 		// in the assignment after them.
 		{"two empty variables then literal", "FROM alpine\nENV API_TOKEN= DB_PASSWORD2= SECRET_KEY=9f8e7d6c5b4a3210\n"},
+		// Review 4d816afc F24: Docker joins continuation lines with no
+		// space, so a value split over two lines is one value.
+		{"value split across continuation", "FROM alpine\nENV API_TOKEN=abcd\\\nef123456\n"},
+		{"space-form value split across continuation", "FROM alpine\nENV API_TOKEN abcd\\\nef123456\n"},
+		// Review 4d816afc F23: an empty last variable is only read as one
+		// when its name looks like an environment variable, so a padded
+		// base64 value with lowercase letters is still a literal.
+		{"single-padded base64 after NAME= and a space", "FROM alpine\nRUN echo API_KEY= YWJjZGVmZ2gxMjM0NTY3=\n"},
 	}
 	for _, c := range secret {
 		got := ScanBundleSecrets(sandbox(c.content, nil), nil)
@@ -371,6 +379,12 @@ func TestBundleDockerfileEnvSecretScan(t *testing.T) {
 		// Review 4d816afc F23: two empty variables in one ENV.
 		"FROM alpine\nENV API_TOKEN= DB_PASSWORD2= OTHER=x\n",
 		"FROM alpine\nENV API_TOKEN= DB_PASSWORD2= \\\n    OTHER_VAR=somevalue123\n",
+		// Review 4d816afc F23: an empty last variable after an empty
+		// credential, on one line or after a continuation.
+		"FROM alpine\nENV API_TOKEN= DB_PASSWORD2=\n",
+		"FROM alpine\nENV API_TOKEN= LAST_VAR_2=   \n",
+		"FROM alpine\nARG DB_PASSWORD= \\\n    BUILD_ID_2=\n",
+		"FROM alpine\nENV API_TOKEN= DB_PASSWORD2= LAST_VAR_3=\n",
 	}
 	for _, content := range clean {
 		if got := ScanBundleSecrets(sandbox(content, nil), nil); len(got) != 0 {
@@ -386,6 +400,10 @@ func TestBundleDockerfileEnvSecretScan(t *testing.T) {
 		"API_KEY= dGVzdHNlY3JldDEyMw==",
 		"API_KEY= YWJjZGVmZ2gxMjM0NTY3=",
 		"API_TOKEN= OTHER=\"x\" DB_PASSWORD=\"9f8e7d6c5b4a3210\"",
+		// Review 4d816afc F25: the empty NAME= rule is Dockerfile syntax;
+		// outside a Dockerfile, NAME= then a space and a=b is a value.
+		"token= ab=cd123456",
+		"API_TOKEN= OTHER_VAR2=",
 	} {
 		var b Bundle
 		b.Assets.Rules = []RuleDefinition{{ID: "r1", Content: "Example:\n" + content + "\n"}}
@@ -420,15 +438,25 @@ func TestBundleSecretScanRepeatedEmptyAssignments(t *testing.T) {
 	if bundleScanTextMatch(bundleCredentialAssignment, empties) {
 		t.Fatal("run of empty assignments reported as a secret")
 	}
+	// The empty-assignment walk only runs on Dockerfile text.
+	if found, _ := bundleScanTextMatchCtx(context.Background(), bundleCredentialAssignment, empties, true); found {
+		t.Fatal("run of empty assignments in a Dockerfile reported as a secret")
+	}
+	if found, _ := bundleScanTextMatchCtx(context.Background(), bundleCredentialAssignment, line+"API_TOKEN=9f8e7d6c5b4a3210", true); !found {
+		t.Fatal("literal after a run of empty assignments in a Dockerfile not found")
+	}
+	if kind := scanBundleTextMode(context.Background(), BundleItemRef{BundleAssetSandbox, "s"}, "dockerfile.content", line, 0, true); len(kind) != 0 {
+		t.Fatalf("Dockerfile findings = %+v, want none", kind)
+	}
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("scan took %v, want linear time", d)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if found, cancelled := bundleScanTextMatchCtx(ctx, bundleCredentialAssignment, line); found || !cancelled {
+	if found, cancelled := bundleScanTextMatchCtx(ctx, bundleCredentialAssignment, line, true); found || !cancelled {
 		t.Fatalf("cancelled scan: found=%v cancelled=%v, want cancelled", found, cancelled)
 	}
-	if kind, cancelled := bundleScanLine(ctx, line); kind != "" || !cancelled {
+	if kind, cancelled := bundleScanLine(ctx, line, true); kind != "" || !cancelled {
 		t.Fatalf("cancelled line scan: kind=%q cancelled=%v, want cancelled", kind, cancelled)
 	}
 }

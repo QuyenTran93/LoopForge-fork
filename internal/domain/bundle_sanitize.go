@@ -382,7 +382,7 @@ func scanBundleSecrets(ctx context.Context, b Bundle, files map[BundleItemRef]ma
 		}
 		walkBundleStrings(tree, "", func(field, value string) {
 			if !full() && ctx.Err() == nil {
-				out = append(out, scanBundleTextLimit(ctx, ref, field, value, bundleScanRoom(limit, len(out)))...)
+				out = append(out, scanBundleTextMode(ctx, ref, field, value, bundleScanRoom(limit, len(out)), bundleDockerfileField(ref, field))...)
 			}
 			if !full() && ctx.Err() == nil && bundleDockerfileField(ref, field) {
 				out = append(out, scanBundleDockerfileEnv(ctx, ref, field, value, out, bundleScanRoom(limit, len(out)))...)
@@ -511,8 +511,10 @@ func scanBundleDockerfileEnv(ctx context.Context, ref BundleItemRef, field, text
 				// instruction (a trailing backslash on them is ignored), and
 				// the instruction goes on with the next line.
 			case cont:
+				// Docker joins a continued line to the next one with
+				// nothing in between: API_TOKEN=abc\ then def123 sets
+				// abcdef123, so no space is added here.
 				logical.WriteString(strings.TrimSuffix(line, "\\"))
-				logical.WriteByte(' ')
 			default:
 				logical.WriteString(line)
 			}
@@ -526,12 +528,12 @@ func scanBundleDockerfileEnv(ctx context.Context, ref BundleItemRef, field, text
 		// NAME=\ on the next line is found too; the line-by-line scan only
 		// sees NAME= with nothing after it.
 		joined := logical.String()
-		env, cancelled := bundleScanTextMatchCtx(ctx, bundleDockerfileEnvSecret, joined)
+		env, cancelled := bundleScanTextMatchCtx(ctx, bundleDockerfileEnvSecret, joined, true)
 		if cancelled {
 			break
 		}
 		if !env {
-			assign, cancelled := bundleScanTextMatchCtx(ctx, bundleCredentialAssignment, joined)
+			assign, cancelled := bundleScanTextMatchCtx(ctx, bundleCredentialAssignment, joined, true)
 			if cancelled {
 				break
 			}
@@ -561,9 +563,16 @@ func scanBundleText(ref BundleItemRef, field, text string) []BundleSecretFinding
 	return scanBundleTextLimit(context.Background(), ref, field, text, 0)
 }
 
-// scanBundleTextLimit scans text line by line. It stops after limit findings
-// (0: no limit) or when ctx ends.
+// scanBundleTextLimit scans text that is not a Dockerfile line by line. It
+// stops after limit findings (0: no limit) or when ctx ends.
 func scanBundleTextLimit(ctx context.Context, ref BundleItemRef, field, text string, limit int) []BundleSecretFinding {
+	return scanBundleTextMode(ctx, ref, field, text, limit, false)
+}
+
+// scanBundleTextMode is scanBundleTextLimit; dockerfile tells that text is a
+// Dockerfile, where NAME= followed by whitespace is an empty ENV/ARG value
+// (see bundleEmptyAssignment). Other text keeps every NAME= match as is.
+func scanBundleTextMode(ctx context.Context, ref BundleItemRef, field, text string, limit int, dockerfile bool) []BundleSecretFinding {
 	text = bundleSecretPlaceholder.ReplaceAllString(text, "")
 	multiline := strings.Contains(text, "\n")
 	var out []BundleSecretFinding
@@ -580,7 +589,7 @@ func scanBundleTextLimit(ctx context.Context, ref BundleItemRef, field, text str
 				break
 			}
 		}
-		kind, cancelled := bundleScanLine(ctx, line)
+		kind, cancelled := bundleScanLine(ctx, line, dockerfile)
 		if cancelled {
 			break
 		}
@@ -608,11 +617,11 @@ const bundleScanLongLine = 1 << 20
 // line. A long line is matched through a reader that checks ctx every
 // bundleScanCheckBytes; after a rejected match the search goes on from the
 // end of that match.
-func bundleScanLine(ctx context.Context, line string) (kind string, cancelled bool) {
+func bundleScanLine(ctx context.Context, line string, dockerfile bool) (kind string, cancelled bool) {
 	long := len(line) > bundleScanLongLine
 	for _, p := range bundleSecretPatterns {
 		if !long {
-			found, cancelled := bundleScanTextMatchCtx(ctx, p, line)
+			found, cancelled := bundleScanTextMatchCtx(ctx, p, line, dockerfile)
 			if cancelled {
 				return "", true
 			}
@@ -635,7 +644,7 @@ func bundleScanLine(ctx context.Context, line string) (kind string, cancelled bo
 				break
 			}
 			next := loc[1]
-			switch bundleScanMatchVerdict(p, rest, loc) {
+			switch bundleScanMatchVerdict(p, rest, loc, dockerfile) {
 			case bundleScanAccept:
 				return p.kind, false
 			case bundleScanEmpty:
@@ -652,18 +661,19 @@ func bundleScanLine(ctx context.Context, line string) (kind string, cancelled bo
 	return "", false
 }
 
-// bundleScanTextMatch reports whether any match of p in text is a literal
-// credential.
+// bundleScanTextMatch reports whether any match of p in text (not a
+// Dockerfile) is a literal credential.
 func bundleScanTextMatch(p bundleSecretPattern, text string) bool {
-	found, _ := bundleScanTextMatchCtx(context.Background(), p, text)
+	found, _ := bundleScanTextMatchCtx(context.Background(), p, text, false)
 	return found
 }
 
-// bundleScanTextMatchCtx is bundleScanTextMatch that stops (cancelled) when
-// ctx ends while it follows a run of NAME= assignments.
-func bundleScanTextMatchCtx(ctx context.Context, p bundleSecretPattern, text string) (found, cancelled bool) {
+// bundleScanTextMatchCtx is bundleScanTextMatch for Dockerfile text when
+// dockerfile is set; it stops (cancelled) when ctx ends while it follows a
+// run of empty NAME= assignments.
+func bundleScanTextMatchCtx(ctx context.Context, p bundleSecretPattern, text string, dockerfile bool) (found, cancelled bool) {
 	for _, loc := range p.re.FindAllStringSubmatchIndex(text, -1) {
-		switch bundleScanMatchVerdict(p, text, loc) {
+		switch bundleScanMatchVerdict(p, text, loc, dockerfile) {
 		case bundleScanAccept:
 			return true, false
 		case bundleScanEmpty:
@@ -679,7 +689,8 @@ func bundleScanTextMatchCtx(ctx context.Context, p bundleSecretPattern, text str
 // text from offset on. After an empty NAME= it goes on from that match's
 // captured value (the next assignment) and after a rejected match from its
 // end, so each step moves forward and the scan stays linear in the text
-// however many empty assignments it has. It checks ctx as it goes.
+// however many empty assignments it has. It checks ctx as it goes. It is only
+// reached for Dockerfile text (an empty NAME= is a Dockerfile rule).
 func bundleScanAssignmentsFrom(ctx context.Context, text string, offset int) (found, cancelled bool) {
 	p := bundleCredentialAssignment
 	for steps := 0; offset < len(text); steps++ {
@@ -692,7 +703,7 @@ func bundleScanAssignmentsFrom(ctx context.Context, text string, offset int) (fo
 			return false, false
 		}
 		next := loc[1]
-		switch bundleScanMatchVerdict(p, rest, loc) {
+		switch bundleScanMatchVerdict(p, rest, loc, true) {
 		case bundleScanAccept:
 			return true, false
 		case bundleScanEmpty:
@@ -762,13 +773,16 @@ const (
 
 // bundleScanMatchVerdict tells what the match of p at loc (the indexes of
 // FindStringSubmatchIndex on text; nil: no match) is. It never scans past
-// the match and the assignment after it, so callers stay linear.
-func bundleScanMatchVerdict(p bundleSecretPattern, text string, loc []int) bundleScanVerdict {
+// the match and the assignment after it, so callers stay linear. The empty
+// NAME= rule only applies when dockerfile is set: it is Dockerfile ENV/ARG
+// syntax, and in other text NAME= followed by a space and a=b is read as a
+// value, as before the rule.
+func bundleScanMatchVerdict(p bundleSecretPattern, text string, loc []int, dockerfile bool) bundleScanVerdict {
 	m := bundleScanSubmatches(text, loc)
 	switch {
 	case m == nil:
 		return bundleScanReject
-	case p.kind == "credential-assignment" && bundleEmptyAssignment(m, text[loc[2]:]):
+	case dockerfile && p.kind == "credential-assignment" && bundleEmptyAssignment(m, text[loc[2]:]):
 		return bundleScanEmpty
 	case p.kind == "credential-assignment" && !strings.ContainsAny(m[1], "0123456789"):
 		return bundleScanReject // "token: required" style prose, not a literal value
@@ -784,8 +798,12 @@ func bundleScanMatchVerdict(p bundleSecretPattern, text string, loc []int) bundl
 // continuation (ENV A= B= \ at the end of a line). A value whose first =
 // is followed by another = or ends the text (padded base64 such as
 // dGVzdA== or YWJjZA=) is not one: it is a literal value. Only the next
-// assignment is looked at, never a whole run of them.
-var bundleAssignmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.\-]*=(?:[^=\s]|\s+(?:[A-Za-z_][A-Za-z0-9_.\-]*=|\\\s*$))`)
+// assignment is looked at, never a whole run of them. An empty last
+// variable (ENV API_TOKEN= OTHER_VAR=, nothing after the last =) is one too
+// when its name has no lowercase letter, as environment variable names do:
+// a padded base64 value ending in a single = has lowercase letters
+// (YWJjZA1=), so it is still read as a literal value.
+var bundleAssignmentName = regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z0-9_.\-]*=(?:[^=\s]|\s+(?:[A-Za-z_][A-Za-z0-9_.\-]*=|\\\s*$))|[A-Z_][A-Z0-9_.\-]*=\s*$)`)
 
 // bundleEmptyAssignment reports whether the credential-assignment match m
 // is NAME= (the = right after the name, whitespace after it) with a value

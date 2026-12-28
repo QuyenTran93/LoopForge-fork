@@ -295,7 +295,7 @@ func TestPlanBundleImportSandboxUnavailableChoiceBlocksBundledLOOP(t *testing.T)
 	}
 }
 
-// F12/F13: the Dockerfile ENV scan joins continuation lines, catches
+// F12/F13 (and review 4d816afc F14/F15): the Dockerfile ENV scan joins continuation lines, catches
 // SECRET_KEY= style names, and only runs on Dockerfiles with credential names.
 func TestBundleDockerfileEnvSecretScan(t *testing.T) {
 	sandbox := func(content string, files map[string]string) Bundle {
@@ -312,6 +312,15 @@ func TestBundleDockerfileEnvSecretScan(t *testing.T) {
 		{"continued name and value", "FROM alpine\nENV \\\n    API_TOKEN \\\n    9f8e7d6c5b4a3210\n"},
 		{"continued with comment", "FROM alpine\nENV \\\n# the token\n  DB_PASSWORD 9f8e7d6c5b4a3210\n"},
 		{"continued key=value", "FROM alpine\nENV A=1 \\\n    SECRET_KEY=9f8e7d6c5b4a3210\n"},
+		// Review 4d816afc F14: a comment ending in a backslash does not
+		// continue onto the next line, so the ENV after it is still read.
+		{"after backslash comment", "FROM alpine\n# set the token \\\nENV API_TOKEN 9f8e7d6c5b4a3210\n"},
+		{"backslash comment inside continuation", "FROM alpine\nENV \\\n# the token \\\n  DB_PASSWORD 9f8e7d6c5b4a3210\n"},
+		{"onbuild", "FROM alpine\nONBUILD ENV API_TOKEN 9f8e7d6c5b4a3210\n"},
+		// Review 4d816afc F15: a rejected first match does not hide a later
+		// literal on the same line.
+		{"prose then literal", "FROM alpine\nRUN echo token=required; echo password=9f8e7d6c5b4a3210\n"},
+		{"placeholder then literal", "FROM alpine\nRUN echo token=${bundle-secret:x} password=9f8e7d6c5b4a3210\n"},
 	}
 	for _, c := range secret {
 		got := ScanBundleSecrets(sandbox(c.content, nil), nil)
@@ -328,6 +337,8 @@ func TestBundleDockerfileEnvSecretScan(t *testing.T) {
 		"FROM alpine\nARG API_TOKEN\nENV API_TOKEN $API_TOKEN\n",
 		"FROM alpine\nENV \\\n  API_TOKEN \\\n  ${API_TOKEN}\n",
 		"FROM alpine\nRUN echo API_TOKEN 9f8e7d6c5b4a3210\n",
+		"FROM alpine\n# ENV API_TOKEN 9f8e7d6c5b4a3210 \\\nRUN true\n",
+		"FROM alpine\nRUN echo token=required password=alsorequired\n",
 	}
 	for _, content := range clean {
 		if got := ScanBundleSecrets(sandbox(content, nil), nil); len(got) != 0 {

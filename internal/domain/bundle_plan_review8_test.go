@@ -16,9 +16,10 @@ func TestScanBundleTextLongLineMatchesWholeLine(t *testing.T) {
 		name string
 		line string
 	}{
-		// The leftmost match is prose, so the line is not flagged, even with
-		// a literal later on.
+		// The leftmost match is prose; the literal later on is still found
+		// (review 4d816afc F15).
 		{"prose first", "token: requiredvalue" + pad + "token: abc12345678"},
+		{"prose only", "token: requiredvalue" + pad + "token: alsorequired"},
 		// The value's digit lies past the old chunk boundary.
 		{"value over boundary", strings.Repeat(" ", bundleScanLongLine-20) + "password=" + strings.Repeat("a", 64<<10) + "1"},
 		// No word boundary before AKIA, wherever an old chunk began.
@@ -28,7 +29,7 @@ func TestScanBundleTextLongLineMatchesWholeLine(t *testing.T) {
 	for _, c := range cases {
 		want := ""
 		for _, p := range bundleSecretPatterns {
-			if bundleScanMatch(p, p.re.FindStringSubmatch(c.line)) {
+			if bundleScanMatchAny(p, p.re.FindAllStringSubmatch(c.line, -1)) {
 				want = p.kind
 				break
 			}

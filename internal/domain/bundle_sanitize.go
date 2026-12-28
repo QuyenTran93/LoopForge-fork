@@ -343,7 +343,7 @@ const bundleCredentialName = `(?:password|passwd|pwd|token|secret|api[_-]?key|ac
 // (ENV TOKEN $TOKEN) is not a literal. It only runs on Dockerfiles: in other
 // text the same words are prose or code, not a Docker instruction.
 var bundleDockerfileEnvSecret = bundleSecretPattern{"credential-assignment",
-	regexp.MustCompile(`(?i)^\s*ENV\s+[A-Za-z0-9_.\-]*` + bundleCredentialName + `\s+["']?([^\s"'$<{}\[\]()&,;]{8,})`)}
+	regexp.MustCompile(`(?i)^\s*(?:ONBUILD\s+)?ENV\s+[A-Za-z0-9_.\-]*` + bundleCredentialName + `\s+["']?([^\s"'$<{}\[\]()&,;]{8,})`)}
 
 // ScanBundleSecrets looks for literal credentials in every string of the
 // sanitized assets and in the text files. Generated ${bundle-secret:...}
@@ -492,23 +492,31 @@ func scanBundleDockerfileEnv(ctx context.Context, ref BundleItemRef, field, text
 		for {
 			line := strings.TrimRight(lines[i], " \t\r")
 			trimmed := strings.TrimSpace(line)
-			cont := strings.HasSuffix(line, "\\")
+			comment := strings.HasPrefix(trimmed, "#")
+			if i == start && comment {
+				// A comment line is not an instruction and never continues
+				// onto the next line, even when it ends in a backslash.
+				break
+			}
+			skip := i > start && (trimmed == "" || comment)
+			cont := !skip && strings.HasSuffix(line, "\\")
 			switch {
+			case skip:
+				// Docker drops comment and empty lines inside a continued
+				// instruction (a trailing backslash on them is ignored), and
+				// the instruction goes on with the next line.
 			case cont:
 				logical.WriteString(strings.TrimSuffix(line, "\\"))
 				logical.WriteByte(' ')
-			case i > start && (trimmed == "" || strings.HasPrefix(trimmed, "#")):
-				// Docker drops comment and empty lines inside a continued
-				// instruction.
 			default:
 				logical.WriteString(line)
 			}
-			if !(cont || (i > start && (trimmed == "" || strings.HasPrefix(trimmed, "#")))) || i+1 >= len(lines) {
+			if !(cont || skip) || i+1 >= len(lines) {
 				break
 			}
 			i++
 		}
-		if !bundleScanMatch(bundleDockerfileEnvSecret, bundleDockerfileEnvSecret.re.FindStringSubmatch(logical.String())) {
+		if !bundleScanMatchAny(bundleDockerfileEnvSecret, bundleDockerfileEnvSecret.re.FindAllStringSubmatch(logical.String(), -1)) {
 			continue
 		}
 		line := 0
@@ -568,32 +576,57 @@ func scanBundleTextLimit(ctx context.Context, ref BundleItemRef, field, text str
 // long line would otherwise run to its end after a cancel.
 const bundleScanLongLine = 1 << 20
 
-// bundleScanLine returns the kind of the first pattern matching line, or ""
-// when none does. A long line is matched through a reader that checks ctx
-// every bundleScanCheckBytes, with the same leftmost match as on the string,
-// so the result does not depend on the line length.
+// bundleScanLine returns the kind of the first pattern with a match on line
+// that is a literal credential, or "" when none has one. Every match of a
+// pattern is checked, not only the leftmost: a rejected match (a value with
+// no digit, a ${...} reference) does not hide a later credential on the same
+// line. A long line is matched through a reader that checks ctx every
+// bundleScanCheckBytes; after a rejected match the search goes on from the
+// end of that match.
 func bundleScanLine(ctx context.Context, line string) (kind string, cancelled bool) {
 	long := len(line) > bundleScanLongLine
 	for _, p := range bundleSecretPatterns {
 		if !long {
-			if bundleScanMatch(p, p.re.FindStringSubmatch(line)) {
+			if bundleScanMatchAny(p, p.re.FindAllStringSubmatch(line, -1)) {
 				return p.kind, false
 			}
 			continue
 		}
-		if ctx.Err() != nil {
-			return "", true
-		}
-		r := &bundleScanReader{ctx: ctx, r: strings.NewReader(line)}
-		loc := p.re.FindReaderSubmatchIndex(r)
-		if r.cancelled {
-			return "", true
-		}
-		if bundleScanMatch(p, bundleScanSubmatches(line, loc)) {
-			return p.kind, false
+		for offset := 0; offset <= len(line); {
+			if ctx.Err() != nil {
+				return "", true
+			}
+			rest := line[offset:]
+			r := &bundleScanReader{ctx: ctx, r: strings.NewReader(rest)}
+			loc := p.re.FindReaderSubmatchIndex(r)
+			if r.cancelled {
+				return "", true
+			}
+			if loc == nil {
+				break
+			}
+			if bundleScanMatch(p, bundleScanSubmatches(rest, loc)) {
+				return p.kind, false
+			}
+			next := loc[1]
+			if next <= loc[0] {
+				next = loc[0] + 1 // empty match: step past it
+			}
+			offset += next
 		}
 	}
 	return "", false
+}
+
+// bundleScanMatchAny reports whether any of the matches (each the submatches
+// of one match of p) is a literal credential.
+func bundleScanMatchAny(p bundleSecretPattern, matches [][]string) bool {
+	for _, m := range matches {
+		if bundleScanMatch(p, m) {
+			return true
+		}
+	}
+	return false
 }
 
 // bundleScanSubmatches turns the indexes of FindReaderSubmatchIndex into the

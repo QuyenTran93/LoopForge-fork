@@ -899,6 +899,17 @@ func TestEpicParentPromptListsChildMRs(t *testing.T) {
 	if strings.Contains(run.Input, "Dropped") || strings.Contains(run.Input, "Elsewhere") {
 		t.Fatalf("epic prompt lists a cancelled or unrelated issue:\n%s", run.Input)
 	}
+	// F1: the platform recognises every listed child MR so an epic artifact
+	// quoting it never links it to the epic.
+	keys := domain.EpicChildMRKeys(run.Input)
+	for _, iid := range []int{4, 5} {
+		if !domain.IsEpicChildMR(keys, "team/app", iid) {
+			t.Fatalf("child MR team/app#%d not recognised from the prompt: %v", iid, keys)
+		}
+	}
+	if !domain.IsEpicChildMR(keys, "team/lib", 6) || domain.IsEpicChildMR(keys, "team/app", 9) {
+		t.Fatalf("child MR keys = %v", keys)
+	}
 	if repoBlock := strings.Index(run.Input, "do not write to any host absolute path"); repoBlock < 0 || repoBlock > strings.Index(run.Input, "Child issues of this epic") {
 		t.Fatalf("the child list must follow the repository context block:\n%s", run.Input)
 	}

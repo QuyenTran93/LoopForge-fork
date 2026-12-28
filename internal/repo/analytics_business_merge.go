@@ -37,8 +37,12 @@ func (r *AnalyticsRepo) businessDeliveryMRs(runs []domain.Run) (map[string][]dom
 			byID[row.RunID] = run
 		}
 	}
+	inputs := epicChildPromptInputs(r.DB, ids)
 	out := map[string][]domain.DeliveryMR{}
 	for id, run := range byID {
+		if input, ok := inputs[id]; ok && run.Input == "" {
+			run.Input = input
+		}
 		out[id] = domain.ResolveRunDeliveryMRs(run, nil)
 	}
 	return out, nil

@@ -218,9 +218,10 @@ func ResolveRunDeliveryMRs(run Run, byBranch func(RepositoryContext) (DeliveryMR
 			}
 			return out
 		}
+		childMRs := EpicChildMRKeys(run.Input)
 		for _, obs := range run.Telemetry {
 			if url, ok := obs.Attributes["url"].(string); ok {
-				if project, iid, parsed, ok := ParseDeliveryMRURL(url); ok {
+				if project, iid, parsed, ok := ParseDeliveryMRURL(url); ok && !IsEpicChildMR(childMRs, project, iid) {
 					add(DeliveryMR{Project: project, IID: iid, URL: parsed})
 				}
 			}
@@ -267,14 +268,20 @@ type artifactMRCandidate struct {
 
 // runArtifactMRCandidates lists MRs quoted by MR-bearing artifacts, best first:
 // higher MRArtifactPriority, then later artifacts (a rework's newest MR).
+// Child MRs listed in an epic run prompt are skipped: the epic agent quotes
+// them to describe the epic MR, but they belong to the child issues.
 func runArtifactMRCandidates(run Run) []artifactMRCandidate {
 	best := map[string]artifactMRCandidate{}
+	childMRs := EpicChildMRKeys(run.Input)
 	for idx, art := range run.Artifacts {
 		pri := MRArtifactPriority(art.Name, art.Path, art.NodeID)
 		if pri <= 0 {
 			continue
 		}
 		for _, ref := range ParseGongfengMRs(art.Content) {
+			if IsEpicChildMR(childMRs, ref.Project, ref.IID) {
+				continue
+			}
 			key := fmt.Sprintf("%s#%d", strings.ToLower(ref.Project), ref.IID)
 			if cur, ok := best[key]; ok && cur.priority >= pri {
 				continue

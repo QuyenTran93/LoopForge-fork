@@ -361,7 +361,7 @@ func epicChildrenSection(children []domain.Issue) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("\n\nChild issues of this epic (each merges into the epic branch through its own LOOP; use this list to describe the epic MR):")
+	b.WriteString("\n\n" + domain.EpicChildrenPromptHeading)
 	for i, child := range children {
 		if i == maxEpicChildrenListed {
 			fmt.Fprintf(&b, "\n- ... and %d more child issues", len(children)-maxEpicChildrenListed)

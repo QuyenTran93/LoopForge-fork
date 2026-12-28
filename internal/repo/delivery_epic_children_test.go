@@ -1,0 +1,69 @@
+package repo
+
+import (
+	"testing"
+	"time"
+
+	"agentflow/internal/domain"
+)
+
+const epicChildrenTestPrompt = "Epic\n\n" + domain.EpicChildrenPromptHeading +
+	"\n- #11 Login [status: done] — MR: https://git.example.com/team/app/-/merge_requests/4 (merged)"
+
+func insertEpicChildrenTestRun(t *testing.T, s *Store, runID, issueID, input, artifact string) {
+	t.Helper()
+	now := time.Now().UTC()
+	if err := s.DB.Exec("INSERT INTO runs (id, status, execution_context, input, created_at, updated_at) VALUES (?, 'succeeded', ?, ?, ?, ?)",
+		runID, `{"issueId":"`+issueID+`"}`, input, now, now).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.Exec("INSERT INTO run_artifacts (id, run_id, node_id, name, content, created_at) VALUES (?, ?, 'mr', 'mr-body', ?, ?)",
+		runID+"-mr", runID, artifact, now).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// F1: the artifact backfill must not move a child MR quoted by an epic run
+// onto the epic; the epic's own MR is still registered.
+func TestDiscoverMRDeliveryStatesKeepsEpicChildMRs(t *testing.T) {
+	s := cvEStore(t)
+	insertEpicChildrenTestRun(t, s, "child-run", "child", "child work", "https://git.example.com/team/app/-/merge_requests/4")
+	insertEpicChildrenTestRun(t, s, "epic-run", "epic", epicChildrenTestPrompt,
+		"Epic https://git.example.com/team/app/-/merge_requests/20 with https://git.example.com/team/app/-/merge_requests/4")
+	for i := 0; i < 2; i++ {
+		if err := s.DiscoverMRDeliveryStatesFromArtifacts(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if state, ok := s.mrDeliveryState("team/app", 4); !ok || state.IssueID != "child" {
+		t.Fatalf("child MR state = %+v (found %t), want issue child", state, ok)
+	}
+	if state, ok := s.mrDeliveryState("team/app", 20); !ok || state.IssueID != "epic" {
+		t.Fatalf("epic MR state = %+v (found %t), want issue epic", state, ok)
+	}
+}
+
+// F1: analytics MR recovery loads run summaries without the prompt; it must
+// still skip the child MRs an epic run quotes.
+func TestRunSummaryMRRecoverySkipsEpicChildMRs(t *testing.T) {
+	s := cvEStore(t)
+	insertEpicChildrenTestRun(t, s, "epic-run", "epic", epicChildrenTestPrompt,
+		"Epic https://git.example.com/team/app/-/merge_requests/20 with https://git.example.com/team/app/-/merge_requests/4")
+	insertEpicChildrenTestRun(t, s, "child-only", "epic", epicChildrenTestPrompt,
+		"Child https://git.example.com/team/app/-/merge_requests/4")
+	summaries := []domain.Run{{ID: "epic-run"}, {ID: "child-only"}}
+	texts := s.DeliveryRepo.mrTextsByRun(summaries)
+	if texts["epic-run"] != "https://git.example.com/team/app/-/merge_requests/20" || texts["child-only"] != "" {
+		t.Fatalf("mrTextsByRun = %+v", texts)
+	}
+	mrs, err := s.AnalyticsRepo.businessDeliveryMRs(summaries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mrs["epic-run"]; len(got) != 1 || got[0].IID != 20 {
+		t.Fatalf("businessDeliveryMRs epic-run = %+v", got)
+	}
+	if got := mrs["child-only"]; len(got) != 0 {
+		t.Fatalf("businessDeliveryMRs child-only = %+v", got)
+	}
+}

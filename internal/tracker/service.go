@@ -1906,6 +1906,7 @@ func applyExistingIssue(dst *domain.Issue, existing domain.Issue) {
 		dst.BaseBranch = existing.BaseBranch
 	}
 	dst.RepositoryBranches = maps.Clone(existing.RepositoryBranches)
+	dst.TargetBranches = maps.Clone(existing.TargetBranches)
 	dst.ExecutionRunnerID = existing.ExecutionRunnerID
 	// Trackers know nothing of the platform's requirement breakdown: keep
 	// the parent (a nested epic would otherwise turn top-level and lose its

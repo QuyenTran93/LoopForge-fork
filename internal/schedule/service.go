@@ -831,6 +831,11 @@ func (s *Service) baselineExemptIDs(issues []domain.Issue) map[string]bool {
 // waits when any of its repositories has an integration blocker.
 func issueBlocked(st *repo.Store, issue domain.Issue, blocked map[string]domain.ScheduleJobBlocker) bool {
 	for _, repoID := range issueRepositoryIDs(st, issue) {
+		// A repository the issue selected an MR target branch for does not
+		// run on its integration baseline, so that baseline cannot block it.
+		if issue.TargetBranchForRepository(repoID) != "" {
+			continue
+		}
 		if _, ok := blocked[repoID]; ok {
 			return true
 		}

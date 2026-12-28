@@ -6,6 +6,7 @@ Platform releases use `vX.Y.Z` tags and publish `ghcr.io/tencent/loopforge`. Loo
 
 - Build with Go 1.26.12 (go.mod, `scripts/im-sdk-probe`, Docker build image) and upgrade `golang.org/x/net` to v0.64.0; `go mod tidy` also moves x/crypto to v0.60.0, x/sys to v0.50.0 and x/text to v0.44.0, and drops the unused `mvdan.cc/sh/v3` requirement.
 - Projects are private by default: signed-in non-members no longer see other teams' projects in lists, bootstrap, or nested reads; unreadable project ids return 404. Platform admins, owners, members (including viewers) and legacy ownerless open projects keep access. Join requests still work without leaking project details.
+- Issues can choose an MR target branch per bound repository (`targetBranches`, form field "MR target branch"). The work branch is cut from it, the MR and `AGENTFLOW_BASE_BRANCH` target it, and it takes precedence over the scheduled integration branch. A missing target fails the run and is never recreated. Children of an epic keep their parent's epic branch. See [docs/issue-target-branch.md](docs/issue-target-branch.md).
 - Main Bot project chats with two or more registered repositories can pick one repository (optional relative subfolder) so the conversation workspace checks out that repo and scopes the agent cwd and prompts to it. No pick keeps today's blank workspace.
 
 ## 0.4.5 — English interface fixes and child LOOP status

@@ -1,0 +1,57 @@
+# MR target branch of an issue
+
+An issue can choose the branch that receives its own MR, per bound repository. It is meant for small
+changes that run the implement LOOP directly, without an epic. Vietnamese version:
+[issue-target-branch.vi.md](issue-target-branch.vi.md).
+
+## Two different branch fields
+
+| Field | Form label | Meaning |
+|---|---|---|
+| `repositoryBranches` / `baseBranch` | Existing work branch | An existing branch to continue working on. Blank creates a new work branch. |
+| `targetBranches` | MR target branch | The branch the work branch is cut from and the MR targets. Blank uses the repository default branch. |
+
+The target branch belongs to the issue. It is never a repository setting. The repository `defaultBranch`
+is only used when the issue leaves the target blank.
+
+## API
+
+`PUT/POST /api/issues` (and the MCP tool `issues_save`) accept
+`targetBranches: {"<repository id>": "<branch>"}`.
+
+- A repository that is missing from the map, or mapped to `""`, uses its default branch. A scheduled run
+  still uses that repository's integration branch.
+- Omitting the field on an edit keeps the stored value for repositories that stay bound. `{}` clears it.
+- `400` is returned when the branch name is invalid, when the repository is not bound to the issue, or
+  when the target equals that repository's existing work branch, because an MR cannot target its own source
+  branch.
+- Saving does not check that the branch exists on the remote.
+
+## Run behaviour
+
+When a repository has a target `X`:
+
+- the new work branch is cut from `origin/X`, and an existing work branch is continued with its MR
+  targeting `X`;
+- `AGENTFLOW_BASE_BRANCH` is `X`, so the merge-check / merge / verify-merged scripts of the implement
+  LOOP target `X`;
+- the run prompt states `merge request target branch: X` and adds a line saying `X` was selected on the
+  issue instead of the repository default branch;
+- the target wins over the repository's scheduled integration branch, so that repository skips the
+  integration flow (no baseline alignment, no baseline blocker, no merge back into the integration
+  branch);
+- if `X` does not exist on the remote, the run stops with an error that names the branch and the
+  repository (`repository <name>: base branch X does not exist on origin; it is not recreated
+  automatically ...`). The branch is never created and the run never falls back to the default branch.
+  This holds on the platform and on remote execution machines.
+
+## Epics
+
+With `AGENTFLOW_EPIC_BRANCHES` enabled, a child of an epic always targets its parent's epic branch:
+
+- the form locks the field and shows the epic branch;
+- the API refuses any other value with `400` (sending the epic branch itself is accepted and not stored);
+- moving an issue that has a target under an epic clears the old target, and the save response carries
+  a warning about it.
+
+With epic branches disabled, an issue with a parent chooses its target freely.

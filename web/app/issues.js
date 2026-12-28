@@ -707,6 +707,7 @@ function updateIssueBaseBranchInput(input,hint,repositoryIds){
 }
 function refreshIssueBaseBranchInput(){
   renderIssueRepositoryBranchInputs($('#issueForm')?.elements.baseBranch,$('#issueBaseBranchHint'),$('#issueRepositoryBranches'),selectedIssueRepositoryIds());
+  renderIssueTargetBranchInputs(selectedIssueRepositoryIds());
 }
 function selectedIssueRepositoryBranches(input,host){
   const branches={};
@@ -727,6 +728,49 @@ function renderIssueRepositoryBranchInputs(input,hint,host,repositoryIds,branche
   host.innerHTML=repos.length<2?'':repos.map(repo=>`<label class="repository-branch-row"><span>${escapeHTML(repo.name)}</span><input class="input" data-repository-branch="${escapeHTML(repo.id)}" aria-label="${escapeHTML(t(`${repo.name} 的继续开发分支`,`Development branch for ${repo.name}`))}" value="${escapeHTML(branches[repo.id]||'')}" placeholder="${escapeHTML(repo.defaultBranch?t(`留空从主分支 ${repo.defaultBranch} 新建`,`Leave blank to branch from ${repo.defaultBranch}`):t('留空从配置主分支新建','Leave blank to branch from default'))}" autocomplete="off"></label>`).join('');
   if(repos.length>1&&hint)hint.textContent='分别填写各仓库的已有功能分支，直接继续开发；留空的仓库从各自配置的主分支新建工作分支。';
 }
+// With epic branches enabled, a child's MR always targets its parent's epic
+// branch (the server refuses any other target), so the form locks the field.
+function issueEpicTargetParent(parentId){
+  if(!state.data.capabilities?.epicBranches||!parentId)return null;
+  return (state.data.issues||[]).find(x=>x.id===parentId)||null;
+}
+function issueEpicBranchFor(parent,repositoryId){
+  if(parent.repositoryBranches)return String(parent.repositoryBranches[repositoryId]||'').trim();
+  const ids=[...new Set([...(parent.repositoryIds||[]),parent.repositoryId].filter(Boolean))];
+  return !ids.length||(ids.length===1&&ids[0]===repositoryId)?String(parent.baseBranch||'').trim():'';
+}
+// The MR target branch is where the issue's MR lands (the new work branch is
+// cut from it); the existing work branch above is the branch work continues on.
+function selectedIssueTargetBranches(){
+  const input=$('#issueTargetBranch'),host=$('#issueTargetBranches'),targets={};
+  if(!input||input.dataset.locked==='1')return targets;
+  let ids=[];try{ids=JSON.parse(input.dataset.repositoryIds||'[]')}catch{}
+  if(ids.length===1)targets[ids[0]]=input.value.trim();
+  host?.querySelectorAll('[data-target-branch]').forEach(el=>{targets[el.dataset.targetBranch]=el.value.trim()});
+  return targets;
+}
+function renderIssueTargetBranchInputs(repositoryIds,targets){
+  const input=$('#issueTargetBranch'),host=$('#issueTargetBranches'),hint=$('#issueTargetBranchHint');
+  if(!input||!host)return;
+  // A locked field shows the epic branch; the values typed before locking come
+  // back when the parent is cleared again.
+  if(!targets){try{targets=input.dataset.locked==='1'?JSON.parse(input.dataset.draft||'{}'):selectedIssueTargetBranches()}catch{targets={}}}
+  const t=(zh,en,vi)=>typeof lfT==='function'?lfT(zh,en,vi):zh;
+  const repos=(repositoryIds||[]).map(id=>(state.data.repositories||[]).find(r=>r.id===id)).filter(Boolean);
+  const parent=issueEpicTargetParent($('#issueForm')?.elements.parentId?.value||'');
+  const value=repo=>parent?issueEpicBranchFor(parent,repo.id):(targets[repo.id]||'');
+  const placeholder=repo=>parent?t('父需求还没有 epic 分支','The parent has no epic branch yet'):repo?.defaultBranch?t(`留空则 MR 合入主分支 ${repo.defaultBranch}`,`Leave blank to target ${repo.defaultBranch}`,`Để trống thì MR nhắm vào nhánh ${repo.defaultBranch}`):t('留空使用仓库主分支','Leave blank to use the repository default branch');
+  input.dataset.draft=parent?JSON.stringify(targets):'';
+  input.dataset.repositoryIds=JSON.stringify(repos.length===1?[repos[0].id]:[]);
+  input.dataset.locked=parent?'1':'';
+  input.hidden=repos.length>1;
+  input.disabled=!!parent||repos.length!==1;
+  input.value=repos.length===1?value(repos[0]):'';
+  input.placeholder=repos.length===1?placeholder(repos[0]):placeholder(null);
+  host.hidden=repos.length<2;
+  host.innerHTML=repos.length<2?'':repos.map(repo=>`<label class="repository-branch-row"><span>${escapeHTML(repo.name)}</span><input class="input" data-target-branch="${escapeHTML(repo.id)}" aria-label="${escapeHTML(t(`${repo.name} 的 MR 目标分支`,`MR target branch for ${repo.name}`,`Nhánh đích của MR cho ${repo.name}`))}" value="${escapeHTML(value(repo))}" placeholder="${escapeHTML(placeholder(repo))}"${parent?' disabled':''} autocomplete="off"></label>`).join('');
+  if(hint)hint.textContent=parent?t(`这是 ${issueKeyLabel(parent)} 的子需求，MR 始终合入父需求的 epic 分支，不能另选。`,`This is a child of ${issueKeyLabel(parent)}: its MR always targets the parent's epic branch and cannot be changed.`,`Đây là yêu cầu con của ${issueKeyLabel(parent)}: MR luôn nhắm vào nhánh epic của yêu cầu cha và không chọn nhánh khác được.`):t('MR 合入的分支：新工作分支从这里切出，MR 也提交到这里；留空使用仓库主分支。它不是上面的「继续开发分支」。','The branch that receives the MR: the new work branch is cut from it and the MR targets it. Leave blank to use the repository default branch. It is not the existing work branch above.');
+}
 // The parent picker leaves out the requirement and everything under it, so
 // the form cannot offer a loop the server would reject.
 function fillIssueRelations(projectId,issue={}){
@@ -743,6 +787,7 @@ function fillIssueRelations(projectId,issue={}){
   const parentId=all.some(x=>x.id===issue.parentId)?issue.parentId:'';
   f.elements.parentId.innerHTML=`<option value="">${escapeHTML(lfT('无（独立需求）','None (standalone)'))}</option>`+all.filter(x=>!below.has(x.id)).map(x=>`<option value="${escapeHTML(x.id)}" data-i18n-skip>${escapeHTML(label(x))}</option>`).join('');
   f.elements.parentId.value=parentId;
+  f.elements.parentId.onchange=()=>renderIssueTargetBranchInputs(selectedIssueRepositoryIds());
   const deps=new Set(issue.dependsOn||[]),above=new Set();
   for(let up=all.find(x=>x.id===issue.parentId);up&&!above.has(up.id);up=all.find(x=>x.id===up.parentId))above.add(up.id);
   const candidates=all.filter(x=>!above.has(x.id)||deps.has(x.id));
@@ -799,7 +844,8 @@ function openIssue(issue=null){
   f.elements.workflowId.onchange=()=>{workflowTouched=true};
   delete f.elements.baseBranch.dataset.repositoryIds;
   renderIssueRepositoryBranchInputs(f.elements.baseBranch,$('#issueBaseBranchHint'),$('#issueRepositoryBranches'),selectedIssueRepositoryIds(),v.repositoryBranches||{[v.repositoryId]:storedIssueWorkBranch(v)});
-  f.elements.projectId.onchange=()=>{fillIssueRepositories(f.elements.projectId.value);fillIssueAssignees(f.elements.projectId.value,'');fillIssueRunners(f.elements.projectId.value,'');fillIssueRelations(f.elements.projectId.value,{id:v.id});renderIssueRepositoryBranchInputs(f.elements.baseBranch,$('#issueBaseBranchHint'),$('#issueRepositoryBranches'),selectedIssueRepositoryIds(),{})};
+  renderIssueTargetBranchInputs(selectedIssueRepositoryIds(),v.targetBranches||{});
+  f.elements.projectId.onchange=()=>{fillIssueRepositories(f.elements.projectId.value);fillIssueAssignees(f.elements.projectId.value,'');fillIssueRunners(f.elements.projectId.value,'');fillIssueRelations(f.elements.projectId.value,{id:v.id});renderIssueRepositoryBranchInputs(f.elements.baseBranch,$('#issueBaseBranchHint'),$('#issueRepositoryBranches'),selectedIssueRepositoryIds(),{});renderIssueTargetBranchInputs(selectedIssueRepositoryIds(),{})};
   $('#issueRepoChecks').onchange=refreshIssueBaseBranchInput;
   $('#issueModalTitle').textContent=issue?`${issueKeyFor(v,projects.find(p=>p.id===v.projectId))} ${v.title}`:'新建工作项';
   const task=(state.data.tasks||[]).find(t=>t.id===v.latestTaskId);
@@ -1042,7 +1088,7 @@ function issueFromForm(){
   const sopMode=selectedWorkflow&&issueWithoutSOP(old)?'sop':old.sopMode;
   const repositoryIds=selectedIssueRepositoryIds(),status=f.elements.status.value;
   const closeSource=status==='closed'?(old.status==='closed'?old.closeSource||'manual':'manual'):'';
-  return {...old,id,projectId:f.elements.projectId.value,title:f.elements.title.value.trim(),description:f.elements.description.value,priority:f.elements.priority.value,status,closeSource,automationState:f.elements.automationIgnored.checked?'ignored':'eligible',source,workflowId,sopMode,repositoryId:repositoryIds[0]||'',repositoryIds,baseBranch:f.elements.baseBranch.value.trim(),repositoryBranches:selectedIssueRepositoryBranches(f.elements.baseBranch,$('#issueRepositoryBranches')),executionRunnerId:f.elements.executionRunnerId?.value||'',assigneeUserId,tapdId:source==='local'?f.elements.tapdId.value.trim():'',externalRef:trackerRefOf(old)||old.externalRef||undefined,parentId:f.elements.parentId?f.elements.parentId.value:old.parentId||'',dependsOn:$('#issueDependsOnChecks')?selectedIssueDependencies():old.dependsOn||[],autoDispatch:f.elements.autoDispatch?f.elements.autoDispatch.checked:!!old.autoDispatch};
+  return {...old,id,projectId:f.elements.projectId.value,title:f.elements.title.value.trim(),description:f.elements.description.value,priority:f.elements.priority.value,status,closeSource,automationState:f.elements.automationIgnored.checked?'ignored':'eligible',source,workflowId,sopMode,repositoryId:repositoryIds[0]||'',repositoryIds,baseBranch:f.elements.baseBranch.value.trim(),repositoryBranches:selectedIssueRepositoryBranches(f.elements.baseBranch,$('#issueRepositoryBranches')),targetBranches:selectedIssueTargetBranches(),executionRunnerId:f.elements.executionRunnerId?.value||'',assigneeUserId,tapdId:source==='local'?f.elements.tapdId.value.trim():'',externalRef:trackerRefOf(old)||old.externalRef||undefined,parentId:f.elements.parentId?f.elements.parentId.value:old.parentId||'',dependsOn:$('#issueDependsOnChecks')?selectedIssueDependencies():old.dependsOn||[],autoDispatch:f.elements.autoDispatch?f.elements.autoDispatch.checked:!!old.autoDispatch};
 }
 
 // ParseGongfengRepoURL 与后端 domain.ParseGongfengRepoURL 保持一致：把粘贴的
@@ -1251,6 +1297,7 @@ async function saveIssue(e){
     $('#issueModal').classList.remove('open');
     renderIssues();
     if(!returnFromIssueEdit(saved.id,true))toast('需求已保存');
+    (Array.isArray(saved?.warnings)?saved.warnings:[]).forEach(warning=>toast(warning,'warn'));
   }catch(err){toast(err.message)}
   finally{button.disabled=false;button.textContent='保存'}
 }

@@ -259,6 +259,19 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 			repositories = append(repositories, rc)
 			continue
 		}
+		// The MR target branch the issue selected wins over the scheduled
+		// integration branch: the work branch is cut from it, the MR targets
+		// it and the run skips the integration flow for this repository. A
+		// missing target branch fails the checkout; it is never recreated.
+		if target := issue.TargetBranchForRepository(repo.ID); target != "" {
+			if err := issueTargetBranchWorkConflict(repo, rc.WorkBranch, target); err != nil {
+				return issueDispatchPlan{}, err
+			}
+			rc.BaseBranch = target
+			rc.IntegrateBranch = ""
+			repositories = append(repositories, rc)
+			continue
+		}
 		if scheduled && !rc.RequireExistingWorkBranch {
 			if integ := domain.NormalizeIntegrateBranch(repo.IntegrateBranch); integ != "" {
 				rc.IntegrateBranch = integ
@@ -373,6 +386,8 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 			}
 			if plan.epicParent != nil {
 				input += epicChildContextLine(*plan.epicParent, rc)
+			} else if target := issue.TargetBranchForRepository(rc.RepositoryID); target != "" && target == rc.BaseBranch {
+				input += issueTargetBranchContextLine(rc)
 			}
 			if scheduled && strings.TrimSpace(rc.IntegrateBranch) != "" {
 				input += fmt.Sprintf("\n  - scheduled integration branch: %s\n  - configured main branch: %s\n  - before this LOOP starts, AgentFlow merges the configured main branch into the integration baseline (never the other way); the workspace is checked out from that baseline. After the LOOP, only the work branch is merged back to the integration baseline. Humans merge the baseline into the configured main branch.", rc.IntegrateBranch, rc.DefaultBranch)

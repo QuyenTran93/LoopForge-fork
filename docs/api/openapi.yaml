@@ -7163,6 +7163,23 @@ components:
           type: object
           additionalProperties: {type: string}
           description: Existing work branches keyed by bound repository ID; overrides baseBranch. Empty or unlisted branches create new branches. Omitted preserves selections for retained repositories on edits; an empty object clears all selections, except recorded epic branches, which need clearEpicBranches.
+        targetBranches:
+          type: object
+          additionalProperties: {type: string}
+          description: >-
+            MR target branch keyed by bound repository ID. This is the issue's own choice, not a repository
+            setting. The new work branch is cut from origin/<target>, the run's AGENTFLOW_BASE_BRANCH is the
+            target and the MR targets it. A selected target takes precedence over the repository's scheduled
+            integration branch, and that repository then skips the integration flow. An empty or unlisted
+            repository uses its default branch, or its integration branch for scheduled runs. Omitted keeps the
+            stored selection for repositories that stay bound; an empty object clears it. A save returns 400 when
+            a name is not a valid branch name, when a repository ID is not bound to the issue, or when the target
+            equals that repository's existing work branch (repositoryBranches/baseBranch). Branch existence is
+            checked only when a run checks the target out; a missing target fails the run with an error naming
+            the branch and the repository, and the target is never created and never replaced by the default
+            branch. With AGENTFLOW_EPIC_BRANCHES enabled, a child of an epic always targets its parent's epic branch:
+            any other value returns 400, the epic branch itself is accepted but not stored, and a stored target of
+            an issue moved under an epic is cleared and reported in the response warnings.
         epicBranchSources:
           type: object
           readOnly: true

@@ -82,7 +82,7 @@ curl -u "$AGENTFLOW_USER:$AGENTFLOW_PASS" -X POST \
 - `id`、`projectId`、`number`、`title`、`description`
 - `status`：`backlog|todo|in_progress|in_review|done|blocked|cancelled`
 - `priority`、`kind`（`requirement|issue`）、`assigneeType`、`assigneeId`
-- `workflowId`、`repositoryId`、`repositoryIds`、`baseBranch`、`repositoryBranches`、`latestTaskId`
+- `workflowId`、`repositoryId`、`repositoryIds`、`baseBranch`、`repositoryBranches`、`targetBranches`、`latestTaskId`
 - `source`（`local|gongfeng|tapd`）、`externalRef`
 - `clarification`：`summary`、`status`（`analyzing|in_progress|ready`；历史数据可能是 `needs_user`）、`history`、`questions`、写回字段。澄清是可选步骤，不打分、不自动开始，也不阻止派发 LOOP。
 - 需求拆解字段 `parentId`、`dependsOn`、`autoDispatch`：见下方「需求拆解与依赖」。
@@ -119,6 +119,8 @@ curl -u "$AGENTFLOW_USER:$AGENTFLOW_PASS" -X POST \
 `projectId`、`title` 必填且项目必须存在。`status` 默认 `backlog`，`priority` 默认 `medium`；未指定仓库时继承项目默认仓库，指定仓库必须属于项目。单仓库可通过 `baseBranch` 继续已有功能分支；留空则从配置主分支新建工作分支。
 
 多仓库用 `repositoryBranches` 按仓库 ID 分别指定已有功能分支，例如 `{"repositoryIds":["api","web"],"repositoryBranches":{"api":"feature/api","web":"feature/web"}}`。该映射优先于 `baseBranch`；未指定或留空的仓库从各自配置的主分支新建工作分支。继续已有分支时，MR 仍以该仓库配置的主分支为目标。映射中的仓库必须已绑定，且不能直接在主分支或集成分支上开发。更新或重新导入 TAPD 时省略映射会保留仍绑定仓库的分支，显式 `{}` 清空全部选择；修改任一仓库分支会重置代码澄清会话并保留业务回答。
+
+`targetBranches` 按仓库 ID 指定本需求 MR 的目标分支（需求自己的配置，不是仓库设置），例如 `{"repositoryIds":["api","web"],"targetBranches":{"api":"release/1.2"}}`。指定后新工作分支从 `origin/<目标分支>` 切出，Run 的 `AGENTFLOW_BASE_BRANCH` 和 prompt 中的 MR 目标都是该分支；它优先于仓库的定时集成分支，该仓库不再走集成流程。未指定或留空的仓库使用各自的默认分支（定时 Run 仍使用集成分支）。分支名不合法、仓库未绑定、或与该仓库的继续开发分支相同时返回 `400`。保存时不检查远端是否存在该分支；Run 检出时分支不存在会直接失败，错误中写明分支和仓库，平台不会自动创建，也不会回退到默认分支。更新时省略该字段保留原值（仅保留仍绑定仓库的部分），显式 `{}` 清空。开启 `AGENTFLOW_EPIC_BRANCHES` 时，epic 的子需求始终以父需求的 epic 分支为目标：传入其他值返回 `400`；已选择目标分支的需求挂到 epic 下时原值失效并在响应 `warnings` 中提示。详见 [issue-target-branch.md](../issue-target-branch.md)。
 
 #### 需求拆解与依赖
 

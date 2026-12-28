@@ -977,7 +977,7 @@ func (s *Server) bootstrap(c *gin.Context) {
 		"workflows": workflowCatalogEntries(workflows, catalogProjects, lang), "syncConfig": syncConfig, "scheduleJobs": scheduleJobs, "schedulerEnabled": schedulerEnabled(),
 		"users":        domain.PublicUsers(users),
 		"storage":      s.repo.StorageInfo(),
-		"capabilities": map[string]bool{"docker": runtime.DockerReady()},
+		"capabilities": map[string]bool{"docker": runtime.DockerReady(), "epicBranches": s.epicBranchesEnabled},
 		// Set when users without their own CodeBuddy API Key can still chat
 		// and run LOOPs on the platform's shared key, limited to these models
 		// (sponsoredModel is the default).

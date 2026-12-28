@@ -289,6 +289,60 @@ func TestEpicBranchCutFromEpicTargetBranch(t *testing.T) {
 	}
 }
 
+// Review-auto F7: an epic branch cut from the epic's MR target branch records
+// that branch as its source, not "" (the default branch): moving the epic
+// under another epic would merge the target branch's work into that epic's
+// branch, so it is refused like a branch cut from a former parent, and an
+// existing remote branch without a recorded source is not taken as its own.
+func TestEpicBranchCutFromTargetBranchRecordsSource(t *testing.T) {
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	branch := fmt.Sprintf("feature/epic-%d", parent.Number)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "targetBranches": map[string]string{"epic-api": "release/1.2"}}, http.StatusOK)
+	if len(stub.created) != 1 || stub.created[0] != (epicBranchCall{"epic-api", branch, "release/1.2"}) {
+		t.Fatalf("epic branch must be cut from the epic's MR target branch: %+v", stub.created)
+	}
+	stored, _ := st.Issue(parent.ID)
+	if from, known := stored.EpicBranchSourceFor("epic-api", branch); !known || from != "release/1.2" {
+		t.Fatalf("epic branch source = %q (known %v), want release/1.2: %+v", from, known, stored.EpicBranchSources)
+	}
+	other := domain.Issue{ID: "epic-other", Title: "other", ProjectID: "platform", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local", RepositoryIDs: []string{"epic-api"}, RepositoryID: "epic-api", RepositoryBranches: map[string]string{"epic-api": "feature/epic-other"}}
+	if err := st.PutIssue(other); err != nil {
+		t.Fatal(err)
+	}
+	got := requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", map[string]any{"id": parent.ID, "title": "epic", "parentId": other.ID}, http.StatusConflict)
+	if !strings.Contains(got["error"], "cut from release/1.2") {
+		t.Fatalf("move error = %q, want it to name the target branch source", got["error"])
+	}
+	if stored, _ := st.Issue(parent.ID); stored.ParentID != "" {
+		t.Fatalf("refused move was stored: %+v", stored)
+	}
+
+	// An epic branch selecting the default branch as its target still counts
+	// as cut from the default branch and moves freely.
+	st2, h2, _ := newEpicBranchTestHandler(t)
+	parent2 := putEpicFixture(t, st2, []string{"epic-api"}, nil)
+	branch2 := fmt.Sprintf("feature/epic-%d", parent2.Number)
+	saveEpicIssue(t, h2, map[string]any{"id": parent2.ID, "title": "epic", "targetBranches": map[string]string{"epic-api": "main"}}, http.StatusOK)
+	if stored, _ := st2.Issue(parent2.ID); func() bool {
+		from, known := stored.EpicBranchSourceFor("epic-api", branch2)
+		return !known || from != ""
+	}() {
+		t.Fatalf("default-branch target must record the default branch source: %+v", stored.EpicBranchSources)
+	}
+
+	// A branch found on the remote with no recorded source may have been cut
+	// from the default branch: it is not recorded as cut from the target.
+	target := epicBranchTarget{repository: domain.Repository{ID: "epic-api", DefaultBranch: "main"}, branch: branch, targetBase: "release/1.2"}
+	if target.existingBranchUsable() {
+		t.Fatal("an unrecorded remote branch must not count as cut from the selected target branch")
+	}
+	target.recordedFrom, target.recordedFromKnown = "release/1.2", true
+	if !target.existingBranchUsable() {
+		t.Fatal("a branch recorded as cut from the selected target branch must be reused")
+	}
+}
+
 // Review-auto F3: a client that sends the stored target back unchanged while
 // attaching the issue to an epic is not choosing a new target: the save goes
 // through, the target is cleared and the response warns about it.

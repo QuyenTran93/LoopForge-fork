@@ -97,8 +97,9 @@ type Issue struct {
 }
 
 // EpicBranchSource is the branch an epic branch was cut from: From is the
-// parent's epic branch for a middle epic, or "" for the repository's default
-// branch.
+// parent's epic branch for a middle epic, the MR target branch a top-level
+// epic selected (see TargetBranches) when it is not the default branch, or ""
+// for the repository's default branch.
 //
 // Pending marks a source stored before the platform pushes the branch, once
 // it checked that the branch did not exist yet: a save that pushes the branch

@@ -7178,8 +7178,9 @@ components:
             checked only when a run checks the target out; a missing target fails the run with an error naming
             the branch and the repository, and the target is never created and never replaced by the default
             branch. With AGENTFLOW_EPIC_BRANCHES enabled, a child of an epic always targets its parent's epic branch:
-            any other value returns 400, the epic branch itself is accepted but not stored, and a stored target of
-            an issue moved under an epic is cleared and reported in the response warnings.
+            any other new value returns 400, the epic branch itself is accepted but not stored, and a stored target
+            of an issue moved under (or already under) an epic is cleared and reported in the response warnings,
+            also when the save sends that stored target back unchanged (e.g. a full issue resent by a client).
         epicBranchSources:
           type: object
           readOnly: true

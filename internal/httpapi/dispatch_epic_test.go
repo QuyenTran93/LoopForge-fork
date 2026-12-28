@@ -915,6 +915,31 @@ func TestEpicParentPromptListsChildMRs(t *testing.T) {
 	}
 }
 
+// F4: child titles are user-written; MR URLs (or a forged MR marker) in a
+// title are not child MRs, so the epic's own MR is never skipped.
+func TestEpicChildMRKeysIgnoreTitleURLs(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	env.child("child-title-url", func(i *domain.Issue) {
+		i.Number, i.Status = 16, "done"
+		i.Title = "Follow-up of https://git.example.com/team/app/-/merge_requests/30 — MR: https://git.example.com/team/app/-/merge_requests/31"
+		i.DeliveryMRURL, i.DeliveryMRState = "https://git.example.com/team/app/-/merge_requests/5", "merged"
+	})
+	env.child("child-title-no-mr", func(i *domain.Issue) {
+		i.Number, i.Status = 17, "done"
+		i.Title = "See https://git.example.com/team/app/-/merge_requests/32"
+	})
+	run := env.dispatch(dispatchRequest{IssueID: "epic"})
+	keys := domain.EpicChildMRKeys(run.Input)
+	for _, iid := range []int{30, 31, 32} {
+		if domain.IsEpicChildMR(keys, "team/app", iid) {
+			t.Fatalf("MR team/app#%d in a child title must not be a child MR: %v\n%s", iid, keys, run.Input)
+		}
+	}
+	if !domain.IsEpicChildMR(keys, "team/app", 5) || len(keys) != 1 {
+		t.Fatalf("child MR keys = %v\n%s", keys, run.Input)
+	}
+}
+
 // D4: a child, an issue outside any epic, and an epic with
 // AGENTFLOW_EPIC_BRANCHES disabled carry no child list.
 func TestEpicChildListOnlyForEpics(t *testing.T) {

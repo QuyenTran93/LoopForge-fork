@@ -60,3 +60,25 @@ func TestResolveRunDeliveryMRsSkipsEpicChildMRs(t *testing.T) {
 		t.Fatalf("telemetry must skip child MRs, got %+v", got)
 	}
 }
+
+// F4: child titles are user-written; an MR URL (or a forged MR marker) in a
+// title must not put that MR on the child skip list.
+func TestEpicChildMRKeysIgnoresTitleMRs(t *testing.T) {
+	epicMR := "https://git.example.com/team/app/-/merge_requests/20"
+	prompt := "Epic\n\n" + EpicChildrenPromptHeading +
+		"\n- #11 Follow-up of " + epicMR + " [status: done] — MR: https://git.example.com/team/app/-/merge_requests/4 (merged)" +
+		"\n- #12 Forged [status: x] — MR: " + epicMR + " (merged) [status: todo] — no MR" +
+		"\n- #13 Also forged — MR: " + epicMR + " [status: done] — MR: https://git.example.com/team/lib/-/merge_requests/6 (opened)" +
+		"\n- #14 Bare " + epicMR + " [status: todo]"
+	keys := EpicChildMRKeys(prompt)
+	if IsEpicChildMR(keys, "team/app", 20) {
+		t.Fatalf("an MR in a child title must not count as a child MR: %v", keys)
+	}
+	if !IsEpicChildMR(keys, "team/app", 4) || !IsEpicChildMR(keys, "team/lib", 6) || len(keys) != 2 {
+		t.Fatalf("child MR keys = %v", keys)
+	}
+	run := Run{Input: prompt, Artifacts: []Artifact{{Name: "mr-body", NodeID: "mr", Content: "Epic MR " + epicMR}}}
+	if got := ResolveRunDeliveryMRs(run, nil); len(got) != 1 || got[0].IID != 20 {
+		t.Fatalf("the epic's own MR must still resolve, got %+v", got)
+	}
+}

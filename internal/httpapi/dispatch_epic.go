@@ -371,13 +371,15 @@ func epicChildrenSection(children []domain.Issue) string {
 		if status == "" {
 			status = "unknown"
 		}
-		fmt.Fprintf(&b, "\n- #%d %s [status: %s] — %s", child.Number, epicPromptText(child.Title, maxEpicChildTitleRunes), status, epicChildMRs(child))
+		fmt.Fprintf(&b, "\n- #%d %s [status: %s]%s", child.Number, epicPromptText(child.Title, maxEpicChildTitleRunes), status, epicChildMRs(child))
 	}
 	return b.String()
 }
 
-// epicChildMRs renders a child's delivery MRs as "MR: <url> (<state>)",
-// prefixed with the repository when known, or "no MR".
+// epicChildMRs renders a child's delivery MRs as " — MR: <url> (<state>)",
+// each prefixed with the repository when known, or " — no MR"
+// (domain.EpicChildMRsMarker / domain.EpicChildNoMR, which
+// domain.EpicChildMRKeys parses back).
 func epicChildMRs(child domain.Issue) string {
 	var parts []string
 	for _, mr := range child.DeliveryMRList() {
@@ -396,9 +398,9 @@ func epicChildMRs(child domain.Issue) string {
 		parts = append(parts, part)
 	}
 	if len(parts) == 0 {
-		return "no MR"
+		return domain.EpicChildNoMR
 	}
-	return "MR: " + strings.Join(parts, "; ")
+	return domain.EpicChildMRsMarker + strings.Join(parts, "; ")
 }
 
 // epicPromptText folds text onto one line (any whitespace run becomes one

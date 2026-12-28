@@ -442,3 +442,72 @@ func TestIssueTargetBranchWorkConflictIsScheduledSkip(t *testing.T) {
 		t.Fatal("a different work branch must not conflict")
 	}
 }
+
+// Review-auto F10/F11: the epic target-change 409 carries a code the web form
+// handles, and the recovery it documents works: clearEpicBranches: true with
+// the new target alone (no repositoryBranches) is refused while the old epic
+// branch exists on the remote, then clears it and cuts a new one from the new
+// target. Nested epics cut from the old epic branch are named in a warning and
+// their recorded sources are marked as cut from a recut parent branch.
+func TestEpicTargetBranchChangeClearRecutsAndMarksNestedEpics(t *testing.T) {
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	branch := fmt.Sprintf("feature/epic-%d", parent.Number)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic", "targetBranches": map[string]string{"epic-api": "release/1.2"}}, http.StatusOK)
+	if len(stub.created) != 1 || stub.created[0] != (epicBranchCall{"epic-api", branch, "release/1.2"}) {
+		t.Fatalf("epic branch not cut from the target: %+v", stub.created)
+	}
+	// A nested epic (with its own child) cut from the epic branch.
+	nested := domain.Issue{ID: "epic-nested", Title: "nested", ProjectID: "platform", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local", ParentID: parent.ID,
+		RepositoryIDs: []string{"epic-api"}, RepositoryID: "epic-api", RepositoryBranches: map[string]string{"epic-api": "feature/epic-nested"},
+		EpicBranchSources: map[string]domain.EpicBranchSource{"epic-api": {Branch: "feature/epic-nested", From: branch}}}
+	if err := st.PutIssue(nested); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutIssue(domain.Issue{ID: "epic-nested-leaf", Title: "leaf", ProjectID: "platform", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local", ParentID: nested.ID}); err != nil {
+		t.Fatal(err)
+	}
+	nested, _ = st.Issue(nested.ID)
+
+	change := map[string]any{"id": parent.ID, "title": "epic", "targetBranches": map[string]string{"epic-api": "release/2.0"}}
+	out := requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", change, http.StatusConflict)
+	if out["code"] != epicTargetChangeRefusedCode || !strings.Contains(out["error"], "clearEpicBranches: true") {
+		t.Fatalf("target change 409 = %+v", out)
+	}
+
+	// The documented resend, without repositoryBranches: refused while the
+	// old branch still exists on the remote, and nothing is stored.
+	change["clearEpicBranches"] = true
+	out = requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", change, http.StatusConflict)
+	if !strings.Contains(out["error"], "cannot clear the epic branch "+branch) {
+		t.Fatalf("clear while the branch exists = %+v", out)
+	}
+	if stored, _ := st.Issue(parent.ID); stored.TargetBranchForRepository("epic-api") != "release/1.2" || stored.WorkBranchForRepository("epic-api") != branch {
+		t.Fatalf("refused clear was stored: %+v", stored)
+	}
+
+	// Once deleted on the remote, the same resend recuts the branch from the
+	// new target.
+	stub.mu.Lock()
+	delete(stub.existing, "epic-api/"+branch)
+	stub.mu.Unlock()
+	stub.reset()
+	got := saveEpicIssue(t, h, change, http.StatusOK)
+	if len(stub.created) != 1 || stub.created[0] != (epicBranchCall{"epic-api", branch, "release/2.0"}) {
+		t.Fatalf("epic branch must be recut from the new target: %+v", stub.created)
+	}
+	stored, _ := st.Issue(parent.ID)
+	if stored.TargetBranchForRepository("epic-api") != "release/2.0" || stored.WorkBranchForRepository("epic-api") != branch {
+		t.Fatalf("target change with clearEpicBranches not stored: %+v", stored)
+	}
+	if from, known := stored.EpicBranchSourceFor("epic-api", branch); !known || from != "release/2.0" {
+		t.Fatalf("recut epic branch source = %q (known %v)", from, known)
+	}
+	want := fmt.Sprintf("Nested epics below issue #%d still record epic branches cut from its old epic branch %s, which this save replaces: #%d (feature/epic-nested)", parent.Number, branch, nested.Number)
+	if !strings.Contains(strings.Join(got.Warnings, "\n"), want) {
+		t.Fatalf("nested epic warning = %v; want %q", got.Warnings, want)
+	}
+	if after, _ := st.Issue(nested.ID); after.EpicBranchSources["epic-api"].From != domain.EpicBranchFromRecutParent {
+		t.Fatalf("nested epic source not marked recut: %+v", after.EpicBranchSources)
+	}
+}

@@ -369,6 +369,9 @@ func (h issuesHandlers) issues(c *gin.Context) {
 		if found {
 			restoredEpicBranches = h.keepRecordedEpicBranches(&v, existing, req.ClearEpicBranches, epicBranchClearHintSave)
 			clearedEpicBranches = h.clearReparentedEpicBranches(&v, existing, req.ClearEpicBranches)
+			if clearedEpicBranches == nil {
+				clearedEpicBranches = h.clearTargetChangedEpicBranches(&v, existing, req.ClearEpicBranches)
+			}
 			if err := h.guardEpicTargetBranchChange(v, existing); err != nil {
 				respond(c, err)
 				return
@@ -394,6 +397,9 @@ func (h issuesHandlers) issues(c *gin.Context) {
 				return
 			}
 			replacedEpicBranches = h.reparentReplacedBranches(v, existing)
+			if replacedEpicBranches == nil {
+				replacedEpicBranches = h.targetChangeReplacedBranches(v, existing)
+			}
 			reparentWarnings = append(reparentWarnings, h.nestedEpicsBelowWarning(existing, replacedEpicBranches)...)
 			h.reparentEpicBranchSources(&v, existing)
 		}
@@ -513,9 +519,9 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			respond(c, err)
 			return
 		}
-		// Nested epics cut from an epic branch this move replaced or cleared
-		// no longer count as cut from that name: it may be recut from the new
-		// base under the same name.
+		// Nested epics cut from an epic branch this move (or MR target
+		// change) replaced or cleared no longer count as cut from that name:
+		// it may be recut from the new base under the same name.
 		h.markNestedEpicBranchSourcesRecut(existing, replacedEpicBranches)
 		// Epic branches are recorded before any urgent dispatch, so a
 		// dispatched child already sees its parent's epic branch.

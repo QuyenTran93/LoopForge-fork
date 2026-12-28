@@ -1275,9 +1275,10 @@ async function persistIssue(issue){
   let saved;
   try{saved=await api('/api/issues',{method:isNew?'POST':'PUT',body:reqBody})}
   catch(err){
-    // Moving an epic that keeps an epic branch cut from its old parent is
+    // Moving an epic that keeps an epic branch cut from its old parent, or
+    // changing the MR target branch of an epic that keeps its epic branch, is
     // refused; offer to clear that branch and cut a new one from the new base.
-    if(isNew||err?.code!=='epic_branch_reparent'||payload.clearEpicBranches||!await confirmEpicBranchRecut(err.message))throw err;
+    if(isNew||!['epic_branch_reparent','epic_branch_target_change'].includes(err?.code)||payload.clearEpicBranches||!await confirmEpicBranchRecut(err.message))throw err;
     saved=await api('/api/issues',{method:'PUT',body:JSON.stringify({...payload,clearEpicBranches:true})});
   }
   if(pending.length&&edit===issueEditAttachmentsState){

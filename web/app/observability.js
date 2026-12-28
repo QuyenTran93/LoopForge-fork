@@ -1583,7 +1583,7 @@ function obsDelivery(){
           `LOOP succeeded or delivered from chat, and on the default branch · ${d.issues||0} with runs${d.directIssues?` (${d.directIssues} changed only in chat)`:''}`),
         tip:[lfT('「已合入 / 已交付」只统计默认分支。','"Merged" and "Delivered" count the default branch only.'),lfT('对话直接改代码的需求没有 LOOP，PR 合入默认分支即算交付。','A requirement changed directly in chat has no LOOP; it counts as delivered once its PR merges into the default branch.')]},
       {label:lfT('执行过的需求 / Bug','Requirements / bugs with runs'),value:`${d.requirementCount||0} / ${d.bugFixCount||0}`,foot:lfT('按 LOOP 统计标签归类，需求去重','Grouped by LOOP labels, requirements deduplicated')},
-      {label:lfT('PR 已合入','PRs merged'),value:String(d.mrMerged||0),meter:(d.totalMrs??d.withMr)?d.mrMerged*100/(d.totalMrs??d.withMr):0,foot:lfT(`按 PR 计数 · 默认分支；${d.mrIntegrated||0} 个已合入基线`,`Counted per PR · default branch; ${d.mrIntegrated||0} merged into baseline`)},
+      {label:lfT('PR 已合入','PRs merged'),value:String(d.mrMerged||0),meter:(d.totalMrs??d.withMr)?d.mrMerged*100/(d.totalMrs??d.withMr):0,foot:obsMergedPRFoot(d)},
       ...(projectScope?[{label:lfT('人均周吞吐','Weekly throughput per person'),value:summary.weeklyActiveContributors?Number(summary.weeklyThroughputPerUser||0).toFixed(2):'—',foot:lfT(`近 7 天 ${summary.weeklyDeliveredIssues||0} 个交付 / ${summary.weeklyActiveContributors||0} 人`,`Last 7 days: ${summary.weeklyDeliveredIssues||0} delivered / ${summary.weeklyActiveContributors||0} people`)}]:[]),
     ]),
     obsKpiGroup(lfT('耗时与返工','Time and rework'),[
@@ -1637,6 +1637,19 @@ function obsOwnersCard(){
   const table=rows.length?`<div class="obs-tw"><table class="obs-table"><thead><tr><th>${lfT('负责人','Owner')}</th><th>${lfT('已交付','Delivered')}</th><th>${lfT('进行中','In progress')}</th><th>${lfT('未交付','Not delivered')}</th><th>${lfT('平均端到端','Avg end to end')}</th><th>Tokens</th><th>${lfT('成本','Cost')}</th></tr></thead><tbody>${rows.map(r=>`<tr class="run-row${filter==='user:'+r.id?' obs-row-hl':''}" data-obs-delivery="user:${escapeHTML(r.id)}"><td><b>${obsUserText(r.name)}</b></td><td>${r.delivered}</td><td>${r.active}</td><td>${r.undelivered}</td><td>${r.durationLabel}</td><td>${formatTokens(r.tokens)}</td><td>${costLabel(r.costCny,r.costKnown)}</td></tr>`).join('')}</tbody></table></div>`:'';
   const [delivered,active,undelivered]=[lfT('已交付','Delivered'),lfT('进行中','In progress'),lfT('未交付','Not delivered')];
   return obsCard('owners',lfT('按负责人','By owner'),lfT('已交付 / 进行中 / 未交付；点一人筛选明细','Delivered / in progress / not delivered; click a person to filter the details'),'',`<div class="obs-legend"><span><i style="background:var(--c1)"></i>${delivered}</span><span><i style="background:var(--c3)"></i>${active}</span><span><i style="background:var(--c4)"></i>${undelivered}</span></div>${chart}${table}`,{expand:true});
+}
+// The merged-PR totals count MRs merged into a requirement's selected MR
+// target branch as merged (mrMergedTarget of them), like the dashboard rows
+// and filters, and name the baseline merges apart.
+function obsMergedPRFoot(d){
+  const target=Number(d?.mrMergedTarget||0),baseline=Number(d?.mrIntegrated||0);
+  if(!target)return lfT(`按 PR 计数 · 默认分支；${baseline} 个已合入基线`,`Counted per PR · default branch; ${baseline} merged into baseline`);
+  return lfT(`按 PR 计数 · 默认分支或需求选定的目标分支；${target} 个已合入目标分支，${baseline} 个已合入基线`,`Counted per PR · default branch or the selected target branch of the requirement; ${target} merged into target branch, ${baseline} merged into baseline`);
+}
+function obsMergedPRReportNote(d){
+  const target=Number(d?.mrMergedTarget||0),baseline=Number(d?.mrIntegrated||0);
+  if(!target)return lfT(`${baseline} 已合入基线`,`${baseline} on the baseline`);
+  return lfT(`${target} 已合入目标分支 · ${baseline} 已合入基线`,`${target} into target branch · ${baseline} on the baseline`);
 }
 // An MR merged into the MR target branch the requirement selected is the
 // delivery it asked for, not a baseline merge (see deliveryMRIntoSelectedTarget).
@@ -1768,7 +1781,7 @@ function buildObsReportHTML(){
     [lfT('P95 执行','P95 run time'),summary.executionP95DurationMs?duration(summary.executionP95DurationMs):'—',summary.executionAverageDurationMs?lfT(`平均 ${duration(summary.executionAverageDurationMs)}`,`avg ${duration(summary.executionAverageDurationMs)}`):'—'],
     [lfT('对话改代码','Chat to code'),lfT(`${summary.conversationIssues||0} 个需求`,`${summary.conversationIssues||0} requirements`),lfT(`${summary.conversationWorkspaces||0} 个工作区 · ${formatTokens(summary.conversationTokens||0)} · ${obsPlain(costLabel(summary.conversationCostCny||0,!summary.conversationCostUnknownWorkspaces))}`,`${summary.conversationWorkspaces||0} workspaces · ${formatTokens(summary.conversationTokens||0)} · ${obsPlain(costLabel(summary.conversationCostCny||0,!summary.conversationCostUnknownWorkspaces))}`)],
     [lfT('已交付','Delivered'),d.delivered||0,lfT(`${d.issues||0} 个有执行的单`,`${d.issues||0} requirements with runs`)],
-    [lfT('PR 已合入','Merged PRs'),d.mrMerged||0,lfT(`${d.mrIntegrated||0} 已合入基线`,`${d.mrIntegrated||0} on the baseline`)],
+    [lfT('PR 已合入','Merged PRs'),d.mrMerged||0,obsMergedPRReportNote(d)],
   ].map(([l,v,f])=>`<article><span>${l}</span><b>${v}</b><small>${f}</small></article>`).join('');
   return `<!doctype html><html lang="${lfT('zh-CN','en')}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHTML(scope.project)} ${lfT('用量报告','usage report')}</title>
 <style>

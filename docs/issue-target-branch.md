@@ -62,13 +62,19 @@ With `AGENTFLOW_EPIC_BRANCHES` enabled, a child of an epic always targets its pa
   parent and `clearEpicBranches: true`;
 - once a top-level epic keeps an epic branch, changing its target to a branch other than the one the
   epic branch was cut from returns `409` (`Issue #N keeps the epic branch ...; changing its MR target
-  branch would ...`). Delete the epic branch on the remote and save with the new target and
-  `clearEpicBranches: true` to cut a new one from the new target.
+  branch would ...`, code `epic_branch_target_change`; the web form offers to clear and recut the
+  branch). Delete the epic branch on the remote and save with the new target and
+  `clearEpicBranches: true` (branch fields may be omitted) to cut a new one from the new target; the
+  save is refused again while the old branch still exists on the remote. Nested epics below that
+  still record branches cut from the old epic branch are named in the save warnings.
 
 In a scheduled job, an issue with a target that cannot be dispatched (no responsible user, or its
 work branch is its target) is skipped and reported; the job keeps dispatching its other issues.
 
 When a delivery MR was merged into the issue's own target, the issue shows "MR merged" (the MR link
-shows "Merged into target branch") instead of "Merged into baseline".
+shows "Merged into target branch") instead of "Merged into baseline". Closed MRs of the issue are
+ignored for this label. The delivery dashboard counts such an MR as a merged PR (`mrMerged`, with
+`mrMergedTarget` for the selected-target share), not as a baseline merge, in its totals, filters and
+exported report.
 
 With epic branches disabled, an issue with a parent chooses its target freely.

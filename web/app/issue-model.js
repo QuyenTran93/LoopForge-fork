@@ -413,8 +413,11 @@ function deliveryMRIntoSelectedTarget(i,mr){
   // issue can tell that its MR went to the selected target.
   return (i?.repositoryIds||[]).filter(Boolean).length<=1;
 }
+// Closed (abandoned) MRs are ignored: they never delivered anything, so a
+// replaced MR closed next to the one merged into the target does not turn the
+// label back to "merged into baseline".
 function deliveryMergedIntoSelectedTarget(i){
-  const list=deliveryMRList(i);
+  const list=deliveryMRList(i).filter(mr=>String(mr.state||'').toLowerCase()!=='closed');
   return list.length>0&&list.some(mr=>deliveryMRIntoSelectedTarget(i,mr))&&list.every(mr=>String(mr.state||'').toLowerCase()==='merged'||deliveryMRIntoSelectedTarget(i,mr));
 }
 function deliveryMRButtons(issue,{cls='button ghost small'}={}){

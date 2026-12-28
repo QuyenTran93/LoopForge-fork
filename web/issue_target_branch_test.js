@@ -131,6 +131,12 @@ assert.equal(dctx.deliveryLockedLabel(targeted([mr({repositoryId: "r2"})], {repo
 assert.equal(dctx.deliveryLockedLabel(targeted([mr({})], {repositoryIds: ["r1", "r2"]})), "已合入基线", "unknown repository of a multi-repository issue");
 assert.equal(dctx.deliveryLockedLabel(targeted([mr({repositoryId: "r1"})], {targetBranches: {}})), "已合入基线", "no target selected: unchanged");
 assert.equal(dctx.deliveryLockedLabel(targeted([mr({repositoryId: "r1"}), {url: "https://git.example/g/web/-/merge_requests/2", state: "merged", repositoryId: "r2"}], {repositoryIds: ["r1", "r2"]})), "MR 已合入");
+// Review-auto F6: a closed (abandoned) MR next to the one merged into the
+// target is ignored; closed MRs alone are not a merge into the target.
+const closedMR = {url: "https://git.example/g/api/-/merge_requests/3", state: "closed", repositoryId: "r1", targetBranch: "release/1.2"};
+assert.equal(dctx.deliveryLockedLabel(targeted([closedMR, mr({repositoryId: "r1", targetBranch: "release/1.2"})])), "MR 已合入", "closed MR ignored");
+assert.equal(dctx.deliveryMergedIntoSelectedTarget(targeted([closedMR])), false, "only closed MRs");
+assert.equal(dctx.deliveryLockedLabel(targeted([closedMR, mr({repositoryId: "r1", targetBranch: "agentflow/integration"})])), "已合入基线");
 assert.match(en, /"已合入目标分支": ?"Merged into target branch"/);
 assert.match(vi, /"已合入目标分支": ?"Đã hợp nhất vào nhánh đích"/);
 // Review-auto F6: the other delivery views use the same label: the
@@ -140,10 +146,18 @@ dctx.lfT = (zh) => zh;
 const stage = dctx.conversationIssueStage(targeted([mr({repositoryId: "r1", targetBranch: "release/1.2"})]));
 assert.equal(stage.label, "MR 已合入");
 assert.equal(dctx.conversationIssueStage(targeted([mr({repositoryId: "r1", targetBranch: "agentflow/integration"})])).label, "已合入基线");
+assert.equal(dctx.conversationIssueStage(targeted([closedMR, mr({repositoryId: "r1", targetBranch: "release/1.2"})])).label, "MR 已合入", "closed MR ignored in the conversation stage");
 const item = {targetBranches: {r1: "release/1.2"}, repositoryIds: ["r1"], mrs: [mr({repositoryId: "r1", targetBranch: "release/1.2", project: "g/api", iid: 1})]};
 assert.match(dctx.obsMrLabel("integrated", item, item.mrs[0]), /已合入目标分支/);
 assert.match(dctx.obsMrLabel("integrated", {}, item.mrs[0]), /已合入基线/);
 assert.equal(dctx.obsDeliveryMatches(item, "mr"), true);
 assert.equal(dctx.obsDeliveryMatches(item, "baseline"), false);
 assert.equal(dctx.obsDeliveryMatches({...item, targetBranches: {}}, "baseline"), true);
+// Review-auto F12: the merged-PR totals and the exported report name the
+// selected-target merges counted in mrMerged, apart from baseline merges.
+load(dctx, ["obsMergedPRFoot", "obsMergedPRReportNote"]);
+assert.match(dctx.obsMergedPRFoot({mrMergedTarget: 2, mrIntegrated: 1}), /2 个已合入目标分支，1 个已合入基线/);
+assert.equal(dctx.obsMergedPRFoot({mrIntegrated: 3}), "按 PR 计数 · 默认分支；3 个已合入基线");
+assert.equal(dctx.obsMergedPRReportNote({mrMergedTarget: 2, mrIntegrated: 1}), "2 已合入目标分支 · 1 已合入基线");
+assert.equal(dctx.obsMergedPRReportNote({}), "0 已合入基线");
 console.log("ok");

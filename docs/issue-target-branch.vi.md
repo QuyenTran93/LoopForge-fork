@@ -56,14 +56,18 @@ Khi bật `AGENTFLOW_EPIC_BRANCHES`, issue con của epic luôn nhắm vào nhá
   mang thay đổi của `X`. Merge nếu cần, xóa nhánh trên remote rồi lưu với issue cha mới và
   `clearEpicBranches: true`;
 - khi epic cấp cao nhất đã có nhánh epic, đổi nhánh đích sang nhánh khác với nhánh mà nhánh epic được tách
-  ra sẽ trả về `409` (`Issue #N keeps the epic branch ...; changing its MR target branch would ...`). Xóa
-  nhánh epic trên remote rồi lưu với nhánh đích mới và `clearEpicBranches: true` để tách nhánh epic mới từ
-  nhánh đích mới.
+  ra sẽ trả về `409` (`Issue #N keeps the epic branch ...; changing its MR target branch would ...`, mã
+  `epic_branch_target_change`; form web đề nghị xóa và tạo lại nhánh). Xóa nhánh epic trên remote rồi lưu
+  với nhánh đích mới và `clearEpicBranches: true` (có thể bỏ trống các trường nhánh) để tách nhánh epic mới
+  từ nhánh đích mới; lần lưu lại bị từ chối nếu nhánh cũ vẫn còn trên remote. Các epic lồng nhau bên dưới
+  vẫn ghi nhánh tách từ nhánh epic cũ được nêu trong cảnh báo của lần lưu.
 
 Trong run theo lịch, issue có nhánh đích mà không dispatch được (không có người phụ trách, hoặc nhánh làm
 việc trùng nhánh đích) bị bỏ qua và được báo lại; job vẫn chạy tiếp các issue khác.
 
 Khi MR giao hàng đã merge vào đúng nhánh đích của issue, issue hiển thị "MR đã merge" (liên kết MR ghi
-"Đã hợp nhất vào nhánh đích") thay vì "đã merge vào baseline".
+"Đã hợp nhất vào nhánh đích") thay vì "đã merge vào baseline". MR đã đóng của issue không được tính
+cho nhãn này. Trang thống kê giao hàng đếm MR như vậy là PR đã merge (`mrMerged`, phần vào nhánh đích nằm
+ở `mrMergedTarget`), không phải merge vào baseline, trong số tổng, bộ lọc và báo cáo xuất ra.
 
 Khi tắt tính năng epic, issue có cha vẫn chọn nhánh đích tự do.

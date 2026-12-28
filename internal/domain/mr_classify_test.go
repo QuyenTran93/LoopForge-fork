@@ -129,3 +129,40 @@ func TestSummarizeDeliveriesCountsMRsSeparatelyFromIssues(t *testing.T) {
 		t.Fatalf("duplicate MR counted twice: %+v", sum)
 	}
 }
+
+// Review-auto F12: an MR merged into the MR target branch its requirement
+// selected counts as merged (and is reported separately), not as a baseline
+// merge, matching the dashboard label and its merged/baseline filters.
+func TestSummarizeDeliveriesCountsSelectedTargetMergesAsMerged(t *testing.T) {
+	t.Parallel()
+	targeted := AnalyticsDelivery{IssueID: "t", TargetBranches: map[string]string{"r1": "release/1.2"}, RepositoryIDs: []string{"r1"},
+		MRs: []DeliveryMR{{RepositoryID: "r1", URL: "t1", State: "integrated", TargetBranch: "release/1.2"}}}
+	baseline := AnalyticsDelivery{IssueID: "b", TargetBranches: map[string]string{"r1": "release/1.2"}, RepositoryIDs: []string{"r1"},
+		MRs: []DeliveryMR{{RepositoryID: "r1", URL: "b1", State: "integrated", TargetBranch: "agentflow/integration"}}}
+	plain := AnalyticsDelivery{IssueID: "p", MRs: []DeliveryMR{{URL: "p1", State: "integrated"}}}
+	merged := AnalyticsDelivery{IssueID: "m", MRs: []DeliveryMR{{URL: "m1", State: "merged"}}}
+	sum := SummarizeDeliveries([]AnalyticsDelivery{targeted, baseline, plain, merged})
+	if sum.TotalMRs != 4 || sum.MRMerged != 2 || sum.MRMergedTarget != 1 || sum.MRIntegrated != 2 || sum.IssuesWithMergedMR != 2 {
+		t.Fatalf("summary = %+v", sum)
+	}
+	for _, tc := range []struct {
+		name    string
+		targets map[string]string
+		repos   []string
+		mr      DeliveryMR
+		want    bool
+	}{
+		{"repository and branch match", map[string]string{"r1": "x"}, []string{"r1"}, DeliveryMR{RepositoryID: "r1", TargetBranch: "x", State: "integrated"}, true},
+		{"repository without branch", map[string]string{"r1": "x"}, []string{"r1", "r2"}, DeliveryMR{RepositoryID: "r1", State: "integrated"}, true},
+		{"other repository", map[string]string{"r1": "x"}, []string{"r1", "r2"}, DeliveryMR{RepositoryID: "r2", State: "integrated"}, false},
+		{"branch only", map[string]string{"r1": "x"}, []string{"r1", "r2"}, DeliveryMR{TargetBranch: "x", State: "integrated"}, true},
+		{"unknown on multi-repository", map[string]string{"r1": "x"}, []string{"r1", "r2"}, DeliveryMR{State: "integrated"}, false},
+		{"unknown on single repository", map[string]string{"r1": "x"}, []string{"r1"}, DeliveryMR{State: "integrated"}, true},
+		{"merged is not integrated", map[string]string{"r1": "x"}, []string{"r1"}, DeliveryMR{RepositoryID: "r1", State: "merged"}, false},
+		{"no target", nil, []string{"r1"}, DeliveryMR{RepositoryID: "r1", State: "integrated"}, false},
+	} {
+		if got := DeliveryMRIntoSelectedTarget(tc.targets, tc.repos, tc.mr); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

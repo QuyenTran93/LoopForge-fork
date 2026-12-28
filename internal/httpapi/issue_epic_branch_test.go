@@ -1286,7 +1286,7 @@ func TestEpicBranchReparentNamesNestedEpicsBelow(t *testing.T) {
 	}
 	got := saveEpicIssue(t, h, map[string]any{"id": grand.ID, "title": "grand", "parentId": "epic-other", "clearEpicBranches": true}, http.StatusOK)
 	warnings := strings.Join(got.Warnings, "\n")
-	want := fmt.Sprintf("Nested epics below issue #%d still record epic branches cut from its old epic branch feature/epic-grand, which this move replaces: #%d (%s)", grand.Number, middle.Number, middleBranch)
+	want := fmt.Sprintf("Nested epics below issue #%d still record epic branches cut from its old epic branch feature/epic-grand, which this save replaces: #%d (%s)", grand.Number, middle.Number, middleBranch)
 	if !strings.Contains(warnings, want) {
 		t.Fatalf("nested epic warning = %v; want %q", got.Warnings, want)
 	}
@@ -1489,7 +1489,7 @@ func TestEpicBranchReparentReplacingBranchNamesNestedEpics(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := saveEpicIssue(t, h, map[string]any{"id": grand.ID, "title": "grand", "parentId": "epic-other", "repositoryIds": []string{"epic-web"}, "repositoryBranches": map[string]string{"epic-web": "feature/grand-v2"}}, http.StatusOK)
-	want := fmt.Sprintf("Nested epics below issue #%d still record epic branches cut from its old epic branch feature/epic-grand, which this move replaces: #%d (%s)", grand.Number, middle.Number, middleBranch)
+	want := fmt.Sprintf("Nested epics below issue #%d still record epic branches cut from its old epic branch feature/epic-grand, which this save replaces: #%d (%s)", grand.Number, middle.Number, middleBranch)
 	if !strings.Contains(strings.Join(got.Warnings, "\n"), want) {
 		t.Fatalf("nested epic warning = %v; want %q", got.Warnings, want)
 	}

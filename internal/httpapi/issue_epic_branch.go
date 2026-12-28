@@ -632,6 +632,45 @@ func (h issuesHandlers) reparentReplacedBranches(v, existing domain.Issue) map[s
 	return replaced
 }
 
+// targetChangeReplacedBranches returns, per repository, the epic branches the
+// top-level epic existing recorded (with the coverage of reparentKeptBranches)
+// that a save changing that repository's MR target branch replaces with
+// another branch or clears (e.g. clearEpicBranches, see
+// clearTargetChangedEpicBranches): the new epic branch is cut from the new
+// target, possibly under the same name, and nested epics below were cut from
+// the old one. A save that also changes the parent is covered by
+// reparentReplacedBranches.
+func (h issuesHandlers) targetChangeReplacedBranches(v, existing domain.Issue) map[string]string {
+	if !h.epicBranchesEnabled || existing.Number <= 0 || h.epicReparented(v, existing) {
+		return nil
+	}
+	if _, child := h.epicTargetParent(v); child {
+		return nil
+	}
+	h.normalizeLegacyIssueBaseBranch(&existing)
+	current := v
+	h.normalizeLegacyIssueBaseBranch(&current)
+	hasChildren := h.issueHasChildren(v)
+	replaced := map[string]string{}
+	for _, id := range h.issueBoundRepositoryIDs(existing) {
+		if existing.TargetBranchForRepository(id) == current.TargetBranchForRepository(id) {
+			continue
+		}
+		branch := existing.WorkBranchForRepository(id)
+		if branch == "" || current.WorkBranchForRepository(id) == branch {
+			continue
+		}
+		if !hasChildren && !recordedEpicBranchName(existing.Number, branch) {
+			continue
+		}
+		replaced[id] = branch
+	}
+	if len(replaced) == 0 {
+		return nil
+	}
+	return replaced
+}
+
 // nestedEpicsBelowWarning names the nested epics below the epic issue whose
 // epic branches a move replaces or clears (cleared): they record epic branches
 // cut from its old epic branch and would keep that work while targeting its
@@ -679,7 +718,7 @@ func (h issuesHandlers) nestedEpicsBelowWarning(issue domain.Issue, cleared map[
 		return nil
 	}
 	slices.Sort(nested)
-	return []string{fmt.Sprintf("Nested epics below issue #%d still record epic branches cut from its old epic branch %s, which this move replaces: %s. They may hold the old parent's work and now merge into issue #%d's new epic branch; merge them if needed, delete them on the remote and save each with its branch blank and clearEpicBranches: true to cut them from the new branch", issue.Number, epicBranchList(cleared), strings.Join(nested, ", "), issue.Number)}
+	return []string{fmt.Sprintf("Nested epics below issue #%d still record epic branches cut from its old epic branch %s, which this save replaces: %s. They may hold work from its old base and now merge into issue #%d's new epic branch; merge them if needed, delete them on the remote and save each with its branch blank and clearEpicBranches: true to cut them from the new branch", issue.Number, epicBranchList(cleared), strings.Join(nested, ", "), issue.Number)}
 }
 
 // markNestedEpicBranchSourcesRecut marks, on the epics below issue, the recorded

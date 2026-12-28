@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"agentflow/internal/apperr"
 	"agentflow/internal/domain"
 )
 
@@ -179,33 +180,36 @@ func issueTargetBranchContextLine(rc domain.RepositoryContext) string {
 	return fmt.Sprintf("\n  - MR target branch selected on this issue: %s; the work branch starts from origin/%s and its MR targets %s, not the repository default branch %s", rc.BaseBranch, rc.BaseBranch, rc.BaseBranch, rc.DefaultBranch)
 }
 
-// guardEpicTargetBranchChange refuses with 409 a save that changes the MR
-// target branch of a repository in which the top-level epic v keeps its epic
-// branch: that branch was cut from its recorded source (the default branch,
+// targetChangedEpicBranches returns, per repository, the epic branches the
+// top-level epic v keeps from existing in repositories whose MR target branch
+// the save changes, when the branch was cut from a source other than the new
+// target: that branch was cut from its recorded source (the default branch,
 // the MR target branch selected before, or a former parent's epic branch), so
 // merging it into the new target would carry that source's work along, and
-// the branch is not cut again for the new target. Clearing the epic branch
-// (clearEpicBranches: true after deleting it on the remote) or picking a
-// different branch lets the change through. A target equal to the recorded
-// source (e.g. the default branch for a branch cut from it) is allowed.
+// the branch is not cut again for the new target. A target equal to the
+// recorded source (e.g. the default branch for a branch cut from it) is not
+// reported. descriptions lists the reported branches for the 409 message.
 // Children of an epic do not keep a target of their own (see
 // applyEpicChildTargetBranches) and are not checked.
-func (h issuesHandlers) guardEpicTargetBranchChange(v, existing domain.Issue) error {
+func (h issuesHandlers) targetChangedEpicBranches(v, existing domain.Issue) (map[string]string, []string) {
 	if !h.epicBranchesEnabled || existing.Number <= 0 {
-		return nil
+		return nil, nil
 	}
 	if _, child := h.epicTargetParent(v); child {
-		return nil
+		return nil, nil
 	}
 	h.normalizeLegacyIssueBaseBranch(&existing)
+	current := v
+	h.normalizeLegacyIssueBaseBranch(&current)
 	hasChildren := h.issueHasChildren(v)
+	branches := map[string]string{}
 	var list []string
-	for _, id := range h.issueBoundRepositoryIDs(v) {
-		before, after := existing.TargetBranchForRepository(id), v.TargetBranchForRepository(id)
+	for _, id := range h.issueBoundRepositoryIDs(current) {
+		before, after := existing.TargetBranchForRepository(id), current.TargetBranchForRepository(id)
 		if before == after {
 			continue
 		}
-		branch := v.WorkBranchForRepository(id)
+		branch := current.WorkBranchForRepository(id)
 		if branch == "" || branch != existing.WorkBranchForRepository(id) {
 			continue
 		}
@@ -236,11 +240,62 @@ func (h issuesHandlers) guardEpicTargetBranchChange(v, existing domain.Issue) er
 		if next == "" {
 			next = "the default branch " + strings.TrimSpace(repository.DefaultBranch)
 		}
+		branches[id] = branch
 		list = append(list, fmt.Sprintf("%s (repository %s, cut from %s; new MR target %s)", branch, epicRepositoryName(repository), cut, next))
 	}
+	if len(branches) == 0 {
+		return nil, nil
+	}
+	sort.Strings(list)
+	return branches, list
+}
+
+// epicTargetChangeRefusedCode is the error code of a 409 from
+// guardEpicTargetBranchChange. Like epicReparentRefusedCode, a client (the web
+// issue form) may offer to resend the save with clearEpicBranches: true to cut
+// a new epic branch from the new target.
+const epicTargetChangeRefusedCode = "epic_branch_target_change"
+
+// clearTargetChangedEpicBranches handles clearEpicBranches on a save that
+// changes the MR target branch of a top-level epic keeping an epic branch cut
+// from another source (see targetChangedEpicBranches): it blanks those
+// branches so the save cuts fresh ones from the new target, and returns the
+// old branches per repository. Like clearReparentedEpicBranches, the save must
+// not record them again: refuseClearedEpicBranchesOnRemote refuses while one
+// still exists on the remote, and epicBranchTarget.fresh creates the new one.
+func (h issuesHandlers) clearTargetChangedEpicBranches(v *domain.Issue, existing domain.Issue, clear bool) map[string]string {
+	if !clear {
+		return nil
+	}
+	old, _ := h.targetChangedEpicBranches(*v, existing)
+	if len(old) == 0 {
+		return nil
+	}
+	current := *v
+	h.normalizeLegacyIssueBaseBranch(&current)
+	branches := map[string]string{}
+	for _, id := range h.issueBoundRepositoryIDs(current) {
+		if branch := current.WorkBranchForRepository(id); branch != "" && branch != old[id] {
+			branches[id] = branch
+		}
+	}
+	v.RepositoryBranches = branches
+	v.BaseBranch = ""
+	return old
+}
+
+// guardEpicTargetBranchChange refuses with 409 (code
+// epicTargetChangeRefusedCode) a save that changes the MR target branch of a
+// repository in which the top-level epic v keeps an epic branch cut from
+// another source (see targetChangedEpicBranches). Clearing the epic branch
+// (clearEpicBranches: true after deleting it on the remote, see
+// clearTargetChangedEpicBranches) or picking a different branch lets the
+// change through.
+func (h issuesHandlers) guardEpicTargetBranchChange(v, existing domain.Issue) error {
+	_, list := h.targetChangedEpicBranches(v, existing)
 	if len(list) == 0 {
 		return nil
 	}
-	sort.Strings(list)
-	return HTTPError{http.StatusConflict, fmt.Sprintf("Issue #%d keeps the epic branch %s; changing its MR target branch would merge the work of the branch it was cut from into the new target, and the epic branch is not cut again. Keep the MR target branch, or merge the epic branch if needed, delete it on the remote and save with the new MR target branch and clearEpicBranches: true to cut a new one from the new target (or pick a different branch)", existing.Number, strings.Join(list, ", "))}
+	message := fmt.Sprintf("Issue #%d keeps the epic branch %s; changing its MR target branch would merge the work of the branch it was cut from into the new target, and the epic branch is not cut again. Keep the MR target branch, or merge the epic branch if needed, delete it on the remote and save with the new MR target branch and clearEpicBranches: true to cut a new one from the new target (or pick a different branch)", existing.Number, strings.Join(list, ", "))
+	return apperr.New(apperr.Conflict, message).With("code", epicTargetChangeRefusedCode)
 }

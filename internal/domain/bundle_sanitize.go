@@ -327,10 +327,14 @@ var bundleSecretPatterns = []bundleSecretPattern{
 	{"bearer-token", regexp.MustCompile(`\bBearer\s+[A-Za-z0-9\-._~+/]{20,}=*`)},
 	// A password in URL userinfo: scheme://user:password@host.
 	{"url-credentials", regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.\-]*://[^\s/:@]*:([^\s/@]{3,})@`)},
-	// Keys may carry a prefix: access_token=, --client_secret=, auth_token:,
-	// "apiKey": "...", and a _KEY/_TOKEN suffix: SECRET_KEY=, PASSWORD_TOKEN=.
-	{"credential-assignment", regexp.MustCompile(`(?i)` + bundleCredentialName + `["']?\s*[=:]\s*["']?([^\s"'$<{}\[\]()&,;]{8,})`)},
+	bundleCredentialAssignment,
 }
+
+// bundleCredentialAssignment matches NAME=value / NAME: value credentials.
+// Keys may carry a prefix: access_token=, --client_secret=, auth_token:,
+// "apiKey": "...", and a _KEY/_TOKEN suffix: SECRET_KEY=, PASSWORD_TOKEN=.
+var bundleCredentialAssignment = bundleSecretPattern{"credential-assignment",
+	regexp.MustCompile(`(?i)` + bundleCredentialName + `["']?\s*[=:]\s*["']?([^\s"'$<{}\[\]()&,;]{8,})`)}
 
 // bundleCredentialName matches the credential word of a key name and an
 // optional key/token suffix (SECRET_KEY, client_secret, PASSWORD).
@@ -466,11 +470,12 @@ func bundleDockerfileField(ref BundleItemRef, field string) bool {
 	return strings.HasPrefix(name, "dockerfile") || strings.HasPrefix(name, "containerfile") || strings.HasSuffix(name, ".dockerfile")
 }
 
-// scanBundleDockerfileEnv looks for ENV NAME value credentials in a
-// Dockerfile, reading each instruction with its backslash continuation lines
+// scanBundleDockerfileEnv looks for ENV NAME value and NAME=value
+// credentials in a Dockerfile, reading each instruction with its backslash continuation lines
 // joined, so ENV \ on one line and API_TOKEN value on the next is found. A
-// finding carries the instruction's first line; one already in found (same
-// asset, field and line) is not repeated. It returns at most limit findings
+// finding carries the instruction's first line; an instruction with a
+// finding already in found (same asset and field, on any of its lines) is
+// not reported again. It returns at most limit findings
 // (0: no limit) and stops when ctx ends.
 func scanBundleDockerfileEnv(ctx context.Context, ref BundleItemRef, field, text string, found []BundleSecretFinding, limit int) []BundleSecretFinding {
 	text = bundleSecretPlaceholder.ReplaceAllString(text, "")
@@ -516,14 +521,25 @@ func scanBundleDockerfileEnv(ctx context.Context, ref BundleItemRef, field, text
 			}
 			i++
 		}
-		if !bundleScanMatchAny(bundleDockerfileEnvSecret, bundleDockerfileEnvSecret.re.FindAllStringSubmatch(logical.String(), -1)) {
+		// The joined instruction is checked for both the space form
+		// (ENV API_TOKEN value) and NAME=value, so a value continued after
+		// NAME=\ on the next line is found too; the line-by-line scan only
+		// sees NAME= with nothing after it.
+		joined := logical.String()
+		if !bundleScanMatchAny(bundleDockerfileEnvSecret, bundleDockerfileEnvSecret.re.FindAllStringSubmatch(joined, -1)) &&
+			!bundleScanMatchAny(bundleCredentialAssignment, bundleCredentialAssignment.re.FindAllStringSubmatch(joined, -1)) {
 			continue
 		}
 		line := 0
 		if multiline {
 			line = start + 1
 		}
-		if seen[line] {
+		// A finding already on any line of this instruction covers it.
+		dup := false
+		for l := start + 1; l <= i+1 && multiline; l++ {
+			dup = dup || seen[l]
+		}
+		if dup || seen[line] {
 			continue
 		}
 		seen[line] = true

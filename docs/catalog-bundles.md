@@ -64,7 +64,9 @@ A sandbox profile travels in a bundle in two ways:
 - **Selected directly** from the Sandboxes page (Export in the page header or
   in the sandbox detail).
 - **With a LOOP**: tick *Include sandbox* in the export dialog (off by
-  default; shown only for a LOOP with a fixed sandbox). The LOOP's sandbox is
+  default; shown when a selected LOOP, or a LOOP nested in it, has a fixed
+  sandbox). The sandbox of every exported LOOP is added, nested LOOPs too
+  when *Include dependencies* is on. A LOOP's sandbox is
   added when the LOOP's project and you can see it. Otherwise the LOOP keeps a
   `sandbox` requirement.
 
@@ -91,16 +93,18 @@ before them: if a LOOP fails, the sandbox is not written either.
 | LOOP | Card menu `⋯` → Export, or Export in the designer toolbar (saved version) |
 | Rules / Skills | Export in the page header (every asset in the current filter), or in the detail header |
 | MCP | Export on an added MCP card |
+| Sandboxes | Export in the page header (every sandbox in the current filter), or in the sandbox detail; the default sandbox `generic-docker` has none |
 
 The dialog has **Include dependencies** (on by default): nested LOOPs, the
 roles of LOOP steps, and the rules, skills and MCP servers those roles use.
-Turn it off to export only the selected assets; references to other assets are
+Sandboxes are not dependencies: a LOOP's sandbox is added only with
+**Include sandbox** (see Sandboxes). Turn it off to export only the selected assets; references to other assets are
 then listed as external and must exist in the destination.
 
 ## Import
 
-Open **Import bundle** in the header of the Roles, LOOP, Rules, Skills or MCP
-page. The button is shown when you can write to the current project. Every
+Open **Import bundle** in the header of the Roles, LOOP, Rules, Skills, MCP or
+Sandboxes page. The button is shown when you can write to the current project. Every
 page opens the same wizard:
 
 1. **Choose file** — pick or drop the `.loopforge-bundle.json` file. It is

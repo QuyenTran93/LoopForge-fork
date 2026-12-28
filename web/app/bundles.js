@@ -19,11 +19,28 @@ const BUNDLE_DEFAULT_SANDBOX_ID='generic-docker';
 function bundleIsDefaultSandbox(id){return String(id||'').trim().toLowerCase()===BUNDLE_DEFAULT_SANDBOX_ID}
 // bundleExportLoopSandbox reports whether an exported LOOP has a fixed
 // sandbox that "include sandbox" could bring along.
-function bundleExportLoopSandbox(item){
-  if(item?.type!=='workflow')return false;
-  const wf=(state.data?.workflows||[]).find(w=>w.id===item.id)||(state.workflow?.id===item.id?state.workflow:null);
+function bundleExportLoop(id){return (state.data?.workflows||[]).find(w=>w.id===id)||(state.workflow?.id===id?state.workflow:null)}
+function bundleExportLoopHasSandbox(wf){
   const id=String(wf?.sandboxProfileId||'').trim();
   return !!(wf&&!wf.autoSelectSandbox&&id&&!bundleIsDefaultSandbox(id));
+}
+function bundleExportLoopSandbox(item){
+  return item?.type==='workflow'&&bundleExportLoopHasSandbox(bundleExportLoop(item.id));
+}
+// bundleExportNestedLoopSandbox reports whether a LOOP nested (sop nodes,
+// at any depth) in a selected LOOP has a fixed sandbox. With "include
+// dependencies" the server exports nested LOOPs and, with "include
+// sandbox", their sandboxes too (repo.collectBundleSources).
+function bundleExportNestedLoopSandbox(list){
+  const seen=new Set(),queue=[];
+  const visit=wf=>{for(const n of wf?.nodes||[]){const id=String(n?.type==='sop'&&n.sopWorkflowId||'').trim();if(id&&!seen.has(id)){seen.add(id);queue.push(id)}}};
+  for(const item of list)if(item?.type==='workflow'){seen.add(item.id);visit(bundleExportLoop(item.id))}
+  while(queue.length){
+    const wf=bundleExportLoop(queue.shift());
+    if(bundleExportLoopHasSandbox(wf))return true;
+    visit(wf);
+  }
+  return false;
 }
 function bundleFileName(items,bundle){
   const root=(bundle?.manifest?.assets||[]).find(a=>a.root);
@@ -53,8 +70,9 @@ async function openBundleExportDialog(items,opts={}){
     setConfirmIcon('info','download');
     const fields=document.createElement('fieldset');
     fields.className='bundle-export-options';
+    const sandboxOwn=list.some(bundleExportLoopSandbox),sandboxNested=bundleExportNestedLoopSandbox(list);
     fields.innerHTML=`<label><input type="checkbox" name="bundleIncludeDependencies" checked> <span>${escapeHTML(lfT('包含依赖','Include dependencies','Kèm phụ thuộc'))}</span></label><small>${escapeHTML(lfT('LOOP 的子 LOOP、节点角色，以及角色引用的规则、技能和 MCP','Nested LOOPs, node roles, and the rules, skills and MCP servers they use','LOOP con, vai trò của các bước, cùng quy tắc, skill và MCP mà vai trò dùng'))}</small>`
-      +(list.some(bundleExportLoopSandbox)?`<label><input type="checkbox" name="bundleIncludeSandbox"> <span>${escapeHTML(lfT('包含沙箱','Include sandbox','Kèm sandbox'))}</span></label><small>${escapeHTML(lfT('LOOP 固定使用的沙箱：Dockerfile 与构建文件，或环境变量（值不导出，导入时重新填写）','The fixed sandbox of the LOOP: its Dockerfile and build files, or its environment (values are not exported; enter them again on import)','Sandbox cố định của LOOP: Dockerfile và các tệp kèm theo, hoặc biến môi trường (giá trị không được xuất; nhập lại khi nhập gói)'))}</small>`:'');
+      +(sandboxOwn||sandboxNested?`<label><input type="checkbox" name="bundleIncludeSandbox"> <span>${escapeHTML(lfT('包含沙箱','Include sandbox','Kèm sandbox'))}</span></label><small>${escapeHTML(lfT('LOOP 固定使用的沙箱：Dockerfile 与构建文件，或环境变量（值不导出，导入时重新填写）','The fixed sandbox of the LOOP: its Dockerfile and build files, or its environment (values are not exported; enter them again on import)','Sandbox cố định của LOOP: Dockerfile và các tệp kèm theo, hoặc biến môi trường (giá trị không được xuất; nhập lại khi nhập gói)'))}${sandboxNested?' '+escapeHTML(lfT('子 LOOP 的沙箱需同时勾选「包含依赖」。','Sandboxes of nested LOOPs also need Include dependencies.','Sandbox của LOOP con cần chọn thêm Kèm phụ thuộc.')):''}</small>`:'');
     modal.querySelector('.confirm-modal-footer').before(fields);
     const box=fields.querySelector('input[name="bundleIncludeDependencies"]');
     const sandboxBox=fields.querySelector('input[name="bundleIncludeSandbox"]');

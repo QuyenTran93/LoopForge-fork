@@ -317,6 +317,10 @@ func TestBundleDockerfileEnvSecretScan(t *testing.T) {
 		{"after backslash comment", "FROM alpine\n# set the token \\\nENV API_TOKEN 9f8e7d6c5b4a3210\n"},
 		{"backslash comment inside continuation", "FROM alpine\nENV \\\n# the token \\\n  DB_PASSWORD 9f8e7d6c5b4a3210\n"},
 		{"onbuild", "FROM alpine\nONBUILD ENV API_TOKEN 9f8e7d6c5b4a3210\n"},
+		// Review 4d816afc F12: a value continued on the line after NAME=\.
+		{"value after NAME= continuation", "FROM alpine\nENV API_TOKEN=\\\n    9f8e7d6c5b4a3210\n"},
+		{"onbuild value after NAME= continuation", "FROM alpine\nONBUILD ENV SECRET_KEY=\\\n  9f8e7d6c5b4a3210\n"},
+		{"arg value after NAME= continuation", "FROM alpine\nARG DB_PASSWORD=\\\n  9f8e7d6c5b4a3210\n"},
 		// Review 4d816afc F15: a rejected first match does not hide a later
 		// literal on the same line.
 		{"prose then literal", "FROM alpine\nRUN echo token=required; echo password=9f8e7d6c5b4a3210\n"},
@@ -336,6 +340,7 @@ func TestBundleDockerfileEnvSecretScan(t *testing.T) {
 		"FROM alpine\nENV TOKEN_TTL_SECONDS 86400000\n",
 		"FROM alpine\nARG API_TOKEN\nENV API_TOKEN $API_TOKEN\n",
 		"FROM alpine\nENV \\\n  API_TOKEN \\\n  ${API_TOKEN}\n",
+		"FROM alpine\nENV API_TOKEN=\\\n  ${API_TOKEN}\n",
 		"FROM alpine\nRUN echo API_TOKEN 9f8e7d6c5b4a3210\n",
 		"FROM alpine\n# ENV API_TOKEN 9f8e7d6c5b4a3210 \\\nRUN true\n",
 		"FROM alpine\nRUN echo token=required password=alsorequired\n",

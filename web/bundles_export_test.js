@@ -264,6 +264,26 @@ const bundle = { formatVersion: 1, kind: 'loopforge.bundle', manifest: { assets:
     assert.doesNotMatch(env.calls.dialogs[0].html, /bundleIncludeSandbox/, id);
     assert.equal(env.calls.api[0][1].includeSandbox, undefined, id);
   }
+  // Review 4d816afc F16: a sandbox only on a nested LOOP (any depth) still
+  // offers "include sandbox", with a note that it needs dependencies.
+  const nested = [
+    { id: 'parent', name: 'Parent', nodes: [{ id: 'n1', type: 'sop', sopWorkflowId: 'mid' }] },
+    { id: 'mid', name: 'Mid', nodes: [{ id: 'n2', type: 'sop', sopWorkflowId: 'child' }, { id: 'n3', type: 'sop', sopWorkflowId: 'parent' }] },
+    { id: 'child', name: 'Child', sandboxProfileId: 'sb-docker' },
+    { id: 'plain', name: 'Plain', nodes: [{ id: 'n4', type: 'sop', sopWorkflowId: 'wf-default' }, { id: 'n5', type: 'agent', agentId: 'a' }] },
+  ].concat(loops);
+  env = setup({ lang: 'en', apiResult: bundle, workflows: nested, checkSandbox: true });
+  await env.context.openBundleExportDialog([{ type: 'workflow', id: 'parent' }]);
+  assert.match(env.calls.dialogs[0].html, /name="bundleIncludeSandbox"/);
+  assert.match(env.calls.dialogs[0].html, /Sandboxes of nested LOOPs also need Include dependencies\./);
+  assert.equal(env.calls.api[0][1].includeSandbox, true);
+  env = setup({ lang: 'en', apiResult: bundle, workflows: nested });
+  await env.context.openBundleExportDialog([{ type: 'workflow', id: 'wf-sb' }]);
+  assert.doesNotMatch(env.calls.dialogs[0].html, /nested LOOPs/, 'own sandbox only: no nested note');
+  env = setup({ apiResult: bundle, workflows: nested, checkSandbox: true });
+  await env.context.openBundleExportDialog([{ type: 'workflow', id: 'plain' }]);
+  assert.doesNotMatch(env.calls.dialogs[0].html, /bundleIncludeSandbox/, 'nested default sandbox only');
+  assert.equal(env.calls.api[0][1].includeSandbox, undefined);
   assert.equal(env.context.bundleTypeLabel('sandbox'), '沙箱');
   assert.equal(env.context.bundleIsDefaultSandbox(' Generic-Docker '), true);
 

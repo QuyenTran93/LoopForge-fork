@@ -58,8 +58,9 @@ type issueDispatchPlan struct {
 	execution    domain.TelemetryContext
 	// deferredTask is the deferred task this dispatch reruns; nil otherwise.
 	deferredTask *domain.Task
-	// epicParent is the parent epic of a child issue, whose epic branch is the
-	// base and MR target of every repository; nil for any other issue.
+	// epicParent is the parent epic of a child issue or a middle epic, whose
+	// epic branch is the base and MR target of every repository; nil for any
+	// other issue.
 	epicParent *domain.Issue
 }
 
@@ -190,28 +191,58 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 		return issueDispatchPlan{}, HTTPError{http.StatusBadRequest, err.Error()}
 	}
 	// A child issue of an epic starts from and targets the parent's epic
-	// branch, and never uses the scheduled integration branch.
+	// branch, and never uses the scheduled integration branch. A middle epic
+	// (a child with children) does the same while it continues its own epic
+	// branch, recorded as its work branch.
 	var epicParent *domain.Issue
 	var epicBranches map[string]string
-	if role, parent := issueEpicRole(d, issue); role == epicRoleChild {
+	role, parent := issueEpicRole(d, issue)
+	if role == epicRoleNone {
+		if err := orphanedMiddleEpic(d, branchSelection, boundRepositories); err != nil {
+			return issueDispatchPlan{}, err
+		}
+	}
+	if role == epicRoleMiddle {
+		if err := middleEpicParentFinished(d, branchSelection, parent, boundRepositories); err != nil {
+			return issueDispatchPlan{}, err
+		}
+	}
+	if role.onParentEpic() {
 		branches, err := parentEpicBranches(parent, boundRepositories)
 		if err != nil {
 			return issueDispatchPlan{}, err
 		}
+		if role == epicRoleMiddle {
+			if err := middleEpicBranchMissing(branchSelection, parent, boundRepositories, branches); err != nil {
+				return issueDispatchPlan{}, err
+			}
+		}
 		epicParent, epicBranches = &parent, branches
 	}
+	// An issue deferred before it gained children is an epic now: its
+	// recorded epic branch holds the children's merged work, so the rerun
+	// must not switch back to the branch the deferred run pushed.
+	deferredEpic := deferral != nil && deferredIssueIsEpic(d, issue, role)
 	var repositories []domain.RepositoryContext
 	for _, repo := range boundRepositories {
 		rc := repositoryRunContext(repo)
-		if selectedWorkBranch := branchSelection.WorkBranchForRepository(repo.ID); selectedWorkBranch != "" {
+		selectedWorkBranch := branchSelection.WorkBranchForRepository(repo.ID)
+		if selectedWorkBranch != "" {
 			rc.WorkBranch = selectedWorkBranch
 			rc.RequireExistingWorkBranch = true
 		}
 		// The deferred run already pushed this work branch: continue it.
 		if deferral != nil {
 			if branch := strings.TrimSpace(deferral.WorkBranches[repo.ID]); branch != "" {
-				rc.WorkBranch = branch
-				rc.RequireExistingWorkBranch = true
+				switch {
+				case deferredEpic && selectedWorkBranch != "" && branch != selectedWorkBranch:
+					return issueDispatchPlan{}, deferredEpicBranchConflict(issue, repo, selectedWorkBranch, branch)
+				case deferredEpic && selectedWorkBranch != "":
+					// Already the recorded epic branch.
+				default:
+					rc.WorkBranch = branch
+					rc.RequireExistingWorkBranch = true
+				}
 			}
 		}
 		if epicParent != nil {

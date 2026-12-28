@@ -282,6 +282,13 @@ func (h issuesHandlers) issues(c *gin.Context) {
 		} else if !h.requireProjectWriter(c, v.ProjectID) {
 			return
 		}
+		// Epic branch sources are recorded by the server when it creates an
+		// epic branch; a client cannot set them (they relax the reparent
+		// guard and decide whether an existing remote branch is recorded).
+		v.EpicBranchSources = nil
+		if found {
+			v.EpicBranchSources = existing.EpicBranchSources
+		}
 		// A client may pick the id of a new requirement; only an existing one
 		// takes attachments through its own attachment endpoint.
 		if (len(imageFiles) > 0 || len(attachmentFiles) > 0) && (found || (req.SyncTarget != "" && !strings.EqualFold(req.SyncTarget, "local"))) {
@@ -344,14 +351,33 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			return
 		}
 		var restoredEpicBranches []string
+		var clearedEpicBranches map[string]string
 		if found {
 			restoredEpicBranches = h.keepRecordedEpicBranches(&v, existing, req.ClearEpicBranches, epicBranchClearHintSave)
+			clearedEpicBranches = h.clearReparentedEpicBranches(&v, existing, req.ClearEpicBranches)
 		}
 		if !h.bindIssueRunner(c, &v, req.ExecutionRunnerID, existing, found) {
 			return
 		}
 		if found {
 			h.invalidateIssueClarifySessionOnRepositoryChange(&v, existing)
+		}
+		var reparentWarnings []string
+		var replacedEpicBranches map[string]string
+		if found {
+			warnings, err := h.guardEpicReparent(v, existing)
+			if err != nil {
+				respond(c, epicReparentRefusal(err))
+				return
+			}
+			reparentWarnings = warnings
+			if err := h.refuseClearedEpicBranchesOnRemote(c, existing, clearedEpicBranches); err != nil {
+				respond(c, err)
+				return
+			}
+			replacedEpicBranches = h.reparentReplacedBranches(v, existing)
+			reparentWarnings = append(reparentWarnings, h.nestedEpicsBelowWarning(existing, replacedEpicBranches)...)
+			h.reparentEpicBranchSources(&v, existing)
 		}
 		// Epic branch names are validated here, before any other write; the
 		// branches are only pushed and recorded once the issue is stored.
@@ -360,7 +386,8 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			respond(c, err)
 			return
 		}
-		epicPlan.warnings = append(restoredEpicBranches, epicPlan.warnings...)
+		markFreshEpicBranches(&epicPlan, clearedEpicBranches)
+		epicPlan.warnings = append(append(restoredEpicBranches, reparentWarnings...), epicPlan.warnings...)
 		if strings.EqualFold(req.SyncTarget, "tapd") && v.Kind == "" {
 			v.Kind = "requirement"
 		}
@@ -434,19 +461,32 @@ func (h issuesHandlers) issues(c *gin.Context) {
 				return
 			}
 		}
-		var invalid error
+		var invalid, stale error
 		err = h.repo.PutIssueWithRelations(v, images, attachments, func(v *domain.Issue, projectIssues []domain.Issue) error {
-			stored, found := domain.Issue{}, false
+			stored, storedFound := domain.Issue{}, false
 			for _, other := range projectIssues {
 				if other.ID == v.ID {
-					stored, found = other, true
+					stored, storedFound = other, true
 					break
 				}
 			}
-			applyIssueRelationEdit(v, req, stored, found)
+			// The reparent guard and the epic branch plan judged the issue
+			// read when the request started; a save that changed its parent,
+			// branches or epic branch sources since would let this one slip
+			// past the guard or overwrite what that save recorded.
+			if found && storedFound {
+				if stale = h.epicGuardStale(existing, stored); stale != nil {
+					return stale
+				}
+			}
+			applyIssueRelationEdit(v, req, stored, storedFound)
 			invalid = domain.ValidateIssueRelations(*v, projectIssues, locale.Request(c.Request))
 			return invalid
 		})
+		if stale != nil {
+			respond(c, stale)
+			return
+		}
 		if invalid != nil {
 			c.JSON(400, map[string]string{"error": invalid.Error()})
 			return
@@ -455,6 +495,10 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			respond(c, err)
 			return
 		}
+		// Nested epics cut from an epic branch this move replaced or cleared
+		// no longer count as cut from that name: it may be recut from the new
+		// base under the same name.
+		h.markNestedEpicBranchSourcesRecut(existing, replacedEpicBranches)
 		// Epic branches are recorded before any urgent dispatch, so a
 		// dispatched child already sees its parent's epic branch.
 		saveWarnings := h.applyEpicBranches(c, epicPlan, v.ID)

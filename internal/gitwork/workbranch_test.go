@@ -345,14 +345,23 @@ func TestEnsureRemoteBranch(t *testing.T) {
 		t.Fatalf("existing epic branch moved to %s", got)
 	}
 
-	if created, err := EnsureRemoteBranch(ctx, remote, "feature/epic-8", "missing"); err == nil || created {
-		t.Fatalf("missing source branch = %v, %v; want error", created, err)
+	if created, err := EnsureRemoteBranch(ctx, remote, "feature/epic-8", "missing"); err == nil || created || !errors.Is(err, ErrSourceBranchMissing) {
+		t.Fatalf("missing source branch = %v, %v; want ErrSourceBranchMissing", created, err)
 	}
 	if out := runGitTestCmd(t, remote, "for-each-ref", "refs/heads/feature/epic-8"); strings.TrimSpace(out) != "" {
 		t.Fatalf("failed creation left a ref: %q", out)
 	}
 	if _, err := EnsureRemoteBranch(ctx, remote, "-bad", "main"); err == nil {
 		t.Fatal("invalid branch name must be rejected")
+	}
+	if found, err := RemoteBranchExists(ctx, remote, "feature/epic-7"); err != nil || !found {
+		t.Fatalf("RemoteBranchExists(existing) = %v, %v", found, err)
+	}
+	if found, err := RemoteBranchExists(ctx, remote, "feature/epic-8"); err != nil || found {
+		t.Fatalf("RemoteBranchExists(missing) = %v, %v", found, err)
+	}
+	if _, err := RemoteBranchExists(ctx, remote, "-bad"); err == nil {
+		t.Fatal("RemoteBranchExists must reject an invalid branch name")
 	}
 
 	// A server that supports partial fetch serves the blob-less fetch; the

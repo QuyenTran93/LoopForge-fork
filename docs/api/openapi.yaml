@@ -2455,6 +2455,7 @@ paths:
     post:
       tags: [Issues]
       operationId: createIssue
+      description: Saves like PUT /api/issues (an existing id updates the issue). With AGENTFLOW_EPIC_BRANCHES enabled, a middle epic (an issue with children that is itself a child) cuts its epic branch from its parent's epic branch, never from the main branch; when the parent has no usable epic branch for a repository (missing, shared, or the parent is finished) that branch is skipped and reported in warnings while the rest of the save is stored.
       requestBody:
         $ref: "#/components/requestBodies/Issue"
       responses:
@@ -2464,9 +2465,16 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: "AGENTFLOW_EPIC_BRANCHES enabled: the save changes the parent of an epic (or detaches it) while it keeps an epic branch it already records (any branch while it has children, or a branch named like its own epic branch; finished epics included), cut from the epic branch of a parent that still exists and whose work has not reached the main branch (`Issue #N already records the epic branch … cut from the epic branch of parent issue #M; changing its parent would …`). Merge that branch into the parent's epic branch if needed and delete it on the remote, then save with clearEpicBranches: true (branch fields may be omitted; a new epic branch is cut from the new base) or record a different branch. A clearEpicBranches move is also refused while a cleared branch still exists on the remote or the remote cannot be checked (`Issue #N cannot clear the epic branch …`); only branches named like the epic's own epic branch are checked, a cleared manually named branch may stay on the remote, and a save during which the issue changed is refused (`Issue #N changed while its epic branches were checked on the remote …`). When the parent was deleted or moved to another project, moving the epic under another epic is refused (`The parent issue of #N no longer exists …`), while clearing the parent is stored with a warning. Top-level epics (unless their kept branch is recorded in epicBranchSources as cut from a former parent's epic branch, e.g. after the parent was deleted), epics whose kept branch the platform cut from the main branch (see epicBranchSources; a top-level epic moved under a parent records its kept branches as cut from the main branch, so it can be moved back), epics whose parent is delivered (marked delivered with its delivery MRs really merged, one merged MR per repository when the MRs name their repositories or the epic spans more than one repository (an MR that names no repository only counts for an epic bound to a single repository), and the same for every ancestor; a nested epic's MR merged into its own parent's epic branch counts as integrated) and nested epics moved to the ancestor whose epic branch already holds their parent's merged (or integrated) work move without a 409; an open or missing delivery MR, or a top-level epic's integrated MR, does not count as delivered. A detach allowed because the parent's work is delivered records the kept branch as cut from the main branch. The refusal of an epic move that keeps its branch carries `code: epic_branch_reparent`, on which the web issue form offers to resend the save with clearEpicBranches: true. A save is also refused when another save changed the issue's parent, branches or epic branch sources after it was read (`Issue #N was changed by another save meanwhile …`): reload it and save again."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     put:
       tags: [Issues]
       operationId: upsertIssue
+      description: With AGENTFLOW_EPIC_BRANCHES enabled, a middle epic (an issue with children that is itself a child) cuts its epic branch from its parent's epic branch, never from the main branch; when the parent has no usable epic branch for a repository (missing, shared, or the parent is finished) that branch is skipped and reported in warnings while the rest of the save is stored.
       requestBody:
         $ref: "#/components/requestBodies/Issue"
       responses:
@@ -2476,6 +2484,12 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: "AGENTFLOW_EPIC_BRANCHES enabled: the save changes the parent of an epic (or detaches it) while it keeps an epic branch it already records (any branch while it has children, or a branch named like its own epic branch; finished epics included), cut from the epic branch of a parent that still exists and whose work has not reached the main branch (`Issue #N already records the epic branch … cut from the epic branch of parent issue #M; changing its parent would …`). Merge that branch into the parent's epic branch if needed and delete it on the remote, then save with clearEpicBranches: true (branch fields may be omitted; a new epic branch is cut from the new base) or record a different branch. A clearEpicBranches move is also refused while a cleared branch still exists on the remote or the remote cannot be checked (`Issue #N cannot clear the epic branch …`); only branches named like the epic's own epic branch are checked, a cleared manually named branch may stay on the remote, and a save during which the issue changed is refused (`Issue #N changed while its epic branches were checked on the remote …`). When the parent was deleted or moved to another project, moving the epic under another epic is refused (`The parent issue of #N no longer exists …`), while clearing the parent is stored with a warning. Top-level epics (unless their kept branch is recorded in epicBranchSources as cut from a former parent's epic branch, e.g. after the parent was deleted), epics whose kept branch the platform cut from the main branch (see epicBranchSources; a top-level epic moved under a parent records its kept branches as cut from the main branch, so it can be moved back), epics whose parent is delivered (marked delivered with its delivery MRs really merged, one merged MR per repository when the MRs name their repositories or the epic spans more than one repository (an MR that names no repository only counts for an epic bound to a single repository), and the same for every ancestor; a nested epic's MR merged into its own parent's epic branch counts as integrated) and nested epics moved to the ancestor whose epic branch already holds their parent's merged (or integrated) work move without a 409; an open or missing delivery MR, or a top-level epic's integrated MR, does not count as delivered. A detach allowed because the parent's work is delivered records the kept branch as cut from the main branch. The refusal of an epic move that keeps its branch carries `code: epic_branch_reparent`, on which the web issue form offers to resend the save with clearEpicBranches: true. A save is also refused when another save changed the issue's parent, branches or epic branch sources after it was read (`Issue #N was changed by another save meanwhile …`): reload it and save again."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /api/issues/import-tapd:
     post:
       tags: [Issues]
@@ -2742,6 +2756,7 @@ paths:
     post:
       tags: [Issues, Tasks]
       operationId: dispatchIssue
+      description: "With AGENTFLOW_EPIC_BRANCHES enabled, a child (or middle epic) is refused with 409 when its parent has no usable epic branch or is finished; a middle epic under a finished parent is told to detach it once the parent's work reached the main branch (its delivery MRs and every ancestor's are merged, one per repository when they name their repositories or the epic spans more than one repository), otherwise to merge its epic branch if needed and delete it before moving it. An epic with children whose parent was deleted or moved to another project while it keeps its recorded epic branch (generated or manually named), or such an issue whose children were all removed while it keeps a branch named like its own epic branch or recorded as cut from another epic's branch, is refused with 409 (`The parent issue of #N no longer exists, but #N keeps the epic branch …`) until it is saved without a parent. The deferred rerun of an issue that gained children while it was deferred keeps its recorded epic branch; when the deferred run's work branch differs it is refused with 409 (`Issue #N has children now and records the epic branch … but its deferred LOOP pushed the work branch …`): merge that branch into the epic branch if needed, then rerun the LOOP explicitly."
       requestBody:
         content:
           application/json:
@@ -5737,7 +5752,7 @@ components:
                   warnings:
                     type: array
                     items: {type: string}
-                    description: Non-fatal save warnings, present only when non-empty. With AGENTFLOW_EPIC_BRANCHES enabled they name each repository whose epic branch could not be created, verified or recorded, was owned by another issue, already existed, or was kept because the request left it blank.
+                    description: Non-fatal save warnings, present only when non-empty. With AGENTFLOW_EPIC_BRANCHES enabled they name each repository whose epic branch could not be created, verified or recorded (including a missing source branch), was owned by another issue, already existed, was kept because the request left it blank, was skipped because a middle epic's parent has no usable epic branch for it, or was not recorded because the issue moved or its parent's epic branch changed while it was being created; a move that clears (clearEpicBranches) or replaces the epic branch also names the nested epics below that still record branches cut from the old epic branch. A middle epic branch that already exists on the remote is only recorded when the platform created it for this issue from the same parent epic branch (see epicBranchSources; the source is stored as pending before the push, so a concurrent save or a retry after a failed record recognises it); otherwise it is reported and not recorded. A move that clears or replaces an epic branch also marks the nested epics' recorded sources naming the old branch as cut from a recut parent epic branch (a fixed marker, never a branch name).
     Workflow:
       description: Workflow definition
       content:
@@ -6202,6 +6217,9 @@ components:
       properties:
         error:
           type: string
+        code:
+          type: string
+          description: Optional machine-readable error code, e.g. epic_branch_reparent on a refused epic move.
     RewindCandidate:
       type: object
       required: [nodeId, name, resets]
@@ -6747,6 +6765,16 @@ components:
           type: object
           additionalProperties: {type: string}
           description: Existing work branches keyed by bound repository ID; overrides baseBranch. Empty or unlisted branches create new branches. Omitted preserves selections for retained repositories on edits; an empty object clears all selections, except recorded epic branches, which need clearEpicBranches.
+        epicBranchSources:
+          type: object
+          readOnly: true
+          description: Server-managed (ignored on writes). Keyed by repository ID, the epic branch the platform created for this issue (branch) and the branch it was cut from (from; the parent's epic branch name, empty for the repository's main branch, or the fixed marker "a deleted former parent's epic branch" when an epic whose kept branch had no recorded source was detached from a deleted parent; that marker is not a branch name and keeps the branch guarded like one cut from another epic's branch; a pending entry may likewise hold the marker "an epic branch two saves tried to cut from different sources" when two saves raced to create the branch from different sources, so no save claims that branch if it already exists on the remote). Sources are reset to the main branch per repository; leaving a parent whose work reached the main branch only on some repositories resets only those repositories' entries. An entry applies only while repositoryBranches still records that branch. It lets a kept branch cut from the main branch move freely and decides whether an existing remote middle epic branch may be recorded.
+          additionalProperties:
+            type: object
+            properties:
+              branch: {type: string}
+              from: {type: string, description: "Branch the epic branch was cut from: the parent's epic branch, empty for the repository's main branch, or the marker \"a deleted former parent's epic branch\" (not a branch name) when that source is a deleted former parent's epic branch and is unknown."}
+              pending: {type: boolean, description: 'Stored before the platform pushes the branch (it did not exist yet); it lets a concurrent save or a retry after a failed record recognise the branch, and becomes final once the branch is recorded. A pending entry does not relax the reparent guard.'}
         latestTaskId:
           type: string
         automationState:

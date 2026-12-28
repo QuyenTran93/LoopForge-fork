@@ -54,6 +54,9 @@ type deps struct {
 	webhookAttempts *webhookRateLimiter
 	// ensureRemoteBranch creates epic branches on issue save; tests stub it.
 	ensureRemoteBranch ensureRemoteBranchFunc
+	// remoteBranchExists checks an epic branch on the remote before a save
+	// that moves an epic clears it; tests stub it.
+	remoteBranchExists remoteBranchExistsFunc
 	// epicBranchesEnabled turns epic branch creation and protection on issue
 	// save on (AGENTFLOW_EPIC_BRANCHES); see epicBranchesEnvVar.
 	epicBranchesEnabled bool
@@ -176,6 +179,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 		}
 		e.ConfigureKnowledge(knowledgeExec)
 		d.ensureRemoteBranch = e.EnsureRemoteBranch
+		d.remoteBranchExists = e.RemoteBranchExists
 		d.epicBranchesEnabled = epicBranchesEnabledFromEnv(os.Getenv)
 	}
 	api := &Server{

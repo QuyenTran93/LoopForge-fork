@@ -66,6 +66,10 @@ func TestGitHubImportPreservesLocalWorkAndMergeChecksConfirmation(t *testing.T) 
 	}
 	issue.Description = "Locally clarified requirement"
 	issue.Status = "in_progress"
+	// The platform's requirement breakdown is local: a re-sync keeps it.
+	issue.ParentID = "local-parent"
+	issue.DependsOn = []string{"local-dep"}
+	issue.AutoDispatch = true
 	if err := st.PutIssue(issue); err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +78,9 @@ func TestGitHubImportPreservesLocalWorkAndMergeChecksConfirmation(t *testing.T) 
 	}
 	if got, _ := st.Issue(issue.ID); got.Description != issue.Description || got.Status != "in_progress" {
 		t.Fatalf("local work overwritten: %+v", got)
+	}
+	if got, _ := st.Issue(issue.ID); got.ParentID != "local-parent" || len(got.DependsOn) != 1 || got.DependsOn[0] != "local-dep" || !got.AutoDispatch {
+		t.Fatalf("re-sync dropped the requirement breakdown: parent=%q dependsOn=%v autoDispatch=%v", got.ParentID, got.DependsOn, got.AutoDispatch)
 	}
 	if _, err := s.EnsureAndMergeBranchMR(r.GongfengProjectID, "feature/work", "main", "Title", ""); err == nil {
 		t.Fatal("HTTP success without merged=true was reported as merged")

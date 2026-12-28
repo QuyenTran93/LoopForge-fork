@@ -42,6 +42,11 @@ type Issue struct {
 	// RepositoryBranches selects existing work branches by repository ID. When
 	// provided, it replaces BaseBranch; an unlisted repository creates a new branch.
 	RepositoryBranches map[string]string `json:"repositoryBranches,omitempty"`
+	// EpicBranchSources records, by repository ID, the branch each epic
+	// branch the platform created for this issue was cut from. It is managed
+	// by the server only (clients cannot set it) and an entry only applies
+	// while the issue still records the same branch for that repository.
+	EpicBranchSources map[string]EpicBranchSource `json:"epicBranchSources,omitempty"`
 	// ExecutionRunnerID runs this requirement's LOOPs on a project-shared
 	// machine, ahead of step and role bindings. Empty follows them.
 	ExecutionRunnerID string `json:"executionRunnerId,omitempty"`
@@ -81,6 +86,73 @@ type Issue struct {
 	CompletedAt time.Time `json:"completedAt,omitempty"`
 	// Operations is the requirement's own audit trail: create, edit, close, reopen, dispatch.
 	Operations []IssueOperation `json:"operations,omitempty"`
+}
+
+// EpicBranchSource is the branch an epic branch was cut from: From is the
+// parent's epic branch for a middle epic, or "" for the repository's default
+// branch.
+//
+// Pending marks a source stored before the platform pushes the branch, once
+// it checked that the branch did not exist yet: a save that pushes the branch
+// but fails to record it (or a concurrent save of the same branch) then still
+// recognises the branch as the platform's own. A pending source becomes final
+// when the branch is recorded.
+type EpicBranchSource struct {
+	Branch  string `json:"branch"`
+	From    string `json:"from,omitempty"`
+	Pending bool   `json:"pending,omitempty"`
+}
+
+// EpicBranchFromFormerParent is the EpicBranchSource.From recorded for an
+// epic branch of unknown source kept by an epic detached from a parent that
+// no longer exists: it may have been cut from that parent's epic branch, which
+// is gone, so it counts as cut from another epic's branch (it is not a valid
+// branch name, so it never matches a real source).
+const EpicBranchFromFormerParent = "a deleted former parent's epic branch"
+
+// EpicBranchFromRecutParent is the EpicBranchSource.From recorded for a
+// nested epic branch cut from a parent's epic branch that a move of that
+// parent (or an epic above it) replaced or cleared, so the parent may recut it
+// under the same name from a new base: the nested branch holds the old base's
+// work. Like EpicBranchFromFormerParent it never matches a real source, so the
+// nested epic never claims that branch as cut from the recut one, or as a
+// top-level branch cut from the default branch once it is detached.
+const EpicBranchFromRecutParent = "a parent epic branch that was recut since"
+
+// EpicBranchFromContested is the pending EpicBranchSource.From stored when two
+// saves tried to create the same epic branch from different sources: either
+// may have pushed it, so its source is unknown. Like EpicBranchFromFormerParent
+// it never matches a real source, so no later save claims an existing branch
+// of that name; it is replaced once a save creates and records the branch.
+const EpicBranchFromContested = "an epic branch two saves tried to cut from different sources"
+
+// EpicBranchSourceFor returns the branch the epic branch named branch was cut
+// from on repositoryID ("" for the default branch), and whether that source is
+// known: it is only known when the platform created that same branch for this
+// issue and recorded it (a pending source does not count).
+func (i Issue) EpicBranchSourceFor(repositoryID, branch string) (string, bool) {
+	from, pending, ok := i.epicBranchSource(repositoryID, branch)
+	if !ok || pending {
+		return "", false
+	}
+	return from, true
+}
+
+// EpicBranchIntentFor is EpicBranchSourceFor that also accepts a pending
+// source: the platform created, or was about to create, the branch named
+// branch from the returned source when it did not exist yet.
+func (i Issue) EpicBranchIntentFor(repositoryID, branch string) (string, bool) {
+	from, _, ok := i.epicBranchSource(repositoryID, branch)
+	return from, ok
+}
+
+func (i Issue) epicBranchSource(repositoryID, branch string) (from string, pending, ok bool) {
+	branch = strings.TrimSpace(branch)
+	source, found := i.EpicBranchSources[strings.TrimSpace(repositoryID)]
+	if !found || branch == "" || strings.TrimSpace(source.Branch) != branch {
+		return "", false, false
+	}
+	return strings.TrimSpace(source.From), source.Pending, true
 }
 
 func (i Issue) Completed() bool {

@@ -685,14 +685,16 @@ var originTemplates = map[string]string{
 }
 
 // shortRunDeliveryLinks collects PR/MR URLs from node outputs for Discord/IM
-// succeeded updates. Empty when none are present.
+// succeeded updates. Empty when none are present. Child MRs listed in an
+// epic run prompt are skipped: they belong to the child issues, not the epic.
 func shortRunDeliveryLinks(run domain.Run) string {
 	seen := map[string]struct{}{}
 	var urls []string
+	childMRs := domain.EpicChildMRKeys(run.Input)
 	add := func(text string) {
 		for _, ref := range domain.ParseGongfengMRs(text) {
 			u := strings.TrimSpace(ref.URL)
-			if u == "" {
+			if u == "" || domain.IsEpicChildMR(childMRs, ref.Project, ref.IID) {
 				continue
 			}
 			if _, ok := seen[u]; ok {

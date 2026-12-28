@@ -3,6 +3,7 @@ package httpapi
 import (
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 
 	"agentflow/internal/domain"
@@ -318,4 +319,98 @@ func epicRepositoryName(repository domain.Repository) string {
 		return name
 	}
 	return repository.ID
+}
+
+// maxEpicChildrenListed bounds the child lines of an epic run prompt.
+const maxEpicChildrenListed = 50
+
+// maxEpicChildTitleRunes bounds one child title in an epic run prompt.
+const maxEpicChildTitleRunes = 200
+
+// epicChildren returns the non-cancelled children of issue in its project,
+// ordered by number, when issue is an epic (it has children) and
+// AGENTFLOW_EPIC_BRANCHES is enabled; nil otherwise.
+func epicChildren(d *deps, issue domain.Issue) []domain.Issue {
+	if !d.epicBranchesEnabled || strings.TrimSpace(issue.ID) == "" {
+		return nil
+	}
+	var out []domain.Issue
+	for _, child := range d.repo.ProjectIssues(issue.ProjectID) {
+		if child.ID == issue.ID || strings.TrimSpace(child.ParentID) != issue.ID {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(child.Status), "cancelled") {
+			continue
+		}
+		out = append(out, child)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Number != out[j].Number {
+			return out[i].Number < out[j].Number
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// epicChildrenSection is the epic run prompt block listing each child with
+// its status and delivery MRs (URL and state), so the agent can describe the
+// epic MR. It is empty without children.
+func epicChildrenSection(children []domain.Issue) string {
+	if len(children) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\n" + domain.EpicChildrenPromptHeading)
+	for i, child := range children {
+		if i == maxEpicChildrenListed {
+			fmt.Fprintf(&b, "\n- ... and %d more child issues", len(children)-maxEpicChildrenListed)
+			break
+		}
+		status := epicPromptText(child.Status, 0)
+		if status == "" {
+			status = "unknown"
+		}
+		fmt.Fprintf(&b, "\n- #%d %s [status: %s]%s", child.Number, epicPromptText(child.Title, maxEpicChildTitleRunes), status, epicChildMRs(child))
+	}
+	return b.String()
+}
+
+// epicChildMRs renders a child's delivery MRs as " — MR: <url> (<state>)",
+// each prefixed with the repository when known, or " — no MR"
+// (domain.EpicChildMRsMarker / domain.EpicChildNoMR, which
+// domain.EpicChildMRKeys parses back).
+func epicChildMRs(child domain.Issue) string {
+	var parts []string
+	for _, mr := range child.DeliveryMRList() {
+		url := epicPromptText(mr.URL, 0)
+		if url == "" {
+			continue
+		}
+		state := epicPromptText(mr.State, 0)
+		if state == "" {
+			state = "unknown"
+		}
+		part := fmt.Sprintf("%s (%s)", url, state)
+		if repository := epicPromptText(mr.Repository, 0); repository != "" {
+			part = repository + ": " + part
+		}
+		parts = append(parts, part)
+	}
+	if len(parts) == 0 {
+		return domain.EpicChildNoMR
+	}
+	return domain.EpicChildMRsMarker + strings.Join(parts, "; ")
+}
+
+// epicPromptText folds text onto one line (any whitespace run becomes one
+// space) and, when limit > 0, cuts it to limit runes.
+func epicPromptText(text string, limit int) string {
+	text = strings.Join(strings.Fields(text), " ")
+	if limit > 0 {
+		if runes := []rune(text); len(runes) > limit {
+			text = string(runes[:limit]) + "…"
+		}
+	}
+	return text
 }

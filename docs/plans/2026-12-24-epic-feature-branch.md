@@ -65,11 +65,11 @@ Out of scope / non-goals: **any platform auto-merge** (no change to `integrateSc
 - A1. The child/parent LOOP is the standard implement LOOP with review + merge-check + merge + verify-merged nodes. A custom LOOP without merge nodes makes the child `done` with an open MR into the epic; that is the LOOP owner's choice and is documented, not enforced.
 - A2. The parent prompt asks the agent to create or update the epic MR targeting `DefaultBranch` — this is already the wording of the existing "existing work branch … create or update its MR targeting {BaseBranch}" line.
 - A3. Remote unreachable from the control plane at save time (for example SSH reachable only from the runner): the save still succeeds with a `warnings` entry, nothing is recorded, a later child dispatch returns the FR4 409; saving again retries.
-- A4. Nested epics, a list of child MRs in the parent prompt, and a new MR label are **not** done in this round (D3–D5 backlog).
+- A4. Nested epics and a new MR label are **not** done in this round (D3, D5 backlog). The child MR list in the parent prompt (D4) was approved later (Q2 = yes) and is implemented in QuyenTran93/LoopForge-fork#73.
 
 ### Open questions (owner)
 - Q1 (D3): nested epics: should a middle epic's branch be cut from, and merged into, the grandparent's epic branch?
-- Q2 (D4): should the parent prompt list every child MR (URL + state from `child.DeliveryMRs`)?
+- Q2 (D4): should the parent prompt list every child MR (URL + state from `child.DeliveryMRs`)? **Decided (2026-12-28): yes** — implemented in QuyenTran93/LoopForge-fork#73.
 - Q3 (D5): should child → epic MRs get their own label (for example "Merged to epic") instead of "integrated"?
 
 ## Decisions (2026-12-24)
@@ -91,7 +91,7 @@ Out of scope / non-goals: **any platform auto-merge** (no change to `integrateSc
   - `engine`: `Engine.EnsureRemoteBranch(ctx, userID, repo, branch, from)` wraps the credential context (reuses `gitContextForRepository`); `prepareRepository` error wording only. The integration flow, gates and lifecycle are **not** touched.
   - `httpapi`: `issues.go` save hook (`ensureEpicBranches`) and `planIssueDispatch` child/parent branching + prompt line.
 - **Contracts**: no new REST endpoint, no new field on `Issue` or `RepositoryContext`. The issue save response may carry an additive `warnings: []string` (A3) — old clients ignore it. Errors: 400 for an invalid epic branch name or a child manual work branch equal to the epic branch (FR7); 409 for a child dispatch without an epic branch (FR4, exact message from the brief).
-- **Evolution**: stable: the name format and storage in `RepositoryBranches`. May change in v2: nested epics (D3), the parent prompt listing child MRs (D4), the label (D5), moving branch creation to a background job.
+- **Evolution**: stable: the name format and storage in `RepositoryBranches`. May change in v2: nested epics (D3), the label (D5), moving branch creation to a background job.
 - **Reuse**: `normalizeIssueRepositoryBranches`, `issueSharedBranch`, `ValidNewWorkBranchName`, `WorkBranchForRepository`, `gitContextForRepository`, `repositoryBaseBranch`, `verifyRunMRs`, the implement LOOP's merge nodes.
 - **Clean code & debt policy**: no copy of branch logic; the child/parent decision lives in one helper (`issueEpicRole`). Allowed debt: epic branch creation runs synchronously in the save request with a timeout (≤ 15 s per repo); repayment trigger: p95 save latency on epics > 3 s → background job.
 - **Risks & mitigations**:
@@ -108,7 +108,7 @@ Out of scope / non-goals: **any platform auto-merge** (no change to `integrateSc
 | D1 | Create and record the epic branch when an issue is saved | M | todo | — | — | — |
 | D2 | Dispatch child/parent on the epic branch, clear error when it is gone, gates on the epic branch, docs | M | todo | — | — | D1 |
 | D3 | Nested epics (a middle epic cut from and merged into the grandparent epic) | M | backlog | needs owner decision (Q1) | — | D2 |
-| D4 | Parent prompt lists child MRs (URL + state) | M | backlog | needs owner decision (Q2), assumption not confirmed | — | D2 |
+| D4 | Parent prompt lists child MRs (URL + state) | M | done | — (Q2 decided: yes; implemented in QuyenTran93/LoopForge-fork#73) | — | D2 |
 | D5 | Separate MR label for child → epic merges ("Merged to epic") | M | backlog | needs owner decision (Q3); the brief keeps `ClassifyMRDeliveryState` unchanged | — | D2 |
 
 Split D1/D2: together ≈ 1000–1100 lines; D1 adds a save-time remote side effect (new git helper + credential wrapper + save hook, `httpapi/issues.go` + `gitwork` + `engine/epic_branch.go`) that deserves its own review, while D2 changes run behaviour (`httpapi/dispatch.go` + `engine/repository_workspace.go` + docs). Rollout order is mandatory: D2's 409 would block every child until D1 records epic branches. Files do not overlap.
@@ -186,7 +186,7 @@ Split D1/D2: together ≈ 1000–1100 lines; D1 adds a save-time remote side eff
 - Out of scope: everything in D1/D2.
 
 ### D4 — Parent prompt lists child MRs
-- Status: backlog — needs owner decision (Q2; the assumption was not confirmed in the last round)
+- Status: done — owner decided Q2 = yes (2026-12-28); implemented in MR QuyenTran93/LoopForge-fork#73 (child list with MR URL + state in the parent prompt; child MRs quoted by an epic run are not attributed to the epic).
 - Goal: the parent run prompt lists each child (number, title, status) with its `DeliveryMRs` URL and state, so the agent can write the epic MR description.
 - AC (draft): the parent prompt contains one line per non-cancelled child with its MR URL and state; with no MR it shows "no MR".
 - Files: `internal/httpapi/dispatch.go`, `internal/httpapi/dispatch_epic.go`, tests. Deps: D2. Size: M (merge with D3 if both are approved). Lane: backend.

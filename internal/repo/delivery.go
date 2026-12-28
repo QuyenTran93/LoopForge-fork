@@ -780,6 +780,7 @@ func (r *DeliveryRepo) DiscoverMRDeliveryStatesFromArtifacts() error {
 	}
 	var rows []struct {
 		ExecutionContext string `gorm:"column:execution_context"`
+		Input            string `gorm:"column:input"`
 		Name             string `gorm:"column:name"`
 		NodeID           string `gorm:"column:node_id"`
 		Content          string `gorm:"column:content"`
@@ -787,7 +788,7 @@ func (r *DeliveryRepo) DiscoverMRDeliveryStatesFromArtifacts() error {
 	if err := r.DB.Table("run_artifacts").
 		Joins("JOIN runs r ON r.id = "+runIDJoin).
 		Where("run_artifacts.content LIKE ? AND (run_artifacts.name IN ('mr-body','e2e-report','closeout') OR run_artifacts.node_id='mr' OR run_artifacts.name LIKE '%mr%') AND run_artifacts.name NOT LIKE '%patch%' AND run_artifacts.name NOT LIKE '%diff%'", "%merge_requests/%").
-		Select("r.execution_context AS execution_context, run_artifacts.name AS name, run_artifacts.node_id AS node_id, run_artifacts.content AS content").
+		Select("r.execution_context AS execution_context, r.input AS input, run_artifacts.name AS name, run_artifacts.node_id AS node_id, run_artifacts.content AS content").
 		Find(&rows).Error; err != nil {
 		return err
 	}
@@ -805,7 +806,12 @@ func (r *DeliveryRepo) DiscoverMRDeliveryStatesFromArtifacts() error {
 			continue
 		}
 		issueID := issueIDFromExecutionContext(row.ExecutionContext)
+		// An epic run quotes its children's MRs; they stay linked to the children.
+		childMRs := domain.EpicChildMRKeys(row.Input)
 		for _, ref := range domain.ParseGongfengMRs(row.Content) {
+			if domain.IsEpicChildMR(childMRs, ref.Project, ref.IID) {
+				continue
+			}
 			key := ref.Project + "#" + fmt.Sprintf("%d", ref.IID)
 			if cur, exists := seen[key]; exists && (cur.pri > pri || (cur.pri == pri && len(cur.url) >= len(ref.URL))) {
 				continue
@@ -1189,9 +1195,12 @@ func (r *DeliveryRepo) buildDeliveries(filter domain.AnalyticsFilter, now time.T
 			acc.item.IssueID = issueID
 		}
 		acc.runs = append(acc.runs, run)
-		text := mrText[run.ID]
-		if text == "" {
-			text = runMRText(run)
+		// mrTextsByRun already resolved this run with its artifacts and prompt
+		// (epic child MRs skipped); an empty result is final. Recompute only for
+		// runs it did not cover, and never without the prompt.
+		text, resolved := mrText[run.ID]
+		if !resolved {
+			text = runMRText(r.withEpicChildPrompt(run))
 		}
 		acc.addMRsFromText(text, run.CreatedAt, 40)
 	}
@@ -1489,12 +1498,18 @@ func (r *DeliveryRepo) mrTextsByRun(runs []domain.Run) map[string]string {
 		Select("run_id", "name", "path", "node_id", "content").Order("created_at, id").Find(&rows).Error; err != nil {
 		return out
 	}
+	inputs := epicChildPromptInputs(r.DB, ids)
 	for _, row := range rows {
 		run := byID[row.RunID]
 		run.Artifacts = append(run.Artifacts, domain.Artifact{Name: row.Name, Path: row.Path, NodeID: row.NodeID, Content: row.Content})
 		byID[row.RunID] = run
 	}
 	for id, run := range byID {
+		// Summaries carry a truncated prompt (SUBSTR(input, 1, 500)); the full
+		// prompt always wins so the epic-children block is complete.
+		if input, ok := inputs[id]; ok {
+			run.Input = input
+		}
 		out[id] = runMRText(run)
 	}
 	return out

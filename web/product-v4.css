@@ -717,6 +717,9 @@ html[data-theme="dark"] .status.paused{color:var(--amber)}
   margin-right:0;
   box-sizing:border-box;
 }
+/* 标题右侧的「导入资产包」与「新建角色」保持一行，说明文字收缩 */
+#agentsView .page-heading>.heading-actions{flex:none}
+#agentsView .page-heading>div:first-child{min-width:0}
 #agentsView .catalog-toolbar{
   padding:0;
   min-height:36px;

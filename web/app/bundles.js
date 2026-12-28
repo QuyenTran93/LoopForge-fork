@@ -188,13 +188,18 @@ function bundleImportStatus(status){
   };
   return map[status]||['neutral',status||'—','circle'];
 }
+// Status lines are body-colour text; the tone is carried by the glyph only
+// (amber or green text on white is below 4.5:1).
+function bundleImportNoteGlyph(icon){
+  return `<svg class="agent-icon harness-icon bundle-import-note-glyph" data-icon="${icon}" width="14" height="14" aria-hidden="true" focusable="false"></svg>`;
+}
 function bundleImportBadgeHTML(status){
   const [tone,label,glyph]=bundleImportStatus(status);
   return `<span class="hui-badge" data-size="sm" data-tone="${tone}" data-status="${escapeHTML(status||'')}"><span class="hui-badge-glyph"><svg class="agent-icon harness-icon" data-icon="${glyph}" width="12" height="12" aria-hidden="true" focusable="false"></svg></span><span class="hui-badge-label">${escapeHTML(label)}</span></span>`;
 }
 // Messages for import errors, in the page language; raw server text is only
 // shown where the server names a field or asset (never for 5xx).
-function bundleImportErrorMessage(err){
+function bundleImportErrorMessage(err,{preview=false}={}){
   const msg=String(err?.message||'');
   if(err?.status===413&&err.code!=='bundle_limit_exceeded')return lfT('资产包超过 64 MiB 上限，无法导入。','The bundle exceeds the 64 MiB limit and cannot be imported.','Gói vượt quá giới hạn 64 MiB nên không thể nhập.');
   switch(err?.code){
@@ -209,11 +214,12 @@ function bundleImportErrorMessage(err){
     case 'bundle_import_invalid':return lfT(`有资产未通过保存校验，未写入任何资产：${msg}`,`An asset failed validation; nothing was imported: ${msg}`,`Một tài sản không qua kiểm tra khi lưu; chưa có gì được nhập: ${msg}`);
     case 'bundle_import_busy':return lfT('服务器正在处理其他导入，请稍后重试。','The server is busy with other imports. Try again in a moment.','Máy chủ đang bận xử lý lượt nhập khác. Hãy thử lại sau ít phút.');
     case 'bundle_conflict':return lfT(`资产包里有重复的资产：${msg}`,`The bundle has duplicate assets: ${msg}`,`Gói có tài sản bị trùng: ${msg}`);
-    case 'bundle_import_failed':return bundleImportServerErrorMessage();
-    default:return err?.status>=500||!msg?bundleImportServerErrorMessage():msg;
+    case 'bundle_import_failed':return bundleImportServerErrorMessage(preview);
+    default:return err?.status>=500||!msg?bundleImportServerErrorMessage(preview):msg;
   }
 }
-function bundleImportServerErrorMessage(){
+function bundleImportServerErrorMessage(preview=false){
+  if(preview)return lfT('服务器错误，无法检查资产包。请重试，或稍后再试。','Could not check the bundle because of a server error. Retry, or try again later.','Không kiểm tra được gói do lỗi máy chủ. Hãy thử lại ngay hoặc thử lại sau.');
   return lfT('服务器错误，无法导入资产包。请稍后重试或联系管理员。','Could not import the bundle because of a server error. Try again later or contact an administrator.','Không nhập được gói do lỗi máy chủ. Hãy thử lại sau hoặc báo quản trị viên.');
 }
 function bundleImportProjects(){
@@ -249,11 +255,87 @@ function openBundleImportWizard({defaultType}={}){
   };
   form.innerHTML=bundleImportShellHTML();
   bindBundleImportShell(form);
+  bundleImport.focusStep=true;
   renderBundleImport();
   modal.classList.add('open');
-  setTimeout(()=>form.querySelector('.hui-upload-pick,#bundleImportFile')?.focus(),0);
+  bundleImportSetBackgroundInert(true);
   return bundleImport;
 }
+// While the wizard is open the page behind it is inert, so Tab and screen
+// readers stay in the dialog. Other modals (afConfirm), the toast stack and
+// Harness panels mounted on <body> (Selector, date, tooltip) stay usable.
+let bundleImportInerted=[];
+function bundleImportSetBackgroundInert(on){
+  bundleImportInerted.forEach(el=>{el.inert=false});
+  bundleImportInerted=[];
+  document.removeEventListener('focusin',bundleImportFocusGuard,true);
+  if(!on)return;
+  // The modal may sit inside the app shell: walk up from it to <body> and
+  // make the siblings at each level inert, never an ancestor of the modal.
+  const modal=$('#bundleImportModal');
+  for(let node=modal;node&&node.parentElement&&node!==document.body;node=node.parentElement){
+    for(const el of [...node.parentElement.children]){
+      if(el===node||el.inert||/^(SCRIPT|STYLE|LINK|TEMPLATE)$/.test(el.tagName)||el.id==='toastContainer'||el.classList?.contains('modal')||/\bhui-/.test(String(el.className||'')))continue;
+      el.inert=true;
+      bundleImportInerted.push(el);
+    }
+  }
+  document.addEventListener('focusin',bundleImportFocusGuard,true);
+}
+function bundleImportFocusGuard(event){
+  const target=event.target;
+  if(!bundleImport||!target?.closest||target.closest('#bundleImportModal,.modal.open,.hui-select-panel,.hui-date-panel,.hui-tooltip,#toastContainer'))return;
+  bundleImportFocusStep();
+}
+// Focusable, visible controls inside root, in document order.
+function bundleImportFocusables(root){
+  return [...(root?.querySelectorAll('a[href],button,input,select,textarea,[tabindex]:not([tabindex="-1"])')||[])].filter(el=>!el.disabled&&!el.closest('[hidden]')&&el.tabIndex!==-1&&!el.classList?.contains('hui-upload-native')&&!el.classList?.contains('hui-select-native')&&el.getClientRects?.().length);
+}
+// Where keyboard focus goes when a step is shown or the focused control was
+// replaced: the file picker, the Import / Close button on the last steps,
+// else the first control of the pane, else Next, else the pane itself.
+function bundleImportFocusStep(){
+  const s=bundleImport,form=$('#bundleImportForm');if(!s||!form)return;
+  const pane=form.querySelector(`[data-bundle-step="${s.step}"]`);
+  const visible=el=>el&&!el.hidden&&!el.disabled;
+  let target=null;
+  if(s.step==='file')target=form.querySelector('.hui-upload-pick')||form.querySelector('#bundleImportFile');
+  else if(s.step==='confirm'){const commit=form.querySelector('[data-bundle-import-commit]');target=visible(commit)?commit:null}
+  else if(s.step==='done')target=form.querySelector('[data-bundle-import-cancel]');
+  if(!target&&s.error)target=form.querySelector('[data-bundle-import-retry]');
+  if(!target)target=bundleImportFocusables(pane)[0];
+  if(!target){const next=form.querySelector('[data-bundle-import-next]');target=visible(next)?next:null}
+  if(!target&&pane){pane.setAttribute('tabindex','-1');target=pane}
+  target?.focus?.({preventScroll:false});
+}
+// Runs after a render (and after Harness Selector enhanced new selects):
+// puts focus back on the decision the user just changed, or on the step's
+// first control when the step changed or the focused control is gone.
+function bundleImportRestoreFocus(){
+  const s=bundleImport,form=$('#bundleImportForm');if(!s||!form)return;
+  const key=s.focusKey;s.focusKey=null;
+  const stepChanged=s.focusStep;s.focusStep=false;
+  if(key){
+    const sel=key.kind==='rename'?'[data-bundle-rename]':'[data-bundle-decision]';
+    const el=[...form.querySelectorAll(sel)].find(x=>(key.kind==='rename'?x.dataset.bundleRename:x.dataset.bundleDecision)===key.key);
+    if(el){
+      el.focus();
+      // A new rename suggestion: caret after it, ready to edit the suffix.
+      if(key.kind==='rename'&&typeof el.setSelectionRange==='function'){const n=el.value.length;el.setSelectionRange(n,n)}
+      return;
+    }
+  }
+  // A re-render replaced the control that had focus: focus its new copy.
+  const id=s.focusId;s.focusId='';
+  const lost=!document.activeElement||document.activeElement===document.body||!document.activeElement.isConnected;
+  if(!stepChanged&&id&&lost){
+    const el=document.getElementById(id);
+    if(el&&!el.closest('[hidden]')){el.focus();return}
+  }
+  const active=document.activeElement;
+  if(stepChanged||!active||active===document.body||!active.isConnected||(!form.contains(active)&&!active.closest?.('.modal.open,.hui-select-panel,.hui-date-panel')))bundleImportFocusStep();
+}
+function bundleImportQueueFocus(){setTimeout(bundleImportRestoreFocus,0)}
 function bundleImportShellHTML(){
   const steps=BUNDLE_IMPORT_STEPS.map((step,i)=>`<li data-bundle-step-tab="${step}"><i>${i+1}</i><span>${escapeHTML(bundleImportStepLabel(step))}</span></li>`).join('');
   const tx1=lfT('导入资产包','Import bundle','Nhập gói tài sản');
@@ -284,15 +366,20 @@ function bindBundleImportShell(form){
   input.onchange=()=>bundleImportReadFile(input.files?.[0]);
   form.onkeydown=event=>bundleImportTrapFocus(event,form);
   form.onchange=event=>bundleImportFieldChange(event.target);
-  form.oninput=event=>{if(event.target.matches?.('[data-bundle-rename],[data-bundle-secret]'))bundleImportFieldChange(event.target)};
+  form.oninput=event=>{if(!event.isComposing&&event.target.matches?.('[data-bundle-rename],[data-bundle-secret]'))bundleImportFieldChange(event.target)};
+  // IME (e.g. Vietnamese Telex): no preview while a word is being composed;
+  // the finished word is handled on compositionend.
+  form.oncompositionstart=()=>{if(bundleImport)bundleImport.composing=true};
+  form.oncompositionend=event=>{if(!bundleImport)return;bundleImport.composing=false;if(event.target.matches?.('[data-bundle-rename],[data-bundle-secret]'))bundleImportFieldChange(event.target)};
 }
 function bundleImportTrapFocus(event,form){
   if(event.key!=='Tab')return;
-  const items=[...form.querySelectorAll('a[href],button,input,select,textarea,[tabindex]:not([tabindex="-1"])')].filter(el=>!el.disabled&&!el.closest('[hidden]')&&el.tabIndex!==-1&&el.getClientRects?.().length);
+  const items=bundleImportFocusables(form);
   if(!items.length)return;
-  const first=items[0],last=items[items.length-1];
-  if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus()}
-  else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus()}
+  const first=items[0],last=items[items.length-1],active=document.activeElement;
+  if(!form.contains(active)){event.preventDefault();(event.shiftKey?last:first).focus();return}
+  if(event.shiftKey&&active===first){event.preventDefault();last.focus()}
+  else if(!event.shiftKey&&active===last){event.preventDefault();first.focus()}
 }
 function bundleImportBusy(){return !!(bundleImport&&(bundleImport.text&&!bundleImport.result))}
 // Closing drops everything, typed secrets included; a loaded file asks first.
@@ -303,6 +390,7 @@ async function closeBundleImportWizard({force=false}={}){
   const opener=bundleImport.opener;
   clearTimeout(bundleImport.timer);
   bundleImport=null;
+  bundleImportSetBackgroundInert(false);
   const modal=$('#bundleImportModal'),form=$('#bundleImportForm');
   modal?.classList.remove('open');
   if(form)form.innerHTML='';
@@ -315,17 +403,19 @@ async function bundleImportReadFile(file){
   s.fileName=file.name||'';
   if(file.size>BUNDLE_IMPORT_MAX_BYTES){
     s.fileError=bundleImportErrorMessage({code:'bundle_too_large',status:413});
+    s.focusStep=true;
     return renderBundleImport();
   }
   let text='';
   try{text=typeof file.text==='function'?await file.text():await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result||''));r.onerror=()=>reject(r.error);r.readAsText(file)})}
-  catch{s.fileError=lfT('无法读取该文件。','The file could not be read.','Không đọc được tệp.');return renderBundleImport()}
+  catch{s.fileError=lfT('无法读取该文件。','The file could not be read.','Không đọc được tệp.');s.focusStep=true;return renderBundleImport()}
   if(bundleImport!==s)return;
   text=text.replace(/^\uFEFF/,'');
   let parsed=null;
   try{parsed=JSON.parse(text)}catch{}
   if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)){
     s.fileError=lfT('文件不是有效的 JSON，请选择导出的 .loopforge-bundle.json 文件。','The file is not valid JSON. Choose an exported .loopforge-bundle.json file.','Tệp không phải JSON hợp lệ. Hãy chọn tệp .loopforge-bundle.json đã xuất.');
+    s.focusStep=true;
     return renderBundleImport();
   }
   s.text=text;s.parsed=parsed;
@@ -392,7 +482,7 @@ async function bundleImportPreview(){
     if(bundleImport!==s||seq!==s.seq)return null;
     s.loading=false;
     if(BUNDLE_IMPORT_FILE_ERRORS.has(err.code)||err.status===413){
-      s.fileError=bundleImportErrorMessage(err);s.text='';s.parsed=null;s.plan=null;s.step='file';s.error=null;
+      s.fileError=bundleImportErrorMessage(err);s.text='';s.parsed=null;s.plan=null;s.step='file';s.error=null;s.focusStep=true;
     }else s.error=err;
     renderBundleImport();
     return null;
@@ -418,7 +508,7 @@ function bundleImportVisibleSteps(){
 function bundleImportCanLeave(step){
   const s=bundleImport;
   if(step==='file')return !!s.text;
-  if(step==='target')return !!s.target.projectId&&!bundleImportTargetErrors().length;
+  if(step==='target')return !!s.target.projectId&&!bundleImportTargetErrors().length&&!(s.error&&!s.plan);
   if(step==='preview')return !!s.plan?.ok&&!s.loading&&!s.error;
   return true;
 }
@@ -434,10 +524,9 @@ async function bundleImportGo(delta){
   const next=steps[Math.max(0,Math.min(steps.length-1,i+delta))];
   if(!next||next===s.step)return;
   s.step=next;
+  s.focusStep=true;
   if(s.step==='target'&&!s.plan&&!s.loading)scheduleBundleImportPreview(0);
   renderBundleImport();
-  const pane=$(`#bundleImportForm [data-bundle-step="${next}"]`);
-  setTimeout(()=>pane?.querySelector('input:not([type=hidden]),select,button')?.focus?.(),0);
 }
 function bundleImportFieldChange(el){
   const s=bundleImport;if(!s||!el)return;
@@ -450,8 +539,10 @@ function bundleImportFieldChange(el){
     const key=el.dataset.bundleDecision,action=el.value,item=(s.plan?.items||[]).find(x=>bundleImportKey(x)===key);
     if(!action)delete s.decisions[key];
     else s.decisions[key]={action,newId:action==='rename'?(s.decisions[key]?.newId||`${item?.id||key.split('/').slice(1).join('/')}-copy`):undefined};
+    // The Selector panel had focus; put it back on this row (the new-ID
+    // input for a rename) instead of letting it fall to <body>.
+    s.focusKey={kind:action==='rename'?'rename':'decision',key};
     renderBundleImport();
-    if(action==='rename')setTimeout(()=>[...document.querySelectorAll('#bundleImportForm [data-bundle-rename]')].find(x=>x.dataset.bundleRename===key)?.focus(),0);
     return scheduleBundleImportPreview();
   }
   if(el.dataset?.bundleRename!=null){
@@ -461,7 +552,9 @@ function bundleImportFieldChange(el){
     const empty=!el.value.trim();
     el.setAttribute('aria-invalid',String(empty));
     if(err){err.hidden=!empty;err.textContent=empty?lfT('请输入新 ID','Enter a new ID','Hãy nhập ID mới'):''}
-    if(empty){s.loading=false;s.plan&&(s.plan.ok=false);renderBundleImportProgress();return}
+    // The stale "→ old-id" target no longer applies to an empty ID.
+    const row=el.closest?.('tr');row?.querySelector('.bundle-import-target')?.toggleAttribute?.('hidden',empty);
+    if(empty){clearTimeout(s.timer);s.loading=false;s.plan&&(s.plan.ok=false);renderBundleImportProgress();return}
     return scheduleBundleImportPreview();
   }
   if(el.dataset?.bundleSecret!=null){
@@ -473,6 +566,13 @@ function bundleImportFieldChange(el){
 
 function renderBundleImport(){
   const s=bundleImport,form=$('#bundleImportForm');if(!s||!form)return;
+  // Remember which control had focus (a Harness Selector trigger stands for
+  // the <select> before it) so it can be focused again after the re-render.
+  const active=document.activeElement;
+  if(active&&form.contains(active)){
+    const owner=active.id?active:(active.previousElementSibling?.tagName==='SELECT'?active.previousElementSibling:null);
+    if(owner?.id)s.focusId=owner.id;
+  }
   const steps=bundleImportVisibleSteps(),done=s.step==='done';
   form.querySelectorAll('[data-bundle-step]').forEach(pane=>{pane.hidden=pane.dataset.bundleStep!==s.step});
   const index=steps.indexOf(s.step);
@@ -481,6 +581,8 @@ function renderBundleImport(){
     tab.classList.toggle('is-active',step===s.step);
     tab.classList.toggle('is-done',done||(i>=0&&i<index));
     tab.classList.toggle('is-skipped',i<0);
+    // Numbers follow the steps actually shown, like the footer's "N of M".
+    const num=tab.querySelector('i');if(num)num.textContent=i<0?'–':String(i+1);
     if(step===s.step)tab.setAttribute('aria-current','step');else tab.removeAttribute('aria-current');
   });
   form.querySelector('.bundle-import-steps').hidden=done;
@@ -502,6 +604,7 @@ function renderBundleImport(){
   commit.setAttribute('aria-busy',String(!!s.committing));
   renderBundleImportProgress();
   window.AgentFlowHarnessIcons?.hydrate?.(form);
+  bundleImportQueueFocus();
 }
 function renderBundleImportProgress(){
   const s=bundleImport,form=$('#bundleImportForm');if(!s||!form)return;
@@ -518,8 +621,13 @@ function renderBundleImportProgress(){
     const show=!!s.error&&s.step!=='file'&&s.step!=='done';
     alert.hidden=!show;
     if(show){
-      alert.innerHTML=`<svg class="agent-icon harness-icon" data-icon="alert" width="14" height="14" aria-hidden="true" focusable="false"></svg><span data-i18n-data>${escapeHTML(bundleImportErrorMessage(s.error))}</span><button type="button" class="button small" data-bundle-import-retry>${escapeHTML(lfT('重试','Retry','Thử lại'))}</button>`;
-      alert.querySelector('[data-bundle-import-retry]').onclick=()=>{s.error=null;renderBundleImportProgress();bundleImportPreview()};
+      alert.innerHTML=`<svg class="agent-icon harness-icon" data-icon="alert" width="14" height="14" aria-hidden="true" focusable="false"></svg><span data-i18n-data>${escapeHTML(bundleImportErrorMessage(s.error,{preview:s.errorFrom!=='commit'}))}</span><button type="button" class="button small" data-bundle-import-retry>${escapeHTML(lfT('重试','Retry','Thử lại'))}</button>`;
+      // Retry repeats what failed: the import on Confirm, else the preview.
+      alert.querySelector('[data-bundle-import-retry]').onclick=()=>{
+        const commit=s.step==='confirm'&&s.errorFrom==='commit';
+        s.error=null;s.errorFrom='';s.focusStep=true;renderBundleImportProgress();
+        if(commit)bundleImportCommit();else bundleImportPreview();
+      };
     }
   }
 }
@@ -538,7 +646,7 @@ function renderBundleImportFile(form){
     const counts={};assets.forEach(a=>{counts[a.type]=(counts[a.type]||0)+1});
     const parts=Object.entries(counts).map(([type,n])=>`${bundleTypeLabel(type)} ${n}`).join(' · ');
     const tx7=lfT('未列出资产','No assets listed','Không liệt kê tài sản');
-    summary.innerHTML=`<svg class="agent-icon harness-icon" data-icon="doc" width="14" height="14" aria-hidden="true" focusable="false"></svg><b title="${escapeHTML(s.fileName)}">${escapeHTML(s.fileName)}</b><span>${escapeHTML(parts||tx7)}</span>`;
+    summary.innerHTML=`<svg class="agent-icon harness-icon" data-icon="doc" width="14" height="14" aria-hidden="true" focusable="false"></svg><span>${escapeHTML(parts||tx7)}</span>`;
   }
 }
 function renderBundleImportTarget(form){
@@ -583,8 +691,8 @@ function renderBundleImportPreview(form){
   const tx21=lfT(`${blocked} 项无法导入（见原因）`,`${blocked} assets cannot be imported (see reasons)`,`${blocked} mục không nhập được (xem lý do)`);
   const tx22=lfT('暂时无法导入。','Cannot import yet.','Chưa thể nhập.');
   const summary=s.plan.ok
-    ?`<p class="bundle-import-note is-ok">${escapeHTML(tx19)}</p>`
-    :`<p class="bundle-import-note is-blocked" role="status">${escapeHTML([undecided?tx20:'',blocked?tx21:''].filter(Boolean).join('；')||tx22)}</p>`;
+    ?`<p class="bundle-import-note is-ok">${bundleImportNoteGlyph('check')}<span>${escapeHTML(tx19)}</span></p>`
+    :`<p class="bundle-import-note is-blocked" role="status">${bundleImportNoteGlyph('warning')}<span>${escapeHTML([undecided?tx20:'',blocked?tx21:''].filter(Boolean).join('；')||tx22)}</span></p>`;
   const rows=items.map(item=>{
     const key=bundleImportKey(item),dec=s.decidable[key],decision=s.decisions[key]||{};
     let control='';
@@ -601,23 +709,54 @@ function renderBundleImportPreview(form){
     }
     const reasons=(item.reasons||[]).length?`<ul class="bundle-import-reasons" data-i18n-data>${item.reasons.map(r=>`<li>${escapeHTML(r)}</li>`).join('')}</ul>`:'';
     const target=item.targetId&&item.targetId!==item.id?`<small class="bundle-import-target" data-i18n-data>→ ${escapeHTML(item.targetId)}</small>`:'';
-    return `<tr data-bundle-item="${escapeHTML(key)}" data-status="${escapeHTML(item.status)}"><td>${escapeHTML(bundleTypeLabel(item.type))}</td><td class="bundle-import-id" data-i18n-data><code title="${escapeHTML(item.id)}">${escapeHTML(item.id)}</code>${target}</td><td class="bundle-import-name" data-i18n-data><span title="${escapeHTML(item.name||'')}">${escapeHTML(item.name||'—')}</span></td><td>${bundleImportBadgeHTML(item.status)}${reasons}</td><td class="bundle-import-action">${control}</td></tr>`;
+    const sig=dec?`${dec.reserved?'r':'d'}:${decision.action||''}`:'';
+    return `<tr data-bundle-item="${escapeHTML(key)}" data-bundle-control="${escapeHTML(sig)}" data-status="${escapeHTML(item.status)}"><td>${escapeHTML(bundleTypeLabel(item.type))}</td><td class="bundle-import-id" data-i18n-data><code>${escapeHTML(item.id)}</code>${target}</td><td class="bundle-import-name" data-i18n-data><span>${escapeHTML(item.name||'—')}</span></td><td>${bundleImportBadgeHTML(item.status)}${reasons}</td><td class="bundle-import-action">${control}</td></tr>`;
   }).join('');
   const warnings=(s.plan.warnings||[]).length?`<div class="bundle-import-warnings"><b>${escapeHTML(lfT('提示','Warnings','Cảnh báo'))}</b><ul data-i18n-data>${s.plan.warnings.map(w=>`<li>${escapeHTML(w)}</li>`).join('')}</ul></div>`:'';
-  const focusKey=document.activeElement?.dataset?.bundleDecision||document.activeElement?.dataset?.bundleRename;
-  const focusKind=document.activeElement?.dataset?.bundleRename!=null?'rename':'decision';
   const tx25=lfT('类型','Type','Loại');
   const tx26=lfT('名称','Name','Tên');
   const tx27=lfT('状态','Status','Trạng thái');
   const tx28=lfT('处理','Action','Xử lý');
   const tx29=lfT('资产包里没有资产。','The bundle has no assets.','Gói không có tài sản.');
-  pane.innerHTML=`${summary}<div class="bundle-import-table-wrap"><table class="bundle-import-table"><thead><tr><th scope="col">${escapeHTML(tx25)}</th><th scope="col">ID</th><th scope="col">${escapeHTML(tx26)}</th><th scope="col">${escapeHTML(tx27)}</th><th scope="col">${escapeHTML(tx28)}</th></tr></thead><tbody>${rows||`<tr><td colspan="5" class="bundle-import-empty">${escapeHTML(tx29)}</td></tr>`}</tbody></table></div>${warnings}`;
-  // Keep keyboard focus on the control the user was using across re-renders.
-  if(focusKey){
-    const sel=focusKind==='rename'?'[data-bundle-rename]':'[data-bundle-decision]';
-    const el=[...pane.querySelectorAll(sel)].find(x=>(focusKind==='rename'?x.dataset.bundleRename:x.dataset.bundleDecision)===focusKey);
-    if(el){el.focus();if(focusKind==='rename'&&typeof el.setSelectionRange==='function'){const n=el.value.length;el.setSelectionRange(n,n)}}
-  }
+  const html=`${summary}<div class="bundle-import-table-wrap"><table class="bundle-import-table"><thead><tr><th scope="col">${escapeHTML(tx25)}</th><th scope="col">ID</th><th scope="col">${escapeHTML(tx26)}</th><th scope="col">${escapeHTML(tx27)}</th><th scope="col">${escapeHTML(tx28)}</th></tr></thead><tbody>${rows||`<tr><td colspan="5" class="bundle-import-empty">${escapeHTML(tx29)}</td></tr>`}</tbody></table></div>${warnings}`;
+  if(!bundleImportPatchPreview(pane,html))pane.innerHTML=html;
+}
+// A preview answer while the user edits a decision must not rebuild the
+// control they are using (the rename input would lose its caret and IME
+// composition). Rows whose decision control is unchanged keep their action
+// cell and only get the new type/ID/name/status cells; other rows, the
+// status line and warnings are replaced. Returns false when the table is not
+// there yet (first render), so the caller writes the whole pane.
+function bundleImportPatchPreview(pane,html){
+  const oldBody=pane.querySelector('.bundle-import-table tbody');
+  if(!oldBody)return false;
+  const tmp=document.createElement('div');
+  tmp.innerHTML=html;
+  const newBody=tmp.querySelector('.bundle-import-table tbody');
+  if(!newBody)return false;
+  const oldRows=new Map([...oldBody.children].filter(tr=>tr.dataset?.bundleItem!=null).map(tr=>[tr.dataset.bundleItem,tr]));
+  const keep=[];
+  [...newBody.children].forEach(tr=>{
+    const old=oldRows.get(tr.dataset?.bundleItem);
+    if(old&&old.dataset.bundleControl===tr.dataset.bundleControl){
+      const oldCells=[...old.children],newCells=[...tr.children];
+      newCells.forEach((td,c)=>{if(!td.classList.contains('bundle-import-action')&&oldCells[c]){oldCells[c].after(td);oldCells[c].remove()}});
+      old.setAttribute('data-status',tr.getAttribute('data-status')||'');
+      keep.push(old);oldRows.delete(old.dataset.bundleItem);
+    }else keep.push(tr);
+  });
+  // Insert in order without moving a kept row that is already in place
+  // (moving the focused row would blur it).
+  oldRows.forEach(tr=>tr.remove());
+  [...oldBody.children].forEach(tr=>{if(!keep.includes(tr))tr.remove()});
+  keep.forEach((tr,i)=>{const at=oldBody.children[i];if(at!==tr){if(at)oldBody.insertBefore(tr,at);else oldBody.appendChild(tr)}});
+  // Status line and warnings around the table.
+  const wrap=pane.querySelector('.bundle-import-table-wrap');
+  [...pane.children].forEach(el=>{if(el!==wrap)el.remove()});
+  const newWrap=tmp.querySelector('.bundle-import-table-wrap');
+  const parts=[...tmp.children],at=parts.indexOf(newWrap);
+  parts.forEach((el,i)=>{if(i<at)pane.insertBefore(el,wrap);else if(i>at)pane.appendChild(el)});
+  return true;
 }
 function renderBundleImportSecrets(form){
   const s=bundleImport,pane=form.querySelector('[data-bundle-step="secrets"]'),secrets=s.plan?.secrets||[];
@@ -625,7 +764,7 @@ function renderBundleImportSecrets(form){
   const tx30=lfT('导出时不会带上密钥。在这里填写，或留空并在导入后配置。密钥只随本次导入发送，不会保存在浏览器里。','Secrets are never exported. Enter them here, or leave them empty and configure them after the import. They are only sent with this import and not kept in the browser.','Bí mật không bao giờ được xuất. Hãy nhập ở đây, hoặc để trống và cấu hình sau khi nhập. Chúng chỉ được gửi cùng lượt nhập này và không lưu trong trình duyệt.');
   pane.innerHTML=`<p class="bundle-import-help">${escapeHTML(tx30)}</p><ul class="bundle-import-secrets">${secrets.map((secret,i)=>{
     const id=`bundleSecret-${i}`,value=s.secrets[secret.ref]||'';
-    return `<li><label class="bundle-import-label" for="${id}"><span>${escapeHTML(bundleTypeLabel(secret.assetType))}</span> <code data-i18n-data>${escapeHTML(secret.assetId)}</code> · <code data-i18n-data>${escapeHTML(secret.field)}</code> · <code data-i18n-data>${escapeHTML(secret.name)}</code></label>${secret.hint?`<p class="bundle-import-help" data-i18n-data>${escapeHTML(secret.hint)}</p>`:''}<input id="${id}" class="input hui-input" type="password" data-bundle-secret="${escapeHTML(secret.ref)}" value="${escapeHTML(value)}" autocomplete="new-password" spellcheck="false" aria-describedby="${id}-note"><p id="${id}-note" class="bundle-import-help bundle-import-secret-note"${value?' hidden':''}>${escapeHTML(later)}</p></li>`;
+    return `<li><label class="bundle-import-label" for="${id}"><span>${escapeHTML(bundleTypeLabel(secret.assetType))}</span> <code data-i18n-data>${escapeHTML(secret.assetId)}</code> · <code data-i18n-data>${escapeHTML(secret.field)}</code> · <code data-i18n-data>${escapeHTML(secret.name)}</code></label>${secret.hint?`<p id="${id}-hint" class="bundle-import-help" data-i18n-data>${escapeHTML(secret.hint)}</p>`:''}<input id="${id}" class="input hui-input" type="password" data-bundle-secret="${escapeHTML(secret.ref)}" value="${escapeHTML(value)}" autocomplete="new-password" spellcheck="false" aria-describedby="${secret.hint?`${id}-hint `:''}${id}-note"><p id="${id}-note" class="bundle-import-help bundle-import-secret-note"${value?' hidden':''}>${escapeHTML(later)}</p></li>`;
   }).join('')}</ul>`;
 }
 function bundleImportCountsHTML(counts){
@@ -645,7 +784,23 @@ function renderBundleImportConfirm(form){
   const tx37=lfT(`${secrets.length-empty} 个已填写，${empty} 个导入后需重新配置`,`${secrets.length-empty} entered, ${empty} to configure later`,`${secrets.length-empty} đã nhập, ${empty} cần cấu hình lại sau`);
   const tx38=lfT('全部已填写','All entered','Đã nhập tất cả');
   const tx39=lfT('覆盖会替换现有资产，旧内容保存在版本历史中。','Overwriting replaces existing assets; the old content is kept in the revision history.','Ghi đè sẽ thay thế tài sản hiện có; nội dung cũ được giữ trong lịch sử phiên bản.');
-  pane.innerHTML=`<dl class="bundle-import-summary"><dt>${escapeHTML(tx31)}</dt><dd data-i18n-data><span title="${escapeHTML(s.fileName)}">${escapeHTML(s.fileName)}</span></dd><dt>${escapeHTML(tx32)}</dt><dd data-i18n-data>${escapeHTML(project?.name||s.target.projectId)}</dd><dt>${escapeHTML(tx33)}</dt><dd>${escapeHTML(s.target.shared?tx34:tx35)}</dd>${secrets.length?`<dt>${escapeHTML(tx36)}</dt><dd>${escapeHTML(empty?tx37:tx38)}</dd>`:''}</dl><ul class="bundle-import-counts">${bundleImportCountsHTML([['create',count('create')],['overwrite',count('overwrite')],['rename',count('rename')],['skip',count('skip')]])}</ul>${count('overwrite')?`<p class="bundle-import-note is-blocked">${escapeHTML(tx39)}</p>`:''}`;
+  pane.innerHTML=`<dl class="bundle-import-summary"><dt>${escapeHTML(tx31)}</dt><dd data-i18n-data>${escapeHTML(s.fileName)}</dd><dt>${escapeHTML(tx32)}</dt><dd data-i18n-data>${escapeHTML(project?.name||s.target.projectId)}</dd><dt>${escapeHTML(tx33)}</dt><dd>${escapeHTML(s.target.shared?tx34:tx35)}</dd>${bundleImportConfirmTargetHTML()}${secrets.length?`<dt>${escapeHTML(tx36)}</dt><dd>${escapeHTML(empty?tx37:tx38)}</dd>`:''}</dl><ul class="bundle-import-counts">${bundleImportCountsHTML([['create',count('create')],['overwrite',count('overwrite')],['rename',count('rename')],['skip',count('skip')]])}</ul>${count('overwrite')?`<p class="bundle-import-note is-blocked">${bundleImportNoteGlyph('warning')}<span>${escapeHTML(tx39)}</span></p>`:''}`;
+}
+// MCP scope and LOOP sandbox, only when the bundle has those types.
+function bundleImportConfirmTargetHTML(){
+  const s=bundleImport,types=bundleImportTypes();let html='';
+  const tx42=lfT('MCP 范围','MCP scope','Phạm vi MCP');
+  const tx43=lfT('个人（仅自己可见）','Personal (only you)','Cá nhân (chỉ mình bạn)');
+  const tx44=lfT('本项目','This project','Dự án này');
+  const tx45=lfT('由 Agent 选择','Let Agent choose','Để Agent tự chọn');
+  const tx46=lfT('LOOP 运行沙箱','LOOP sandbox','Sandbox chạy LOOP');
+  if(types.has('mcp'))html+=`<dt>${escapeHTML(tx42)}</dt><dd>${escapeHTML(s.target.mcpScope==='personal'?tx43:tx44)}</dd>`;
+  if(types.has('workflow')){
+    const sb=s.target.sandbox===BUNDLE_AUTO_SANDBOX?null:(state.data?.sandboxes||[]).find(x=>x.id===s.target.sandbox);
+    const label=sb?(typeof sopSandboxLabel==='function'?sopSandboxLabel(sb):(sb.name||sb.id)):s.target.sandbox===BUNDLE_AUTO_SANDBOX?tx45:s.target.sandbox;
+    html+=`<dt>${escapeHTML(tx46)}</dt><dd${sb?' data-i18n-data':''}>${escapeHTML(label)}</dd>`;
+  }
+  return html;
 }
 function bundleImportRequirementLink(req){
   if(req.kind==='mcpCredential'||(req.assetType==='mcp'&&req.kind==='secret'))return {view:'mcp',label:lfT('打开 MCP','Open MCP','Mở MCP')};
@@ -683,7 +838,7 @@ async function bundleImportCommit(){
     s.committing=false;s.result=result;s.secrets={};
     toast(bundleImportResultSummary(result),'ok',BUNDLE_ERROR_TOAST_MS);
     refreshAfterBundleImport(result);
-    if((result.requirements||[]).length){s.step='done';renderBundleImport();setTimeout(()=>$('#bundleImportForm [data-bundle-import-cancel]')?.focus(),0)}
+    if((result.requirements||[]).length){s.step='done';s.focusStep=true;renderBundleImport()}
     else closeBundleImportWizard({force:true});
     return result;
   }catch(err){
@@ -691,11 +846,11 @@ async function bundleImportCommit(){
     s.committing=false;
     if(err.code==='bundle_import_blocked'&&err.body?.plan){
       bundleImportApplyPlan(err.body.plan);
-      s.step='preview';
+      s.step='preview';s.focusStep=true;
       toast(bundleImportErrorMessage(err),'err',BUNDLE_ERROR_TOAST_MS);
     }else if(BUNDLE_IMPORT_FILE_ERRORS.has(err.code)||err.status===413){
-      s.fileError=bundleImportErrorMessage(err);s.text='';s.parsed=null;s.plan=null;s.step='file';
-    }else s.error=err;
+      s.fileError=bundleImportErrorMessage(err);s.text='';s.parsed=null;s.plan=null;s.step='file';s.focusStep=true;
+    }else{s.error=err;s.errorFrom='commit'}
     renderBundleImport();
     return null;
   }

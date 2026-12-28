@@ -119,7 +119,8 @@ const conflictPlan = {
 
   await t.w.bundleImportReadFile(t.file('\uFEFF' + RAW));
   assert.equal(t.q('#bundleImportFileError').hidden, true);
-  assert.match(t.q('#bundleImportFileSummary').textContent, /main\.loopforge-bundle\.json/);
+  // The file name is listed by hui-upload; the summary only counts assets.
+  assert.equal(t.q('#bundleImportFileSummary').textContent, 'LOOP 1 · Vai trò 1 · MCP 1');
   assert.equal(t.q('[data-bundle-import-next]').disabled, false);
 
   // ---- Step 2: destination; preview is asked with the verbatim bundle ----
@@ -327,7 +328,8 @@ const conflictPlan = {
   await t.flush(0);
   const alert = t.q('.bundle-import-alert');
   assert.equal(alert.hidden, false);
-  assert.equal(alert.querySelector('span').textContent, 'Could not import the bundle because of a server error. Try again later or contact an administrator.');
+  assert.equal(alert.querySelector('span').textContent, 'Could not check the bundle because of a server error. Retry, or try again later.');
+  assert.equal(t.q('[data-bundle-import-next]').disabled, true, 'no preview yet: Next stays locked');
   t.queue.push({ ...conflictPlan, ok: true, items: [conflictPlan.items[2]] });
   alert.querySelector('[data-bundle-import-retry]').click();
   await t.flush(0);
@@ -366,6 +368,94 @@ const conflictPlan = {
   await t.flush(0);
   assert.equal(t.q('#bundleImportProject').value, 'p1');
   assert.equal(t.lastBody().json.target.projectId, 'p1');
+
+  // ---- Rework round 1 (UI/UX F1, F2, L1, L2) ----
+  t = setup();
+  const sidebar = t.document.createElement('aside');
+  t.document.body.appendChild(sidebar);
+  // At runtime the modal sits inside the app shell, next to the page.
+  const shell = t.document.createElement('div'), page = t.document.createElement('main');
+  t.document.body.appendChild(shell);
+  shell.appendChild(page);
+  shell.appendChild(t.document.querySelector('#bundleImportModal'));
+  const opener = t.document.querySelector('#importAgentBundle');
+  opener.focus();
+  t.w.openBundleImportWizard({ defaultType: 'agent' });
+  // F1c: the page behind is inert while the wizard is open; modals are not.
+  assert.equal(sidebar.inert, true, 'background inert');
+  assert.equal(t.document.querySelector('#bundleImportModal').inert, false);
+  assert.equal(shell.inert, false, 'an ancestor of the modal is never inert');
+  assert.equal(page.inert, true, 'the page next to the modal is inert');
+  await t.w.bundleImportReadFile(t.file());
+  // F1b: every step change moves focus into the new pane.
+  t.queue.push(conflictPlan);
+  t.q('[data-bundle-import-next]').click();
+  await t.flush(0);
+  await t.flush(0); // the focus pass queued by the preview's render
+  assert.ok(t.document.activeElement === t.q('#bundleImportProject'), 'focus on the first destination control');
+  t.q('[data-bundle-import-next]').click();
+  await t.flush(0);
+  // L1: with no secrets the step bar numbers the shown steps 1..4.
+  assert.deepEqual(t.qa('[data-bundle-step-tab] i').map(i => i.textContent), ['1', '2', '3', '–', '4']);
+  // F1b: after a Selector pick focus returns to that row's control.
+  const sel = t.q('tr[data-bundle-item="agent/dev"] [data-bundle-decision]');
+  t.document.body.focus();
+  t.queue.push(conflictPlan);
+  t.change(sel, 'skip');
+  await t.flush(300);
+  await t.flush(0);
+  assert.ok(t.document.activeElement === t.q('tr[data-bundle-item="agent/dev"] [data-bundle-decision]'), 'focus back on the decision');
+  // F2: a preview answer while typing a new ID keeps the same input element
+  // (caret and IME composition survive) and still updates the status cells.
+  t.queue.push({ ...conflictPlan, items: [conflictPlan.items[0], { ...conflictPlan.items[1], status: 'rename', targetId: 'dev-copy' }, conflictPlan.items[2]] });
+  t.change(t.q('tr[data-bundle-item="agent/dev"] [data-bundle-decision]'), 'rename');
+  await t.flush(0);
+  const input = t.q('[data-bundle-rename="agent/dev"]');
+  assert.ok(t.document.activeElement === input, 'rename input focused after choosing rename');
+  await t.flush(300);
+  t.queue.push({ ...conflictPlan, items: [conflictPlan.items[0], { ...conflictPlan.items[1], status: 'rename', targetId: 'my-dev-copy' }, conflictPlan.items[2]] });
+  t.typeInto(input, 'my-dev-copy');
+  await t.flush(300);
+  assert.ok(t.q('[data-bundle-rename="agent/dev"]') === input, 'input not rebuilt by the preview');
+  assert.ok(t.document.activeElement === input);
+  assert.match(t.q('tr[data-bundle-item="agent/dev"] .bundle-import-target').textContent, /my-dev-copy/);
+  // IME: no preview while composing; the finished word is sent.
+  const sentBeforeIme = t.calls.api.length;
+  t.form().dispatchEvent(new t.dom.Event('compositionstart', { bubbles: true }));
+  t.form().oncompositionstart?.({ target: input });
+  const composing = new t.dom.Event('input', { bubbles: true }); composing.isComposing = true;
+  input.value = 'my-dev-cop'; input.dispatchEvent(composing);
+  await t.flush(300);
+  assert.equal(t.calls.api.length, sentBeforeIme, 'no preview mid-composition');
+  t.queue.push(conflictPlan);
+  t.form().oncompositionend({ target: input });
+  await t.flush(300);
+  assert.equal(t.lastBody().json.decisions['agent/dev'].newId, 'my-dev-cop');
+  // Closing restores the background and the opener's focus.
+  await t.w.closeBundleImportWizard({ force: true });
+  assert.equal(sidebar.inert, false, 'background restored');
+  assert.equal(page.inert, false);
+  assert.ok(t.document.activeElement === opener);
+
+  // L2: Retry after a failed import repeats the import, not the preview.
+  t = setup({ lang: 'en' });
+  t.w.openBundleImportWizard({ defaultType: 'mcp' });
+  await t.w.bundleImportReadFile(t.file());
+  t.queue.push({ ...conflictPlan, ok: true, items: [conflictPlan.items[2]] });
+  t.q('[data-bundle-import-next]').click();
+  await t.flush(0);
+  t.q('[data-bundle-import-next]').click();
+  t.q('[data-bundle-import-next]').click();
+  assert.equal(t.s().step, 'confirm');
+  assert.match(t.pane('confirm').textContent, /MCP scope/);
+  t.queue.push(Object.assign(new Error('boom'), { status: 500 }));
+  await t.w.bundleImportCommit();
+  assert.match(t.q('.bundle-import-alert span').textContent, /Could not import the bundle/);
+  t.queue.push({ created: [{ type: 'mcp', id: 'gh', targetId: 'gh' }], overwritten: [], skipped: [], requirements: [], warnings: [] });
+  t.q('[data-bundle-import-retry]').click();
+  await t.flush(0);
+  assert.equal(t.calls.api.filter(c => c.url === '/api/bundles/import').length, 2, 'retry re-sends the import');
+  assert.equal(t.s(), null);
 
   console.log('bundles import ok');
 })().catch(err => { console.error(err); process.exit(1); });

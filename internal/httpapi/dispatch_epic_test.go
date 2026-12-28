@@ -866,3 +866,126 @@ func TestEpicMiddleFinishedParentAdviceKeepsRecutBranchGuarded(t *testing.T) {
 		}
 	}
 }
+
+// D4: the epic run prompt lists one line per non-cancelled child, ordered by
+// number, with its status and delivery MRs (URL and state), or "no MR".
+func TestEpicParentPromptListsChildMRs(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	env.child("child-merged", func(i *domain.Issue) {
+		i.Number, i.Title, i.Status = 12, "Add login\nform", "done"
+		i.DeliveryMRs = []domain.DeliveryMR{
+			{Repository: "app", URL: "https://git.example.com/team/app/-/merge_requests/5", State: "merged"},
+			{URL: "https://git.example.com/team/lib/-/merge_requests/6"},
+		}
+	})
+	env.child("child-legacy", func(i *domain.Issue) {
+		i.Number, i.Title, i.Status = 11, "Legacy MR", "done"
+		i.DeliveryMRURL, i.DeliveryMRState = "https://git.example.com/team/app/-/merge_requests/4", "integrated"
+	})
+	env.child("child-none", func(i *domain.Issue) { i.Number, i.Title, i.Status = 13, "No MR yet", "done" })
+	env.child("child-cancelled", func(i *domain.Issue) {
+		i.Number, i.Title, i.Status = 14, "Dropped", "cancelled"
+		i.DeliveryMRURL, i.DeliveryMRState = "https://git.example.com/team/app/-/merge_requests/9", "closed"
+	})
+	env.put(domain.Issue{ID: "other-parent-child", Number: 15, Title: "Elsewhere", Status: "done", RepositoryIDs: []string{epicTestRepo}})
+	run := env.dispatch(dispatchRequest{IssueID: "epic"})
+	want := "\n\nChild issues of this epic (each merges into the epic branch through its own LOOP; use this list to describe the epic MR):" +
+		"\n- #11 Legacy MR [status: done] — MR: https://git.example.com/team/app/-/merge_requests/4 (integrated)" +
+		"\n- #12 Add login form [status: done] — MR: app: https://git.example.com/team/app/-/merge_requests/5 (merged); https://git.example.com/team/lib/-/merge_requests/6 (unknown)" +
+		"\n- #13 No MR yet [status: done] — no MR"
+	if strings.Count(run.Input, want) != 1 {
+		t.Fatalf("epic prompt must list the children once:\n%s", run.Input)
+	}
+	if strings.Contains(run.Input, "Dropped") || strings.Contains(run.Input, "Elsewhere") {
+		t.Fatalf("epic prompt lists a cancelled or unrelated issue:\n%s", run.Input)
+	}
+	if repoBlock := strings.Index(run.Input, "do not write to any host absolute path"); repoBlock < 0 || repoBlock > strings.Index(run.Input, "Child issues of this epic") {
+		t.Fatalf("the child list must follow the repository context block:\n%s", run.Input)
+	}
+}
+
+// D4: a child, an issue outside any epic, and an epic with
+// AGENTFLOW_EPIC_BRANCHES disabled carry no child list.
+func TestEpicChildListOnlyForEpics(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	child := env.child("child-plain", func(i *domain.Issue) { i.Number = 20 })
+	plain := env.put(domain.Issue{ID: "plain", Number: 21, Title: "plain", RepositoryIDs: []string{epicTestRepo}})
+	for _, issue := range []domain.Issue{child, plain} {
+		plan, err := env.plan(issue, dispatchRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.epicChildren != nil {
+			t.Fatalf("%s plan lists children %+v", issue.ID, plan.epicChildren)
+		}
+	}
+	run := env.dispatch(dispatchRequest{IssueID: child.ID})
+	if strings.Contains(run.Input, "Child issues of this epic") {
+		t.Fatalf("child prompt lists children:\n%s", run.Input)
+	}
+	epic, _ := env.st.Issue("epic")
+	if got := epicChildren(env.d, epic); len(got) != 1 || got[0].ID != child.ID {
+		t.Fatalf("epicChildren = %+v", got)
+	}
+	env.d.epicBranchesEnabled = false
+	if got := epicChildren(env.d, epic); got != nil {
+		t.Fatalf("epicChildren with epic branches disabled = %+v", got)
+	}
+}
+
+// D4: a middle epic lists its own children only.
+func TestEpicMiddleListsOwnChildren(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	middle := env.child("middle", func(i *domain.Issue) { i.Number = 30 })
+	env.put(domain.Issue{ID: "grandchild", Number: 31, Title: "Grandchild", ParentID: middle.ID, RepositoryIDs: []string{epicTestRepo}})
+	got := epicChildren(env.d, middle)
+	if len(got) != 1 || got[0].ID != "grandchild" {
+		t.Fatalf("middle epic children = %+v", got)
+	}
+}
+
+func TestEpicChildrenSection(t *testing.T) {
+	many := make([]domain.Issue, maxEpicChildrenListed+3)
+	for i := range many {
+		many[i] = domain.Issue{Number: i + 1, Title: "t"}
+	}
+	long := strings.Repeat("é", maxEpicChildTitleRunes+10)
+	for _, tc := range []struct {
+		name     string
+		children []domain.Issue
+		want     []string
+		absent   []string
+	}{
+		{name: "empty", children: nil},
+		{name: "blank status and state", children: []domain.Issue{{Number: 1, Title: "  a\t b\r\n c ", DeliveryMRs: []domain.DeliveryMR{{URL: " https://x/pull/1 "}, {URL: "  "}}}},
+			want: []string{"\n- #1 a b c [status: unknown] — MR: https://x/pull/1 (unknown)"}, absent: []string{"(unknown); "}},
+		{name: "only blank MR urls", children: []domain.Issue{{Number: 2, Title: "b", Status: "todo", DeliveryMRs: []domain.DeliveryMR{{URL: " ", State: "opened"}}}},
+			want: []string{"\n- #2 b [status: todo] — no MR"}},
+		{name: "long title cut", children: []domain.Issue{{Number: 3, Title: long}},
+			want: []string{"#3 " + strings.Repeat("é", maxEpicChildTitleRunes) + "… [status"}},
+		{name: "capped", children: many,
+			want:   []string{"\n- #50 t ", "\n- ... and 3 more child issues"},
+			absent: []string{"#51 "}},
+	} {
+		got := epicChildrenSection(tc.children)
+		if len(tc.children) == 0 {
+			if got != "" {
+				t.Fatalf("%s: section = %q, want empty", tc.name, got)
+			}
+			continue
+		}
+		if strings.Count(got, "\n- ") > maxEpicChildrenListed+1 {
+			t.Fatalf("%s: too many lines:\n%s", tc.name, got)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(got, want) {
+				t.Fatalf("%s: section misses %q:\n%s", tc.name, want, got)
+			}
+		}
+		for _, absent := range tc.absent {
+			if strings.Contains(got, absent) {
+				t.Fatalf("%s: section contains %q:\n%s", tc.name, absent, got)
+			}
+		}
+	}
+}

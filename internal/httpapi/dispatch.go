@@ -62,6 +62,10 @@ type issueDispatchPlan struct {
 	// epic branch is the base and MR target of every repository; nil for any
 	// other issue.
 	epicParent *domain.Issue
+	// epicChildren are the non-cancelled children of an epic (top-level or
+	// middle), listed in its run prompt with their delivery MRs; nil for any
+	// other issue.
+	epicChildren []domain.Issue
 }
 
 func loadIssueForDispatch(d *deps, issueID string, afterReopen bool, lang locale.Language) (domain.Issue, int64, error) {
@@ -271,7 +275,7 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 	}
 	return issueDispatchPlan{
 		project: project, workflowID: workflowID, repositories: repositories, execution: execution,
-		deferredTask: deferredTask, epicParent: epicParent,
+		deferredTask: deferredTask, epicParent: epicParent, epicChildren: epicChildren(d, issue),
 	}, nil
 }
 
@@ -376,6 +380,7 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 		}
 		input += "\n- LOOP deliverables (fix-plan.md and other reports not tied to one repository) go to the workspace root, never inside a repository directory\n- do not write to any host absolute path"
 	}
+	input += epicChildrenSection(plan.epicChildren)
 	input = appendSOPHandoff(issue, project, workflowID, input)
 	extra := strings.TrimSpace(req.ExtraInput)
 	if extra == "" {

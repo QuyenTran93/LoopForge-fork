@@ -10,6 +10,7 @@ function agentDisplayName(agent){
 }
 function renderAgents(){
   const list=$('#agentList');if(!list)return;renderCatalogScopes();
+  bindBundleImportButton($('#importAgentBundle'),'agent');
   const query=($('#agentSearch')?.value||'').trim().toLowerCase(),agents=scopedAgents().filter(a=>!query||`${a.name} ${agentDisplayName(a)} ${a.id} ${a.description} ${(a.rules||[]).join(' ')} ${(a.skills||[]).join(' ')}`.toLowerCase().includes(query));
   const used=new Map();(state.data.workflows||[]).forEach(w=>(w.nodes||[]).forEach(n=>{if(n.agentId)used.set(n.agentId,(used.get(n.agentId)||0)+1)}));
   const referenced=agentReferenceWorkflows(),ownerLabels=agentOwnerLabels(agents,referenced);

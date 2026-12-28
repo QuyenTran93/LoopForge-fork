@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -64,18 +63,8 @@ func init() {
 	mcpMarketItems = mcpMarketCatalog.Items
 }
 
-var mcpInstallIDUnsafe = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
-
 func mcpInstallID(marketID, scope, owner string) string {
-	clean := func(v string) string { return strings.Trim(mcpInstallIDUnsafe.ReplaceAllString(v, "-"), "-") }
-	id := fmt.Sprintf("mcp-%s-%s-%s", clean(marketID), clean(scope), clean(owner))
-	if len(id) > 64 {
-		// Keep existing IDs stable while bounding compound project/custom IDs
-		// to the persisted key size. The digest includes the entire scope/owner.
-		sum := sha256.Sum256([]byte(id))
-		id = fmt.Sprintf("%.31s-%x", id, sum[:16])
-	}
-	return id
+	return domain.MCPInstallID(marketID, scope, owner)
 }
 
 // destinationMCPInstallID returns the install ID for a destination. Install
@@ -93,17 +82,7 @@ func destinationMCPInstallID(st *repo.Store, key []byte, base, scope, owner stri
 	if found && mcpInDestination(existing, scope, owner) {
 		return id
 	}
-	candidates := []string{id}
-	if len(key) > 0 {
-		for i := range mcpInstallIDAlternates {
-			mac := hmac.New(sha256.New, key)
-			mac.Write([]byte("loopforge-mcp-install-id\x00" + id))
-			if i > 0 {
-				mac.Write([]byte("\x00" + strconv.Itoa(i)))
-			}
-			candidates = append(candidates, mcpInstallID(fmt.Sprintf("%s-%x", base, mac.Sum(nil)[:6]), scope, owner))
-		}
-	}
+	candidates := mcpInstallIDCandidates(key, base, scope, owner)
 	free := ""
 	if !found {
 		free = id
@@ -120,6 +99,28 @@ func destinationMCPInstallID(st *repo.Store, key []byte, base, scope, owner stri
 	if free != "" {
 		return free
 	}
+	return randomMCPInstallID(base, scope, owner)
+}
+
+// mcpInstallIDCandidates is the install ID followed by its keyed alternates
+// (none without a key).
+func mcpInstallIDCandidates(key []byte, base, scope, owner string) []string {
+	id := mcpInstallID(base, scope, owner)
+	candidates := []string{id}
+	if len(key) > 0 {
+		for i := range mcpInstallIDAlternates {
+			mac := hmac.New(sha256.New, key)
+			mac.Write([]byte("loopforge-mcp-install-id\x00" + id))
+			if i > 0 {
+				mac.Write([]byte("\x00" + strconv.Itoa(i)))
+			}
+			candidates = append(candidates, mcpInstallID(fmt.Sprintf("%s-%x", base, mac.Sum(nil)[:6]), scope, owner))
+		}
+	}
+	return candidates
+}
+
+func randomMCPInstallID(base, scope, owner string) string {
 	var suffix [6]byte
 	_, _ = rand.Read(suffix[:])
 	return mcpInstallID(fmt.Sprintf("%s-%x", base, suffix), scope, owner)

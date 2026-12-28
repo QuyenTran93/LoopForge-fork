@@ -350,5 +350,10 @@
   "：没跑过 LOOP": ". No prior LOOP run",
   "：跑过 LOOP，最近一次运行 %s（%s）": ". Latest LOOP run %s (%s)",
   "；交付方式：不使用 LOOP（在对话里澄清并直接改代码）": "; delivery method: implement directly in the conversation workspace",
-  "；分类：": "; code: "
+  "平台工具 %q 不对助手开放": "platform tool %q is not available to the assistant",
+  "；分类：": "; code: ",
+  "HTML 原型": "HTML prototype",
+  "Markdown 文档": "Markdown document",
+  "图片": "Image",
+  "附件": "Attachment"
 }

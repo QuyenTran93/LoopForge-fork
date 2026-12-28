@@ -413,6 +413,12 @@ func (d deps) allowAssetWrite(c *gin.Context, path string) bool {
 	case "/api/bundles/export":
 		// Export only reads; bundleHandlers checks read access per asset.
 		return true
+	case "/api/bundles/import/preview", "/api/bundles/import":
+		// The body carries a bundle of up to 64 MiB, above the peekJSON limit.
+		// bundleHandlers.importTarget applies requireProjectWriter to
+		// target.projectId (personal MCP scope: the signed-in user) and the
+		// per-asset write rules to overwrites.
+		return true
 	case "/api/sync/config", "/api/sync/now":
 		return d.requirePlatformAdmin(c)
 	case "/api/sync/create":

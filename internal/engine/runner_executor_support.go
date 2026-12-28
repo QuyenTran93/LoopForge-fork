@@ -24,27 +24,40 @@ func RunnerEnabledCLIs(runner domain.Runner) []domain.ExecutorDefinition {
 // RunnerExecutorMismatch explains why step cannot run ex on runner, or returns
 // nil when the machine enables that CLI.
 func RunnerExecutorMismatch(runner domain.Runner, ex domain.ExecutorDefinition, step string) error {
+	return runnerExecutorMismatchIn(graphView{}, runner, ex, step)
+}
+
+// runnerExecutorMismatchIn is RunnerExecutorMismatch worded in view's language.
+func runnerExecutorMismatchIn(view graphView, runner domain.Runner, ex domain.ExecutorDefinition, step string) error {
 	if ex.Kind == "" || ex.Kind == "mock" || runner.SupportsProvider(ex.Kind) {
 		return nil
 	}
-	return apperr.New(apperr.Conflict, fmt.Sprintf("「%s」使用 %s，但执行机器「%s」未启用该 CLI。%s",
-		step, cmp.Or(ex.Name, ex.Kind), cmp.Or(runner.Name, runner.ID), runnerCLIHint(runner)))
+	return apperr.New(apperr.Conflict, fmt.Sprintf(view.text("「%s」使用 %s，但执行机器「%s」未启用该 CLI。%s",
+		"\"%s\" uses %s, but the machine \"%s\" does not have that CLI enabled. %s"),
+		step, cmp.Or(ex.Name, ex.Kind), cmp.Or(runner.Name, runner.ID), runnerCLIHint(view, runner)))
 }
 
-func runnerCLIHint(runner domain.Runner) string {
+func runnerCLIHint(view graphView, runner domain.Runner) string {
 	enabled := RunnerEnabledCLIs(runner)
 	if len(enabled) == 0 {
-		return "这台机器没有启用任何 CLI，请先在执行机器上安装并启用，或改用其他执行机器"
+		return view.text("这台机器没有启用任何 CLI，请先在执行机器上安装并启用，或改用其他执行机器",
+			"This machine has no CLI enabled. Install and enable one on the machine, or use another machine")
 	}
 	names := make([]string, 0, len(enabled))
 	for _, ex := range enabled {
 		names = append(names, ex.Name)
 	}
-	return "这台机器已启用：" + strings.Join(names, "、") + "。请在机器上启用所需 CLI，或为角色改选已启用的 CLI"
+	return view.text("这台机器已启用："+strings.Join(names, "、")+"。请在机器上启用所需 CLI，或为角色改选已启用的 CLI",
+		"This machine has enabled: "+strings.Join(names, ", ")+". Enable the required CLI on the machine, or choose an enabled CLI for the role")
 }
 
 func runnerWithoutCLIError(step string, runner domain.Runner) error {
-	return apperr.New(apperr.Conflict, fmt.Sprintf("「%s」跟随责任人的默认执行器，但执行机器「%s」没有启用任何 CLI。请先在执行机器上安装并启用 CLI，或改用其他执行机器",
+	return runnerWithoutCLIErrorIn(graphView{}, step, runner)
+}
+
+func runnerWithoutCLIErrorIn(view graphView, step string, runner domain.Runner) error {
+	return apperr.New(apperr.Conflict, fmt.Sprintf(view.text("「%s」跟随责任人的默认执行器，但执行机器「%s」没有启用任何 CLI。请先在执行机器上安装并启用 CLI，或改用其他执行机器",
+		"\"%s\" follows the responsible user's default executor, but the machine \"%s\" has no CLI enabled. Install and enable a CLI on the machine, or use another machine"),
 		step, cmp.Or(runner.Name, runner.ID)))
 }
 

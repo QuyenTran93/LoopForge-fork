@@ -25,6 +25,10 @@ const (
 	// maxInvokeResponseBytes bounds one proxied REST response. It must hold
 	// a full bundles_export answer (domain.BundleMaxBytes) plus headroom.
 	maxInvokeResponseBytes = domain.BundleMaxBytes + 8<<20
+	// maxRequestBytes bounds one JSON-RPC request before the tool is known,
+	// so it stays small for every tool: bundles_import(_preview) over MCP
+	// takes bundles up to this size; larger ones go to the REST route.
+	maxRequestBytes = 4 << 20
 )
 
 // ErrResponseTooLarge reports a REST response larger than
@@ -214,7 +218,7 @@ func (s *Server) HTTPHandler() http.Handler {
 			return
 		}
 		var request rpcRequest
-		decoder := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
+		decoder := json.NewDecoder(io.LimitReader(r.Body, maxRequestBytes))
 		decoder.UseNumber()
 		if err := decoder.Decode(&request); err != nil {
 			writeJSON(w, http.StatusBadRequest, rpcErrorResponse(nil, -32700, "parse error", err.Error()))
@@ -232,7 +236,7 @@ func (s *Server) HTTPHandler() http.Handler {
 
 func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) error {
 	scanner := bufio.NewScanner(in)
-	scanner.Buffer(make([]byte, 64*1024), 4<<20)
+	scanner.Buffer(make([]byte, 64*1024), maxRequestBytes)
 	encoder := json.NewEncoder(out)
 	for scanner.Scan() {
 		select {

@@ -312,6 +312,7 @@
   "调用 %s 首次捕获异常事件：%s": "Sự kiện lỗi đầu tiên ghi nhận được ở lần gọi %s: %s",
   "这一轮已经结束，请重新发送": "Lượt này đã kết thúc. Hãy gửi lại tin nhắn.",
   "这个 CLI 不能从对话里安装": "Không thể cài CLI này từ hội thoại.",
+  "平台工具 %q 不对助手开放": "công cụ nền tảng %q không khả dụng cho trợ lý",
   "这是 LOOP 编排助手的会话，请在 LOOP 画布里继续": "Đây là hội thoại của Trợ lý thiết kế LOOP. Hãy tiếp tục trên bảng vẽ LOOP.",
   "进程信号不能单独证明 OOM、管理员操作或宿主机故障。": "Chỉ riêng tín hiệu tiến trình không chứng minh được tình trạng hết bộ nhớ, thao tác của quản trị viên hay sự cố máy chủ.",
   "连接失败的具体网络节点或代理原因未被 CLI 暴露。": "CLI không cho biết thành phần mạng hay proxy nào gây lỗi kết nối.",
@@ -330,5 +331,8 @@
   "需求 %s 的 LOOP 运行 %s（%s）": "Yêu cầu %s, lần chạy LOOP %s (%s)",
   "项目 Owner 缺少 %s 凭据。请编辑并保存一次任务，以你的凭据执行": "Owner của dự án chưa có thông tin xác thực %s. Hãy sửa và lưu tác vụ một lần để tác vụ chạy bằng chính thông tin xác thực của mình.",
   "项目 Owner 缺少可用的执行器凭据。请编辑并保存一次任务，以你的凭据执行": "Owner của dự án chưa có thông tin xác thực trình thực thi dùng được. Hãy sửa và lưu tác vụ một lần để tác vụ chạy bằng chính thông tin xác thực của mình.",
-  "；分类：": "; mã: "
+  "；分类：": "; mã: ",
+  "HTML 原型": "Nguyên mẫu HTML",
+  "图片": "Ảnh",
+  "附件": "Tệp đính kèm"
 }

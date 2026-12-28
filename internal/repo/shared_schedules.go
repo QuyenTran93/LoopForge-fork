@@ -57,6 +57,19 @@ func (r *CatalogRepo) PublishSharedSchedule(jobID, projectID string, v domain.Sh
 	if err := v.Validate(); err != nil {
 		return v, err
 	}
+	// Publishing shares the job's roles, skills and LOOPs, locking rows of
+	// several tables, so a MySQL deadlock victim is rolled back whole and
+	// rerun from the caller's version, as a shared LOOP save.
+	input := v
+	err := retryDeadlockOutsideTx(r.DB, func() error {
+		v = input
+		return r.publishSharedScheduleTx(jobID, projectID, &v, baseVersion)
+	})
+	return v, err
+}
+
+func (r *CatalogRepo) publishSharedScheduleTx(jobID, projectID string, out *domain.SharedScheduleVersion, baseVersion int) error {
+	v := *out
 	err := r.DB.Transaction(func(tx *gorm.DB) error {
 		var source scheduleJobRow
 		if err := r.locking(tx).Where("id = ?", jobID).First(&source).Error; err != nil {
@@ -110,5 +123,6 @@ func (r *CatalogRepo) PublishSharedSchedule(jobID, projectID string, v domain.Sh
 		v.CreatedAt = time.Now().UTC()
 		return tx.Create(&sharedScheduleVersionRow{ID: fmt.Sprintf("%s-v%d", id, v.Version), SharedTaskID: id, Version: v.Version, Payload: mustJSON(v), Created: timePtr(v.CreatedAt)}).Error
 	})
-	return v, err
+	*out = v
+	return err
 }

@@ -282,6 +282,14 @@ func TestRemoteInvokerReturnsBundleSizedResponse(t *testing.T) {
 	}
 }
 
+// The JSON-RPC request cap applies before the tool is known, so it must not
+// grow to the 64 MiB bundle cap for every tool call.
+func TestRequestCapStaysSmall(t *testing.T) {
+	if maxRequestBytes != 4<<20 {
+		t.Fatalf("request cap %d, want 4 MiB", maxRequestBytes)
+	}
+}
+
 // A body longer than the cap is an error, never a truncated body.
 func TestReadLimitedDetectsTruncation(t *testing.T) {
 	if raw, err := readLimited(strings.NewReader("12345"), 5); err != nil || string(raw) != "12345" {

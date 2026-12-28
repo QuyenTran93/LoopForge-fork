@@ -236,7 +236,7 @@ type BundleMismatchDetail struct {
 // every asset and file.
 func VerifyBundle(b Bundle) error {
 	if b.FormatVersion != BundleFormatVersion || b.Kind != BundleKind {
-		return &BundleError{Code: BundleErrFormatUnsupported, Message: fmt.Sprintf("unsupported bundle format %q version %d", b.Kind, b.FormatVersion)}
+		return &BundleError{Code: BundleErrFormatUnsupported, Message: fmt.Sprintf("unsupported bundle format %s version %d", bundleQuote(b.Kind), b.FormatVersion)}
 	}
 	sum, err := BundleChecksum(b)
 	if err != nil {

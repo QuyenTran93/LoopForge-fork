@@ -32,6 +32,9 @@
   "「%s」执行 %d 次，返工 %d 次": [
     "%q executed %d times, including %d reworks"
   ],
+  "不支持的 CLI：%s": [
+    "unsupported CLI: %s"
+  ],
   "仓库「%s」未找到匹配的个人 SSH 密钥，请核对检出权限。": [
     "Repository %q has no matching personal SSH key. Check the checkout credentials."
   ],

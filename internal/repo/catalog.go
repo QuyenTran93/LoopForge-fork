@@ -101,6 +101,37 @@ func (r *CatalogRepo) Agent(id string) (domain.AgentDefinition, bool) {
 }
 
 func (r *CatalogRepo) PutAgent(v domain.AgentDefinition) error {
+	return r.putAgent(v, false)
+}
+
+// putAgent stores a role. insertOnly creates it with a plain insert, so an
+// existing row with the ID fails with errCatalogRowExists instead of being
+// replaced.
+func (r *CatalogRepo) putAgent(v domain.AgentDefinition, insertOnly bool) error {
+	if err := normalizeAgentDefinition(&v); err != nil {
+		return err
+	}
+	v.UpdatedAt = time.Now().UTC()
+	v.Rules = normalizeRefs(v.Rules, "rules/")
+	v.Skills = normalizeRefs(v.Skills, "skills/")
+	values := func() map[string]any {
+		return map[string]any{"id": v.ID, "name": v.Name, "payload": mustJSON(v), "updated_at": timePtr(v.UpdatedAt)}
+	}
+	if insertOnly {
+		return insertCatalogRow(r.DB, "agents", values())
+	}
+	if old, ok := r.Agent(v.ID); ok {
+		v.ProjectID = domain.KeepCatalogProjectID(v.ProjectID, old.ProjectID)
+		if err := r.snapshotRevision("agent", old.ID, old.Name, old.Version, 0, old); err != nil {
+			return err
+		}
+	}
+	return upsert(r.DB, "agents", values())
+}
+
+// normalizeAgentDefinition validates a role definition before it is stored
+// and fills the loop and hook defaults.
+func normalizeAgentDefinition(v *domain.AgentDefinition) error {
 	if strings.TrimSpace(v.ID) == "" || strings.TrimSpace(v.Name) == "" {
 		return errors.New("agent id and name are required")
 	}
@@ -156,18 +187,7 @@ func (r *CatalogRepo) PutAgent(v domain.AgentDefinition) error {
 			return fmt.Errorf("agent hook %q timeoutSec must be between 1 and 600", hook.ID)
 		}
 	}
-	v.UpdatedAt = time.Now().UTC()
-	v.Rules = normalizeRefs(v.Rules, "rules/")
-	v.Skills = normalizeRefs(v.Skills, "skills/")
-	if old, ok := r.Agent(v.ID); ok {
-		v.ProjectID = domain.KeepCatalogProjectID(v.ProjectID, old.ProjectID)
-		if err := r.snapshotRevision("agent", old.ID, old.Name, old.Version, 0, old); err != nil {
-			return err
-		}
-	}
-	return upsert(r.DB, "agents", map[string]any{
-		"id": v.ID, "name": v.Name, "payload": mustJSON(v), "updated_at": timePtr(v.UpdatedAt),
-	})
+	return nil
 }
 
 // ---------- Rules / Skills / MCP servers ----------
@@ -677,11 +697,16 @@ func (r *CatalogRepo) PutWorkflow(v domain.WorkflowDefinition) error {
 	if !v.Shared {
 		return r.putWorkflow(v, false)
 	}
-	// Commit the shared LOOP, its direct roles and their assets together.
-	return r.DB.Transaction(func(tx *gorm.DB) error {
-		catalog := *r
-		catalog.deps = &deps{DB: tx}
-		return catalog.putWorkflow(v, false)
+	// Commit the shared LOOP, its direct roles and their assets together. The
+	// transaction locks rows of several tables (rules, skills, roles, the
+	// LOOP), so a MySQL deadlock victim is rolled back whole and rerun
+	// (by the caller's retry when this save runs in its transaction).
+	return retryDeadlockOutsideTx(r.DB, func() error {
+		return r.DB.Transaction(func(tx *gorm.DB) error {
+			catalog := *r
+			catalog.deps = &deps{DB: tx}
+			return catalog.putWorkflow(v, false)
+		})
 	})
 }
 
@@ -713,16 +738,20 @@ func nextWorkflowVersion(v domain.WorkflowDefinition) int {
 // PublishWorkflow is idempotent until the saved definition changes.
 func (r *CatalogRepo) PublishWorkflow(id string) (domain.WorkflowDefinition, error) {
 	var published domain.WorkflowDefinition
-	err := r.DB.Transaction(func(tx *gorm.DB) error {
-		var row struct{ ID string }
-		if err := r.locking(tx.Table("workflows")).Select("id").Where("id = ?", id).Take(&row).Error; err != nil {
+	// Publishing a shared LOOP also shares its roles' rules and skills, so a
+	// MySQL deadlock victim is rolled back whole and rerun, as a shared save.
+	err := retryDeadlockOutsideTx(r.DB, func() error {
+		return r.DB.Transaction(func(tx *gorm.DB) error {
+			var row struct{ ID string }
+			if err := r.locking(tx.Table("workflows")).Select("id").Where("id = ?", id).Take(&row).Error; err != nil {
+				return err
+			}
+			catalog := *r
+			catalog.deps = &deps{DB: tx}
+			var err error
+			published, err = catalog.publishStoredWorkflow(id)
 			return err
-		}
-		catalog := *r
-		catalog.deps = &deps{DB: tx}
-		var err error
-		published, err = catalog.publishStoredWorkflow(id)
-		return err
+		})
 	})
 	return published, err
 }
@@ -748,32 +777,16 @@ func (r *CatalogRepo) publishStoredWorkflow(id string) (domain.WorkflowDefinitio
 }
 
 func (r *CatalogRepo) putWorkflow(v domain.WorkflowDefinition, publishing bool) error {
-	if strings.TrimSpace(v.ID) == "" || strings.TrimSpace(v.Name) == "" {
-		return errors.New("workflow id and name are required")
-	}
-	if err := domain.ValidateWorkflowPreparation(v); err != nil {
-		return err
-	}
-	if err := domain.ValidateWorkflowKnowledge(v); err != nil {
-		return err
-	}
-	if err := domain.ValidateWorkflowMetricStages(v); err != nil {
-		return err
-	}
-	if err := domain.ValidateWorkflowApprovers(v); err != nil {
+	return r.putWorkflowRow(v, publishing, false)
+}
+
+// putWorkflowRow is putWorkflow; insertOnly creates the LOOP with a plain
+// insert (errCatalogRowExists when the ID is taken).
+func (r *CatalogRepo) putWorkflowRow(v domain.WorkflowDefinition, publishing, insertOnly bool) error {
+	if err := r.ValidateWorkflowWrite(v, publishing); err != nil {
 		return err
 	}
 	v = normalizeWorkflowDefinition(v)
-	if publishing || v.Status == "published" {
-		if err := domain.ValidateWorkflowDAG(v); err != nil {
-			return err
-		}
-	}
-	if !v.AutoSelectSandbox {
-		if _, ok := r.Sandbox(v.SandboxProfileID); !ok {
-			return fmt.Errorf("sandbox profile %q not found", v.SandboxProfileID)
-		}
-	}
 	now := time.Now().UTC()
 	old, ok := r.storedWorkflow(v.ID)
 	switch {
@@ -800,10 +813,10 @@ func (r *CatalogRepo) putWorkflow(v domain.WorkflowDefinition, publishing bool) 
 		if err != nil {
 			return err
 		}
-		for _, id := range roles {
-			if err := r.ShareAgent(id); err != nil {
-				return fmt.Errorf("share LOOP role %q: %w", id, err)
-			}
+		// All roles' rules and skills are locked before any role, as an
+		// import does.
+		if err := r.ShareAgents(roles); err != nil {
+			return fmt.Errorf("share LOOP roles: %w", err)
 		}
 	}
 	if ok {
@@ -839,10 +852,17 @@ func (r *CatalogRepo) putWorkflow(v domain.WorkflowDefinition, publishing bool) 
 			return err
 		}
 	}
-	return upsert(r.DB, "workflows", map[string]any{
+	values := map[string]any{
 		"id": v.ID, "name": v.Name, "version": v.Version, "revision": v.Revision, "status": v.Status,
 		"payload": mustJSON(v), "created_at": timePtr(v.CreatedAt), "updated_at": timePtr(v.UpdatedAt),
-	})
+	}
+	if insertOnly {
+		if ok {
+			return errCatalogRowExists
+		}
+		return insertCatalogRow(r.DB, "workflows", values)
+	}
+	return upsert(r.DB, "workflows", values)
 }
 
 // DeleteWorkflow removes a LOOP definition. Historical runs keep their own
@@ -1078,12 +1098,25 @@ func (r *CatalogRepo) DeleteScheduleJob(id string) error {
 
 const maxRevisionsPerEntity = 20
 
+// maxFileRevisionsPerEntity caps the skill and MCP revisions an import
+// overwrite writes: they carry the replaced file contents (up to
+// domain.BundleImportMaxArchivedFileBytes each). They are an audit copy only;
+// there is no restore route for skill or MCP revisions.
+const maxFileRevisionsPerEntity = 5
+
 // snapshotRevision archives the previous version of a definition before it is
 // overwritten.
 func (r *CatalogRepo) snapshotRevision(kind, entityID, name string, version, revision int, payload any) error {
+	_, err := r.snapshotRevisionKeep(kind, entityID, name, version, revision, payload, maxRevisionsPerEntity)
+	return err
+}
+
+// snapshotRevisionKeep archives payload like snapshotRevision, keeps the
+// newest keep revisions of the entity and returns the new revision ID.
+func (r *CatalogRepo) snapshotRevisionKeep(kind, entityID, name string, version, revision int, payload any, keep int) (string, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return "", err
 	}
 	item := domain.DefinitionRevision{
 		ID:        fmt.Sprintf("%s-%s-%d-%d-%d", kind, entityID, version, revision, time.Now().UTC().UnixNano()),
@@ -1100,7 +1133,7 @@ func (r *CatalogRepo) snapshotRevision(kind, entityID, name string, version, rev
 		"id": item.ID, "kind": item.Kind, "entity_id": item.EntityID, "version": item.Version,
 		"revision": item.Revision, "name": item.Name, "payload": mustJSON(item), "created_at": timePtr(item.CreatedAt),
 	}); err != nil {
-		return err
+		return "", err
 	}
 	var dropped []string
 	// MySQL requires OFFSET with LIMIT (master originally used
@@ -1111,24 +1144,37 @@ func (r *CatalogRepo) snapshotRevision(kind, entityID, name string, version, rev
 		if err := r.DB.Raw(
 			"SELECT id FROM definition_revisions WHERE kind = ? AND entity_id = ? "+
 				"ORDER BY created_at DESC LIMIT 18446744073709551615 OFFSET ?",
-			kind, entityID, maxRevisionsPerEntity).Scan(&dropped).Error; err != nil {
-			return err
+			kind, entityID, keep).Scan(&dropped).Error; err != nil {
+			return "", err
 		}
 	} else {
 		if err := r.DB.Table("definition_revisions").Select("id").
 			Where("kind = ? AND entity_id = ?", kind, entityID).
 			Order("created_at DESC").
-			Limit(math.MaxInt64).Offset(maxRevisionsPerEntity).
+			Limit(math.MaxInt64).Offset(keep).
 			Scan(&dropped).Error; err != nil {
-			return err
+			return "", err
 		}
 	}
 	for _, id := range dropped {
 		if err := r.DB.Table("definition_revisions").Where("id = ?", id).Delete(nil).Error; err != nil {
-			return err
+			return "", err
 		}
 	}
-	return nil
+	return item.ID, nil
+}
+
+// latestRevisionID returns the ID of the newest revision of an entity without
+// loading the payloads.
+func (r *CatalogRepo) latestRevisionID(kind, entityID string) (string, error) {
+	var ids []string
+	err := r.DB.Table("definition_revisions").Select("id").
+		Where("kind = ? AND entity_id = ?", kind, entityID).
+		Order("created_at DESC").Limit(1).Scan(&ids).Error
+	if err != nil || len(ids) == 0 {
+		return "", err
+	}
+	return ids[0], nil
 }
 
 func (r *CatalogRepo) Revisions(kind, entityID string) []domain.DefinitionRevision {
@@ -1265,6 +1311,39 @@ func normalizeSandboxProfile(profile domain.SandboxProfile) domain.SandboxProfil
 		profile.ReadOnlyRootFS = false
 	}
 	return profile
+}
+
+// ValidateWorkflowWrite runs the definition checks a LOOP write applies
+// before storing: required fields, preparation, knowledge, metric stages,
+// approvers, the DAG of a published LOOP and the bound sandbox.
+func (r *CatalogRepo) ValidateWorkflowWrite(v domain.WorkflowDefinition, publishing bool) error {
+	if strings.TrimSpace(v.ID) == "" || strings.TrimSpace(v.Name) == "" {
+		return errors.New("workflow id and name are required")
+	}
+	if err := domain.ValidateWorkflowPreparation(v); err != nil {
+		return err
+	}
+	if err := domain.ValidateWorkflowKnowledge(v); err != nil {
+		return err
+	}
+	if err := domain.ValidateWorkflowMetricStages(v); err != nil {
+		return err
+	}
+	if err := domain.ValidateWorkflowApprovers(v); err != nil {
+		return err
+	}
+	v = normalizeWorkflowDefinition(v)
+	if publishing || v.Status == "published" {
+		if err := domain.ValidateWorkflowDAG(v); err != nil {
+			return err
+		}
+	}
+	if !v.AutoSelectSandbox {
+		if _, ok := r.Sandbox(v.SandboxProfileID); !ok {
+			return fmt.Errorf("sandbox profile %q not found", v.SandboxProfileID)
+		}
+	}
+	return nil
 }
 
 func normalizeWorkflowDefinition(workflow domain.WorkflowDefinition) domain.WorkflowDefinition {

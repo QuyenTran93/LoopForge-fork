@@ -36,7 +36,14 @@ func openPassTestStore(t *testing.T) *repo.Store {
 
 func waitRunStatus(t *testing.T, s *repo.Store, runID, want string) domain.Run {
 	t.Helper()
-	deadline := time.Now().Add(8 * time.Second)
+	return waitRunStatusWithin(t, s, runID, want, 8*time.Second)
+}
+
+// waitRunStatusWithin is waitRunStatus with a caller-chosen limit, for runs
+// with several sandboxed nodes that need longer on slow or -race CI.
+func waitRunStatusWithin(t *testing.T, s *repo.Store, runID, want string, limit time.Duration) domain.Run {
+	t.Helper()
+	deadline := time.Now().Add(limit)
 	var current domain.Run
 	for time.Now().Before(deadline) {
 		current, _ = s.Run(runID)

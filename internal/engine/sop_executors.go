@@ -193,18 +193,22 @@ func (a sopExecutorAccess) firstSavedModel(kind string) string {
 	return ""
 }
 
-func templateSOPRoleIDs(st *repo.Store, wf domain.WorkflowDefinition) map[string]bool {
-	source := wf.ID
-	if !wf.Generic {
-		source = ""
-		for _, tag := range wf.Tags {
-			if id, found := strings.CutPrefix(tag, "generic-source:"); found {
-				source = id
-				break
-			}
+// templateSource is the ID of the template a LOOP's roles come from: its own
+// ID when generic, else its first generic-source tag ("" when none).
+func templateSource(wf domain.WorkflowDefinition) string {
+	if wf.Generic {
+		return wf.ID
+	}
+	for _, tag := range wf.Tags {
+		if id, found := strings.CutPrefix(tag, "generic-source:"); found {
+			return id
 		}
 	}
-	template, ok := st.GenericTemplateByWorkflow(source)
+	return ""
+}
+
+func templateSOPRoleIDs(st *repo.Store, wf domain.WorkflowDefinition) map[string]bool {
+	template, ok := st.GenericTemplateByWorkflow(templateSource(wf))
 	if !ok {
 		return nil
 	}

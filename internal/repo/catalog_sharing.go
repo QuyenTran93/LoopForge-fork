@@ -2,6 +2,7 @@ package repo
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"agentflow/internal/domain"
@@ -21,37 +22,98 @@ func (r *CatalogRepo) PutAgentWithSharing(v domain.AgentDefinition) error {
 // ShareAgent shares a stored agent through the same boundary as catalog saves.
 // Already-shared agents are reused without replaying their dependency writes.
 func (r *CatalogRepo) ShareAgent(id string) error {
-	v, ok := r.Agent(id)
-	if !ok {
-		return fmt.Errorf("agent %q not found", id)
+	return r.ShareAgents([]string{id})
+}
+
+// ShareAgents shares stored agents (a shared LOOP save shares all its private
+// roles at once). Locks follow the order of a role save and an import: the
+// rules of all the roles, then their skills (each read FOR UPDATE on MySQL
+// and written back shared), then each role row read FOR UPDATE and written
+// back, so two such transactions cannot deadlock on each other and the
+// payload written back cannot undo a concurrent save.
+func (r *CatalogRepo) ShareAgents(ids []string) error {
+	var pending []domain.AgentDefinition
+	for _, id := range ids {
+		v, ok, err := payloadOneErr[domain.AgentDefinition](r.DB, "agents", id)
+		if err != nil {
+			return fmt.Errorf("share role %q: %w", id, err)
+		}
+		if !ok {
+			return fmt.Errorf("agent %q not found", id)
+		}
+		if !v.Shared {
+			pending = append(pending, v)
+		}
 	}
-	if v.Shared {
+	if len(pending) == 0 {
 		return nil
 	}
-	v.Shared = true
-	return r.PutAgentWithSharing(v)
+	if err := r.shareAgentsAssets(pending); err != nil {
+		return err
+	}
+	for _, v := range pending {
+		locked, ok, err := payloadOneErr[domain.AgentDefinition](r.locking(r.DB), "agents", v.ID)
+		if err != nil {
+			return fmt.Errorf("share role %q: %w", v.ID, err)
+		}
+		if !ok {
+			return fmt.Errorf("agent %q not found", v.ID)
+		}
+		if locked.Shared {
+			continue
+		}
+		if !slices.Equal(locked.Rules, v.Rules) || !slices.Equal(locked.Skills, v.Skills) || locked.ProjectID != v.ProjectID {
+			// A save changed the role between the two reads: share what it
+			// binds now. Only this rare case locks a rule or skill after a role.
+			if err := r.ShareAgentAssets(locked); err != nil {
+				return err
+			}
+		}
+		locked.Shared = true
+		if err := r.PutAgent(locked); err != nil {
+			return fmt.Errorf("share role %q: %w", v.ID, err)
+		}
+	}
+	return nil
 }
 
 // ShareAgentAssets is the existing catalog policy for direct agent bindings.
+// Each rule and skill is read FOR UPDATE (MySQL) before it is written back.
 func (r *CatalogRepo) ShareAgentAssets(agent domain.AgentDefinition) error {
-	for _, id := range agent.Rules {
-		item, ok := r.Rule(id)
-		if !ok || item.Shared || (item.ProjectID != "" && item.ProjectID != agent.ProjectID) {
-			continue
-		}
-		item.Shared = true
-		if err := r.PutRule(item); err != nil {
-			return fmt.Errorf("share rule %q: %w", id, err)
+	return r.shareAgentsAssets([]domain.AgentDefinition{agent})
+}
+
+// shareAgentsAssets shares the rules of all agents, then their skills, so
+// every rule is locked before any skill whatever the number of roles.
+func (r *CatalogRepo) shareAgentsAssets(agents []domain.AgentDefinition) error {
+	for _, agent := range agents {
+		for _, id := range agent.Rules {
+			item, ok, err := payloadOneErr[domain.RuleDefinition](r.locking(r.DB), "rules", id)
+			if err != nil {
+				return fmt.Errorf("share rule %q: %w", id, err)
+			}
+			if !ok || item.Shared || (item.ProjectID != "" && item.ProjectID != agent.ProjectID) {
+				continue
+			}
+			item.Shared = true
+			if err := r.PutRule(item); err != nil {
+				return fmt.Errorf("share rule %q: %w", id, err)
+			}
 		}
 	}
-	for _, id := range agent.Skills {
-		item, ok := r.Skill(id)
-		if !ok || item.Shared || (item.ProjectID != "" && item.ProjectID != agent.ProjectID) {
-			continue
-		}
-		item.Shared = true
-		if err := r.PutSkill(item); err != nil {
-			return fmt.Errorf("share skill %q: %w", id, err)
+	for _, agent := range agents {
+		for _, id := range agent.Skills {
+			item, ok, err := payloadOneErr[domain.SkillDefinition](r.locking(r.DB), "skills", id)
+			if err != nil {
+				return fmt.Errorf("share skill %q: %w", id, err)
+			}
+			if !ok || item.Shared || (item.ProjectID != "" && item.ProjectID != agent.ProjectID) {
+				continue
+			}
+			item.Shared = true
+			if err := r.PutSkill(item); err != nil {
+				return fmt.Errorf("share skill %q: %w", id, err)
+			}
 		}
 	}
 	return nil

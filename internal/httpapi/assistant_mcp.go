@@ -106,6 +106,9 @@ func (h *assistantHandlers) callAssistantPlatform(ctx context.Context, user doma
 		reads := make([]string, 0)
 		writes := make([]string, 0)
 		for name, op := range assistantPublicOperations {
+			if agentflowNoisyTool(name) {
+				continue
+			}
 			names = append(names, name)
 			if op.ReadOnly {
 				reads = append(reads, name)
@@ -122,6 +125,11 @@ func (h *assistantHandlers) callAssistantPlatform(ctx context.Context, user doma
 	op, ok := assistantPublicOperations[tool]
 	if !ok {
 		return "", fmt.Errorf("未知平台工具 %q", tool)
+	}
+	// Tools hidden from the assistant (bundle import/export among them) are
+	// not callable through this hop either.
+	if agentflowNoisyTool(op.Name) {
+		return "", fmt.Errorf("平台工具 %q 不对助手开放", tool)
 	}
 	mode := assistantExecModeFrom(ctx)
 	if !op.ReadOnly {

@@ -510,3 +510,37 @@ func TestReconcileDeliveryMRStatesMigratesLegacySingleMR(t *testing.T) {
 		t.Fatalf("legacy MR not migrated into deliveryMrs: %+v", got)
 	}
 }
+
+// Review-auto F16: a dashboard MR names the bound repository it belongs to, so
+// it is matched against the MR target branch selected for that repository
+// only, never against the target of another repository.
+func TestDeliveryMRRepositoryID(t *testing.T) {
+	repositories := []domain.Repository{
+		{ID: "repo-a", GongfengProjectID: "org/a"},
+		{ID: "repo-b", GongfengProjectID: "org/b"},
+		{ID: "repo-c", GongfengProjectID: "org/c"},
+	}
+	issue := domain.Issue{ID: "i", RepositoryIDs: []string{"repo-a", "repo-b"}, TargetBranches: map[string]string{"repo-a": "develop"}}
+	refB := mrRef{project: "org/b", iid: 3, url: "https://git.example.com/org/b/merge_requests/3"}
+	if got := deliveryMRRepositoryID(refB, nil, issue, repositories); got != "repo-b" {
+		t.Fatalf("project match = %q, want repo-b", got)
+	}
+	// Repositories not bound to the issue are never named.
+	if got := deliveryMRRepositoryID(mrRef{project: "org/c", iid: 1}, nil, issue, repositories); got != "" {
+		t.Fatalf("unbound repository named: %q", got)
+	}
+	// The issue's own MR record wins.
+	own := []domain.DeliveryMR{{RepositoryID: "repo-a", URL: refB.url}}
+	if got := deliveryMRRepositoryID(refB, own, issue, repositories); got != "repo-a" {
+		t.Fatalf("own record = %q, want repo-a", got)
+	}
+	// A repo B merge into develop (selected for repo A only) stays baseline.
+	mr := domain.DeliveryMR{RepositoryID: deliveryMRRepositoryID(refB, nil, issue, repositories), State: "integrated", TargetBranch: "develop"}
+	if domain.DeliveryMRIntoSelectedTarget(issue.TargetBranches, issue.RepositoryIDs, mr) {
+		t.Fatal("repo B MR counted as merged into repo A's target")
+	}
+	mr.RepositoryID = "repo-a"
+	if !domain.DeliveryMRIntoSelectedTarget(issue.TargetBranches, issue.RepositoryIDs, mr) {
+		t.Fatal("repo A MR into its target not counted")
+	}
+}

@@ -485,6 +485,16 @@ func TestEpicTargetBranchChangeClearRecutsAndMarksNestedEpics(t *testing.T) {
 	if stored, _ := st.Issue(parent.ID); stored.TargetBranchForRepository("epic-api") != "release/1.2" || stored.WorkBranchForRepository("epic-api") != branch {
 		t.Fatalf("refused clear was stored: %+v", stored)
 	}
+	// Review-auto F15: sending the branch blank is refused the same way.
+	blank := maps.Clone(change)
+	blank["repositoryBranches"] = map[string]string{"epic-api": ""}
+	out = requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", blank, http.StatusConflict)
+	if !strings.Contains(out["error"], "cannot clear the epic branch "+branch) {
+		t.Fatalf("blank clear while the branch exists = %+v", out)
+	}
+	if stored, _ := st.Issue(parent.ID); stored.TargetBranchForRepository("epic-api") != "release/1.2" || stored.WorkBranchForRepository("epic-api") != branch {
+		t.Fatalf("refused blank clear was stored: %+v", stored)
+	}
 
 	// Once deleted on the remote, the same resend recuts the branch from the
 	// new target.
@@ -509,5 +519,31 @@ func TestEpicTargetBranchChangeClearRecutsAndMarksNestedEpics(t *testing.T) {
 	}
 	if after, _ := st.Issue(nested.ID); after.EpicBranchSources["epic-api"].From != domain.EpicBranchFromRecutParent {
 		t.Fatalf("nested epic source not marked recut: %+v", after.EpicBranchSources)
+	}
+}
+
+// Review-auto F14: a top-level epic branch planned from one MR target is not
+// recorded (or pushed) once another save changed that target meanwhile; the
+// default branch and an empty selection are the same base.
+func TestEpicBranchBaseChangedOnTargetChange(t *testing.T) {
+	h := issuesHandlers{deps: &deps{epicBranchesEnabled: true}}
+	repository := domain.Repository{ID: "web", Name: "web", DefaultBranch: "main"}
+	target := epicBranchTarget{repository: repository, branch: "feature/epic-3", targetBase: "release/1.2"}
+	issue := domain.Issue{ID: "epic", Number: 3, TargetBranches: map[string]string{"web": "release/1.2"}}
+	if moved := h.epicBranchBaseChanged(issue, target); moved != "" {
+		t.Fatalf("unchanged target reported: %q", moved)
+	}
+	issue.TargetBranches = map[string]string{"web": "release/2.0"}
+	if moved := h.epicBranchBaseChanged(issue, target); !strings.Contains(moved, "MR target branch of issue #3 changed from release/1.2") {
+		t.Fatalf("changed target not reported: %q", moved)
+	}
+	issue.TargetBranches = nil
+	if moved := h.epicBranchBaseChanged(issue, target); moved == "" {
+		t.Fatal("cleared target not reported")
+	}
+	defaultTarget := epicBranchTarget{repository: repository, branch: "feature/epic-3"}
+	issue.TargetBranches = map[string]string{"web": "main"}
+	if moved := h.epicBranchBaseChanged(issue, defaultTarget); moved != "" {
+		t.Fatalf("default branch selected explicitly reported as a change: %q", moved)
 	}
 }

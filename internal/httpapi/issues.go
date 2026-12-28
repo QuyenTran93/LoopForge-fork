@@ -496,7 +496,7 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			}
 			// The reparent guard and the epic branch plan judged the issue
 			// read when the request started; a save that changed its parent,
-			// branches or epic branch sources since would let this one slip
+			// branches, MR target branches or epic branch sources since would let this one slip
 			// past the guard or overwrite what that save recorded.
 			if found && storedFound {
 				if stale = h.epicGuardStale(existing, stored); stale != nil {

@@ -1334,6 +1334,40 @@ func overlayIssueMRState(state, url string, own []domain.DeliveryMR) string {
 	return state
 }
 
+// deliveryMRRepositoryID returns the bound repository an MR of issue belongs
+// to: the repository the issue's own MR record names, or else the issue's
+// bound repository whose project is the MR's. An MR's target branch is only
+// compared with the MR target branch selected for its own repository (see
+// domain.DeliveryMRIntoSelectedTarget), so an MR in one repository is never
+// counted against the target selected for another. "" when unknown.
+func deliveryMRRepositoryID(ref mrRef, own []domain.DeliveryMR, issue domain.Issue, repositories []domain.Repository) string {
+	for _, mr := range own {
+		if id := strings.TrimSpace(mr.RepositoryID); id != "" && domain.SameGongfengMR(mr.URL, ref.url) {
+			return id
+		}
+	}
+	project := strings.TrimSpace(ref.project)
+	if project == "" {
+		return ""
+	}
+	bound := map[string]bool{}
+	for _, id := range issue.EffectiveRepositoryIDs() {
+		bound[strings.TrimSpace(id)] = true
+	}
+	match := ""
+	for _, repository := range repositories {
+		if !bound[repository.ID] || !strings.EqualFold(strings.TrimSpace(repository.GongfengProjectID), project) {
+			continue
+		}
+		if match != "" && match != repository.ID {
+			// Two bound repositories share the project: leave it unknown.
+			return ""
+		}
+		match = repository.ID
+	}
+	return match
+}
+
 func (r *DeliveryRepo) applyMRDeliveryStates(items []domain.AnalyticsDelivery, mrsByIssue map[string][]mrRef, issues map[string]domain.Issue) {
 	if len(items) == 0 {
 		return
@@ -1405,7 +1439,7 @@ func (r *DeliveryRepo) applyMRDeliveryStates(items []domain.AnalyticsDelivery, m
 				continue
 			}
 			st, ok := states[domain.MRDeliveryKey{Project: ref.project, IID: ref.iid}]
-			mr := domain.DeliveryMR{Project: ref.project, IID: ref.iid, URL: ref.url, State: "unknown", TargetBranch: st.TargetBranch}
+			mr := domain.DeliveryMR{RepositoryID: deliveryMRRepositoryID(ref, own, issues[items[i].IssueID], repositories), Project: ref.project, IID: ref.iid, URL: ref.url, State: "unknown", TargetBranch: st.TargetBranch}
 			if ok {
 				mr.State = classify(st)
 			}

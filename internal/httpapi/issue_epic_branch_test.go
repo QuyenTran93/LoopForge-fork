@@ -2092,6 +2092,9 @@ func TestEpicGuardStaleOnWrite(t *testing.T) {
 		"sources": func(i *domain.Issue) {
 			i.EpicBranchSources = map[string]domain.EpicBranchSource{"web": {Branch: "feature/epic-3"}}
 		},
+		// Review-auto F14: a concurrent MR target change moves the base a
+		// top-level epic branch is cut from.
+		"targets": func(i *domain.Issue) { i.TargetBranches = map[string]string{"web": "release/2.0"} },
 	}
 	for name, change := range changes {
 		stored := existing

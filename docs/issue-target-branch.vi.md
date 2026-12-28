@@ -68,6 +68,8 @@ việc trùng nhánh đích) bị bỏ qua và được báo lại; job vẫn ch
 Khi MR giao hàng đã merge vào đúng nhánh đích của issue, issue hiển thị "MR đã merge" (liên kết MR ghi
 "Đã hợp nhất vào nhánh đích") thay vì "đã merge vào baseline". MR đã đóng của issue không được tính
 cho nhãn này. Trang thống kê giao hàng đếm MR như vậy là PR đã merge (`mrMerged`, phần vào nhánh đích nằm
-ở `mrMergedTarget`), không phải merge vào baseline, trong số tổng, bộ lọc và báo cáo xuất ra.
+ở `mrMergedTarget`), không phải merge vào baseline, trong số tổng, bộ lọc và báo cáo xuất ra. MR chỉ
+được so với nhánh đích chọn cho chính repo của nó, nên với issue gắn nhiều repo, merge vào nhánh được
+chọn cho repo khác vẫn là merge vào baseline. "Đã bàn giao" vẫn chỉ tính nhánh mặc định.
 
 Khi tắt tính năng epic, issue có cha vẫn chọn nhánh đích tự do.

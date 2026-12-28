@@ -75,6 +75,8 @@ When a delivery MR was merged into the issue's own target, the issue shows "MR m
 shows "Merged into target branch") instead of "Merged into baseline". Closed MRs of the issue are
 ignored for this label. The delivery dashboard counts such an MR as a merged PR (`mrMerged`, with
 `mrMergedTarget` for the selected-target share), not as a baseline merge, in its totals, filters and
-exported report.
+exported report. An MR is only compared with the target selected for its own repository, so on an issue
+bound to several repositories a merge into a branch selected for another repository stays a baseline
+merge. "Delivered" still counts the default branch only.
 
 With epic branches disabled, an issue with a parent chooses its target freely.

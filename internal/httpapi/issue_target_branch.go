@@ -192,6 +192,14 @@ func issueTargetBranchContextLine(rc domain.RepositoryContext) string {
 // Children of an epic do not keep a target of their own (see
 // applyEpicChildTargetBranches) and are not checked.
 func (h issuesHandlers) targetChangedEpicBranches(v, existing domain.Issue) (map[string]string, []string) {
+	return h.targetChangedEpicBranchesOf(v, existing, false)
+}
+
+// targetChangedEpicBranchesOf is targetChangedEpicBranches; with blanked set
+// it also reports a recorded branch that v sends blank (as
+// reparentBlankedBranches does for moves): clearEpicBranches must still find
+// it on the remote before the new target is stored.
+func (h issuesHandlers) targetChangedEpicBranchesOf(v, existing domain.Issue, blanked bool) (map[string]string, []string) {
 	if !h.epicBranchesEnabled || existing.Number <= 0 {
 		return nil, nil
 	}
@@ -210,6 +218,9 @@ func (h issuesHandlers) targetChangedEpicBranches(v, existing domain.Issue) (map
 			continue
 		}
 		branch := current.WorkBranchForRepository(id)
+		if branch == "" && blanked {
+			branch = existing.WorkBranchForRepository(id)
+		}
 		if branch == "" || branch != existing.WorkBranchForRepository(id) {
 			continue
 		}
@@ -258,16 +269,16 @@ const epicTargetChangeRefusedCode = "epic_branch_target_change"
 
 // clearTargetChangedEpicBranches handles clearEpicBranches on a save that
 // changes the MR target branch of a top-level epic keeping an epic branch cut
-// from another source (see targetChangedEpicBranches): it blanks those
-// branches so the save cuts fresh ones from the new target, and returns the
-// old branches per repository. Like clearReparentedEpicBranches, the save must
+// from another source (see targetChangedEpicBranches), including one the save
+// sends blank: it blanks those branches so the save cuts fresh ones from the
+// new target, and returns the old branches per repository. Like clearReparentedEpicBranches, the save must
 // not record them again: refuseClearedEpicBranchesOnRemote refuses while one
 // still exists on the remote, and epicBranchTarget.fresh creates the new one.
 func (h issuesHandlers) clearTargetChangedEpicBranches(v *domain.Issue, existing domain.Issue, clear bool) map[string]string {
 	if !clear {
 		return nil
 	}
-	old, _ := h.targetChangedEpicBranches(*v, existing)
+	old, _ := h.targetChangedEpicBranchesOf(*v, existing, true)
 	if len(old) == 0 {
 		return nil
 	}

@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 )
@@ -218,7 +219,7 @@ func TestIssueAttachmentsCRUDPreviewSecurityAndAIContext(t *testing.T) {
 	}
 
 	// Clarify summary includes Markdown and HTML prototype excerpts.
-	clarify := issueAssetsClarifySummary(f.s, saved.ID)
+	clarify := issueAssetsClarifySummary(locale.Chinese, f.s, saved.ID)
 	if !strings.Contains(clarify, "支付改版") || !strings.Contains(clarify, "<button") {
 		t.Fatalf("clarify summary missing inline excerpts: %s", clarify)
 	}
@@ -430,7 +431,7 @@ func TestIssueAttachmentHelpersAndSummaryTruncation(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	if got := issueAssetsClarifySummary(nil, "x"); got != "" {
+	if got := issueAssetsClarifySummary(locale.Chinese, nil, "x"); got != "" {
 		t.Fatalf("nil store clarify = %q", got)
 	}
 	issue := domain.Issue{ID: "issue-clarify-trunc", ProjectID: "platform", Title: "Large"}
@@ -445,7 +446,7 @@ func TestIssueAttachmentHelpersAndSummaryTruncation(t *testing.T) {
 	if err := st.CreateIssueWithAssets(issue, []repo.IssueImage{img}, []repo.IssueAttachment{big}); err != nil {
 		t.Fatal(err)
 	}
-	summary := issueAssetsClarifySummary(st, issue.ID)
+	summary := issueAssetsClarifySummary(locale.Chinese, st, issue.ID)
 	if !strings.Contains(summary, "shot.png") || !strings.Contains(summary, "以上附件内容已截断") {
 		t.Fatalf("expected image + truncation notice in clarify summary, got len=%d", len(summary))
 	}

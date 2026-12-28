@@ -735,13 +735,14 @@ func runContainerIdle(run domain.Run, now time.Time) bool {
 // settleOrphan marks an unowned run and its in-flight nodes as failed.
 // updateRun already serialises on stateMu and publishes the new snapshot.
 func (e *Engine) settleOrphan(runID, reason string) {
-	e.settleOrphanBy(nil, runID, reason)
+	e.settleOrphanBy(nil, runID, orphanSettleStatus(reason), reason)
 }
 
-// settleOrphanBy is settleOrphan attributed to actor (nil: the engine).
-func (e *Engine) settleOrphanBy(actor *domain.RunActor, runID, reason string) {
+// settleOrphanBy is settleOrphan attributed to actor (nil: the engine). The
+// status comes from callers that know it, so a localized reason never decides
+// whether a run ends cancelled or failed.
+func (e *Engine) settleOrphanBy(actor *domain.RunActor, runID, status, reason string) {
 	e.stopRunScheduler(runID)
-	status := orphanSettleStatus(reason)
 	e.updateRun(runID, func(r *domain.Run) {
 		now := time.Now().UTC()
 		for _, nr := range r.Nodes {

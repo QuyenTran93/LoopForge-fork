@@ -392,3 +392,14 @@ func TestBotsCatalogServesVietnamese(t *testing.T) {
 		}
 	}
 }
+
+// The sentinel is spliced into the message with %w, so the whole sentence
+// needs its own entry; otherwise its Chinese prefix survives translation.
+func TestRemoteBranchExistsMessageHasNoChinese(t *testing.T) {
+	const stored = "远端已存在分支 feature/x，请选择继续已有分支或调整命名设置"
+	for _, lang := range []Language{English, Vietnamese} {
+		if got := lang.Message(stored); ContainsHan(got) || !strings.Contains(got, "feature/x") {
+			t.Errorf("%s.Message = %q", lang, got)
+		}
+	}
+}

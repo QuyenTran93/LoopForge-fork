@@ -111,7 +111,7 @@ func (e *Engine) cancel(actor *domain.RunActor, runID string) error {
 	if err != nil {
 		return nil
 	}
-	e.settleOrphanBy(actor, runID, lang.Text("运行已被手动终止（调度协程不存在，可能由服务重启导致）", "Run was stopped manually (no active scheduler goroutine, likely after a service restart)."))
+	e.settleOrphanBy(actor, runID, "cancelled", lang.Text("运行已被手动终止（调度协程不存在，可能由服务重启导致）", "Run was stopped manually (no active scheduler goroutine, likely after a service restart)."))
 	_ = e.repo.ReleaseRunLease(runID, e.instanceID, r.Generation)
 	return nil
 }

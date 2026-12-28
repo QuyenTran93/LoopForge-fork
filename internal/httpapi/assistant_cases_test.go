@@ -115,6 +115,7 @@ func TestAssistantTaskValidationPersistenceAndDue(t *testing.T) {
 func TestAssistantTaskHandlersAndExecution(t *testing.T) {
 	st := cvAStore(t)
 	_ = st.PutProject(domain.Project{ID: "task-project", Name: "Task Project"})
+	_ = st.PutProject(domain.Project{ID: "other", Name: "Other Project"})
 	_ = st.PutUser(domain.User{LoginName: "task-user", CodeBuddyAPIKey: "secret"})
 	user, _ := st.UserByLoginName("task-user")
 	h := &assistantHandlers{deps: &deps{repo: st}}

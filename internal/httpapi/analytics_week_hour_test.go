@@ -23,6 +23,9 @@ func TestAnalyticsWeekHourHonorsTimeZoneParam(t *testing.T) {
 	t.Cleanup(func() { s.Close() })
 	e := engine.New(s, runtime.NewManager(filepath.Join(t.TempDir(), "workspaces")))
 	h := New(s, e, tracker.NewService(), "", "")
+	if err := s.PutProject(domain.Project{ID: "default", Key: "DEF", Name: "Default"}); err != nil {
+		t.Fatal(err)
+	}
 	at := time.Date(2026, 9, 10, 20, 30, 0, 0, time.UTC)
 	wf := domain.WorkflowDefinition{ID: "wf", Name: "WF"}
 	if err := s.PutRun(domain.Run{

@@ -363,6 +363,7 @@
   "远程工作分支 %s 有本机没有的提交，拒绝覆盖（请检查是否有人手动推送过该分支）: %v": "Remote work branch %s has commits that are not in the local workspace; refusing to overwrite it (check whether someone pushed to it manually): %v",
   "远端工作分支 %s 的提交历史不足，无法安全变基": "Remote work branch %s does not have enough history to rebase safely",
   "远端已存在分支": "The remote branch already exists",
+  "远端已存在分支 %s，请选择继续已有分支或调整命名设置": "Remote branch %s already exists. Continue the existing branch or change the branch naming settings.",
   "连接开发服务器超时": "Timed out connecting to the dev server",
   "通过（P1 %s 达标）：%d 个回放无退化，%s": "Passed the primary %s target. No regressions in %d replays. %s.",
   "通过（反馈类问题）：%d 个回放均未退化，但结论也没有变化；请对比回放产出确认反馈已解决后再发布": "Passed feedback replay: no regressions or changes to the conclusions across %d replays. Review the outputs to confirm the feedback was addressed before release.",

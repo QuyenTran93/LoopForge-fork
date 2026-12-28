@@ -344,6 +344,7 @@
   "远程工作分支 %s 有本机没有的提交，拒绝覆盖（请检查是否有人手动推送过该分支）: %v": "Nhánh làm việc từ xa %s có commit mà máy cục bộ không có; từ chối ghi đè (hãy kiểm tra có ai push thủ công lên nhánh này không): %v",
   "远端工作分支 %s 的提交历史不足，无法安全变基": "Nhánh làm việc từ xa %s không đủ lịch sử commit để rebase an toàn",
   "远端已存在分支": "Nhánh từ xa đã tồn tại",
+  "远端已存在分支 %s，请选择继续已有分支或调整命名设置": "Nhánh từ xa %s đã tồn tại. Hãy tiếp tục nhánh đã có hoặc đổi thiết lập đặt tên.",
   "连接开发服务器超时": "Hết thời gian kết nối tới máy chủ phát triển",
   "通过（P1 %s 达标）：%d 个回放无退化，%s": "Đạt mục tiêu chính %s. Không có hồi quy trong %d lần phát lại. %s.",
   "通过（反馈类问题）：%d 个回放均未退化，但结论也没有变化；请对比回放产出确认反馈已解决后再发布": "Phát lại phản hồi đạt: không có hồi quy hay thay đổi kết luận trong %d lần phát lại. Hãy xem đầu ra để xác nhận phản hồi đã được giải quyết trước khi phát hành.",

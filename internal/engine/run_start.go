@@ -109,9 +109,16 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 			return domain.Run{}, err
 		}
 	}
-	// Runs store the content language: a Vietnamese reader gets English prompts.
-	if executionContext.Language == string(locale.Vietnamese) || (executionContext.Language == "" && locale.FromContext(ctx).IsEnglish()) {
-		executionContext.Language = string(locale.English)
+	// A run always records its content language (a Vietnamese reader gets
+	// English prompts): a child inherits the parent's below, everything else
+	// takes the request or deployment default. Leaving it empty sent
+	// English-only branches (gate instructions, MCP hints on the runner) to
+	// Chinese.
+	if executionContext.Language == "" && executionContext.ParentRunID == "" {
+		executionContext.Language = string(locale.FromContext(ctx))
+	}
+	if executionContext.Language != "" {
+		executionContext.Language = string(locale.Language(executionContext.Language).Content())
 	}
 	if wf.ID == BaselineAlignWorkflowID {
 		wf = wf.LocalizedTemplate(locale.Language(executionContext.Language))
@@ -163,7 +170,7 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 			return domain.Run{}, fmt.Errorf("Parent LOOP run does not exist")
 		}
 		if executionContext.Language == "" {
-			executionContext.Language = parent.ExecutionContext.Language
+			executionContext.Language = string(locale.Language(parent.ExecutionContext.Language).Content())
 		}
 		if wf.AutoSelectSandbox {
 			workspaceSandboxID = parent.WorkflowSnapshot.SandboxProfileID

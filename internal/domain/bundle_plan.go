@@ -207,10 +207,11 @@ type BundleImportWrite[T any] struct {
 	Files     []BundleImportFile
 }
 
-// BundleImportWrites lists the writes in commit order: MCP servers, rules,
-// skills, agents, then LOOPs with nested LOOPs before their parents.
+// BundleImportWrites lists the writes in commit order: MCP servers, sandboxes,
+// rules, skills, agents, then LOOPs with nested LOOPs before their parents.
 type BundleImportWrites struct {
 	MCPServers []BundleImportWrite[MCPServerDefinition]
+	Sandboxes  []BundleImportWrite[SandboxProfile]
 	Rules      []BundleImportWrite[RuleDefinition]
 	Skills     []BundleImportWrite[SkillDefinition]
 	Agents     []BundleImportWrite[AgentDefinition]
@@ -309,7 +310,7 @@ func BundleLimitError(b Bundle) string {
 	a := b.Assets
 	artifacts := bundleArtifactsOverLimit(a)
 	switch {
-	case len(a.Workflows)+len(a.Agents)+len(a.Rules)+len(a.Skills)+len(a.MCPServers) > BundleImportMaxAssets,
+	case len(a.Workflows)+len(a.Agents)+len(a.Rules)+len(a.Skills)+len(a.MCPServers)+len(a.Sandboxes) > BundleImportMaxAssets,
 		len(b.Manifest.Assets) > BundleImportMaxAssets:
 		return fmt.Sprintf("the bundle has more than %d assets", BundleImportMaxAssets)
 	case len(b.Files)+bundleInlineSkillFiles(a) > BundleImportMaxFiles, len(b.Manifest.Files) > BundleImportMaxFiles:
@@ -523,6 +524,9 @@ func bundleAssetRefs(asset any) []BundleItemRef {
 				out = append(out, ref)
 			}
 		}
+		if ref, ok := bundleWorkflowSandboxRef(v); ok {
+			out = append(out, ref)
+		}
 	case AgentDefinition:
 		for _, id := range v.Rules {
 			out = append(out, BundleItemRef{BundleAssetRule, strings.TrimSpace(id)})
@@ -544,6 +548,17 @@ func bundleAssetRefs(asset any) []BundleItemRef {
 	return out
 }
 
+// bundleWorkflowSandboxRef is the fixed sandbox a bundled LOOP references.
+// Export keeps the reference only when the sandbox travels in the bundle
+// (sanitizeWorkflowForBundle), and import sanitizes the same way.
+func bundleWorkflowSandboxRef(wf WorkflowDefinition) (BundleItemRef, bool) {
+	id := strings.TrimSpace(wf.SandboxProfileID)
+	if id == "" || wf.AutoSelectSandbox {
+		return BundleItemRef{}, false
+	}
+	return BundleItemRef{BundleAssetSandbox, id}, true
+}
+
 func bundleNodeRef(node WorkflowNode) (BundleItemRef, bool) {
 	switch {
 	case node.Type == "sop" && strings.TrimSpace(node.SOPWorkflowID) != "":
@@ -557,8 +572,8 @@ func bundleNodeRef(node WorkflowNode) (BundleItemRef, bool) {
 // RemapBundleIDs rewrites every catalog reference inside the bundle assets
 // with ids (bundle ref -> target ID). References to assets not in ids stay
 // as they are. Fields covered: WorkflowNode.AgentID, WorkflowNode.SOPWorkflowID,
-// AgentDefinition.Rules/Skills/MCPServers and RuleDefinition.WorkflowIDs.
-// Keep this list in sync when the domain gains a new reference field.
+// WorkflowDefinition.SandboxProfileID, AgentDefinition.Rules/Skills/MCPServers
+// and RuleDefinition.WorkflowIDs. Keep this list in sync when the domain gains a new reference field.
 func RemapBundleIDs(a BundleAssets, ids map[BundleItemRef]string) BundleAssets {
 	return remapBundleRefs(a, func(t, id string) string {
 		if to, ok := ids[BundleItemRef{t, strings.TrimSpace(id)}]; ok {
@@ -640,6 +655,9 @@ func remapBundleRefs(a BundleAssets, remap func(t, id string) string, ids bool) 
 				}
 			}
 		}
+		if ref, ok := bundleWorkflowSandboxRef(*wf); ok {
+			wf.SandboxProfileID = remap(ref.Type, ref.ID)
+		}
 	}
 	for i := range out.Agents {
 		agent := &out.Agents[i]
@@ -666,6 +684,9 @@ func remapBundleRefs(a BundleAssets, remap func(t, id string) string, ids bool) 
 	for i := range out.MCPServers {
 		key := remap(BundleAssetMCP, out.MCPServers[i].ID)
 		out.MCPServers[i].ID, out.MCPServers[i].Key = key, key
+	}
+	for i := range out.Sandboxes {
+		out.Sandboxes[i].ID = remap(BundleAssetSandbox, out.Sandboxes[i].ID)
 	}
 	return out
 }
@@ -822,8 +843,13 @@ func BundleSecretBindings(declared []BundleSecretRef) map[string]BundleSecretRef
 // bundleSecretBound reports whether the manifest declares ref for exactly
 // this MCP server (bundle ID), field and name.
 func bundleSecretBound(bindings map[string]BundleSecretRef, ref, bundleID, field, name string) bool {
+	return bundleSecretBoundTo(bindings, BundleAssetMCP, ref, bundleID, field, name)
+}
+
+// bundleSecretBoundTo is bundleSecretBound for any asset type.
+func bundleSecretBoundTo(bindings map[string]BundleSecretRef, assetType, ref, bundleID, field, name string) bool {
 	s, ok := bindings[ref]
-	return ok && s.AssetType == BundleAssetMCP && s.AssetID == bundleID && s.Field == field && s.Name == name
+	return ok && s.AssetType == assetType && s.AssetID == bundleID && s.Field == field && s.Name == name
 }
 
 // bundleSecretRefOf extracts <ref> from a ${bundle-secret:<ref>} match.
@@ -838,44 +864,56 @@ func bundleSecretRefOf(m string) string {
 // or unbound is dropped and reported in missing (by ref), so no placeholder
 // is ever stored and no secret moves to another server.
 func ResolveBundleSecrets(server *MCPServerDefinition, bundleID string, bindings map[string]BundleSecretRef, secrets map[string]string) (missing []string) {
-	resolve := func(field string, values map[string]string) {
-		for name, value := range values {
-			if bundleExpandedSize(value, secrets) > BundleImportMaxMCPValueBytes {
-				// The planner marks the server invalid; never build the value.
-				delete(values, name)
-				for _, m := range bundleSecretPlaceholder.FindAllString(value, -1) {
-					missing = append(missing, bundleSecretRefOf(m))
-				}
-				continue
-			}
-			unresolved := false
-			out := bundleSecretPlaceholder.ReplaceAllStringFunc(value, func(m string) string {
-				ref := bundleSecretRefOf(m)
-				if v, ok := secrets[ref]; ok && v != "" && bundleSecretBound(bindings, ref, bundleID, field, name) {
-					return v
-				}
-				unresolved = true
-				missing = append(missing, ref)
-				return ""
-			})
-			if leftover := bundleUnresolvablePlaceholders(out); len(leftover) > 0 {
-				// A placeholder the pattern does not accept (a hand-made
-				// ref with characters outside it) is never resolved:
-				// report it as missing too, never store it.
-				missing = append(missing, leftover...)
-				unresolved = true
-			}
-			if unresolved {
-				delete(values, name)
-				continue
-			}
-			values[name] = out
-		}
-	}
-	resolve("headers", server.Headers)
-	resolve("environment", server.Environment)
+	missing = append(missing, resolveBundleSecretValues(BundleAssetMCP, bundleID, "headers", server.Headers, bindings, secrets)...)
+	missing = append(missing, resolveBundleSecretValues(BundleAssetMCP, bundleID, "environment", server.Environment, bindings, secrets)...)
 	sort.Strings(missing)
 	return slices.Compact(missing) // a ref used more than once is missing once
+}
+
+// ResolveBundleSandboxSecrets is ResolveBundleSecrets for the environment of
+// a bundled sandbox profile (bundleID is the sandbox's bundle ID).
+func ResolveBundleSandboxSecrets(profile *SandboxProfile, bundleID string, bindings map[string]BundleSecretRef, secrets map[string]string) (missing []string) {
+	missing = resolveBundleSecretValues(BundleAssetSandbox, bundleID, "environment", profile.Environment, bindings, secrets)
+	sort.Strings(missing)
+	return slices.Compact(missing)
+}
+
+// resolveBundleSecretValues resolves the placeholders of one field of one
+// asset in place (see ResolveBundleSecrets) and returns the missing refs.
+func resolveBundleSecretValues(assetType, bundleID, field string, values map[string]string, bindings map[string]BundleSecretRef, secrets map[string]string) (missing []string) {
+	for name, value := range values {
+		if bundleExpandedSize(value, secrets) > BundleImportMaxMCPValueBytes {
+			// The planner marks the server invalid; never build the value.
+			delete(values, name)
+			for _, m := range bundleSecretPlaceholder.FindAllString(value, -1) {
+				missing = append(missing, bundleSecretRefOf(m))
+			}
+			continue
+		}
+		unresolved := false
+		out := bundleSecretPlaceholder.ReplaceAllStringFunc(value, func(m string) string {
+			ref := bundleSecretRefOf(m)
+			if v, ok := secrets[ref]; ok && v != "" && bundleSecretBoundTo(bindings, assetType, ref, bundleID, field, name) {
+				return v
+			}
+			unresolved = true
+			missing = append(missing, ref)
+			return ""
+		})
+		if leftover := bundleUnresolvablePlaceholders(out); len(leftover) > 0 {
+			// A placeholder the pattern does not accept (a hand-made
+			// ref with characters outside it) is never resolved:
+			// report it as missing too, never store it.
+			missing = append(missing, leftover...)
+			unresolved = true
+		}
+		if unresolved {
+			delete(values, name)
+			continue
+		}
+		values[name] = out
+	}
+	return missing
 }
 
 // bundleLoosePlaceholder finds any ${bundle-secret:...} text, also one whose
@@ -915,6 +953,21 @@ func unboundBundleSecrets(server MCPServerDefinition, bindings map[string]Bundle
 	}
 	check("headers", server.Headers)
 	check("environment", server.Environment)
+	sort.Strings(out)
+	return slices.Compact(out)
+}
+
+// unboundBundleSandboxSecrets is unboundBundleSecrets for the environment of
+// a bundled sandbox profile.
+func unboundBundleSandboxSecrets(profile SandboxProfile, bindings map[string]BundleSecretRef) []string {
+	var out []string
+	for name, value := range profile.Environment {
+		for _, m := range bundleSecretPlaceholder.FindAllString(value, -1) {
+			if ref := bundleSecretRefOf(m); !bundleSecretBoundTo(bindings, BundleAssetSandbox, ref, profile.ID, "environment", name) {
+				out = append(out, fmt.Sprintf("environment.%s uses secret %s", name, ref))
+			}
+		}
+	}
 	sort.Strings(out)
 	return slices.Compact(out)
 }
@@ -988,11 +1041,14 @@ func PlanBundleImportWithWarnings(b Bundle, state BundleTargetState, decisions m
 		if req.AssetType == BundleAssetMCP && req.Kind == BundleRequirementMCPCredential {
 			continue // derived from the server itself (sanitizeImportedBundle)
 		}
+		if req.AssetType == BundleAssetSandbox && req.Kind == BundleRequirementSandbox {
+			continue // derived from the sandbox itself (sanitizeImportedBundle)
+		}
 		manifestReqs = append(manifestReqs, req)
 	}
 	for _, req := range mergeBundleRequirements(manifestReqs, derived) {
 		ref := BundleItemRef{req.AssetType, req.AssetID}
-		if !p.written(ref) || (req.Kind == BundleRequirementSandbox && state.SandboxError == "") {
+		if !p.written(ref) || (req.Kind == BundleRequirementSandbox && req.AssetType == BundleAssetWorkflow && state.SandboxError == "") {
 			continue
 		}
 		req.AssetID = p.targets[ref]
@@ -1272,7 +1328,7 @@ func (p *bundlePlanner) checkDependencies(ref BundleItemRef) {
 		for _, node := range v.Nodes {
 			executor("node "+node.ID+": ", node.ExecutorID)
 		}
-		if p.state.SandboxError != "" {
+		if _, bundled := bundleWorkflowSandboxRef(v); p.state.SandboxError != "" && !bundled {
 			missing("%s", p.state.SandboxError)
 		}
 	}
@@ -1317,6 +1373,27 @@ func (p *bundlePlanner) validate(ref BundleItemRef) {
 	}
 	if v, ok := p.index[ref].(RuleDefinition); ok && strings.TrimSpace(v.Name) == "" {
 		invalid("name is required") // as on a rule save
+	}
+	if v, ok := p.index[ref].(SandboxProfile); ok {
+		for _, s := range p.b.Manifest.Secrets {
+			if p.dupRefs[s.Ref] && s.AssetType == BundleAssetSandbox && s.AssetID == v.ID {
+				invalid("secret %s is declared more than once in the manifest", s.Ref)
+			}
+		}
+		if strings.TrimSpace(v.Name) == "" {
+			invalid("name is required") // as on a sandbox save
+		}
+		if msg := BundleSandboxSizeError(v); msg != "" {
+			invalid("%s", msg) // the handler rejects it first; kept for direct callers
+		} else if msg := bundleSandboxExpandedError(v, p.secrets); msg != "" {
+			invalid("%s", msg)
+		}
+		if err := ValidateSandboxAssets(v); err != nil {
+			invalid("%s", err.Error())
+		}
+		for _, u := range unboundBundleSandboxSecrets(v, p.bindings) {
+			invalid("%s, which the manifest does not declare for this sandbox, field and name", u)
+		}
 	}
 	if v, ok := p.index[ref].(SkillDefinition); ok {
 		if strings.TrimSpace(v.Name) == "" {
@@ -1595,6 +1672,15 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 			}
 			old, _ := prev.(MCPServerDefinition)
 			w.MCPServers = append(w.MCPServers, BundleImportWrite[MCPServerDefinition]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old, Files: files(ref)})
+		case SandboxProfile:
+			v.ProjectID, v.Shared, v.DockerfileID = target, p.state.Shared, ""
+			for _, secret := range ResolveBundleSandboxSecrets(&v, ref.ID, p.bindings, secrets) {
+				reqs = append(reqs, BundleRequirement{Kind: BundleRequirementSecret, AssetType: BundleAssetSandbox, AssetID: to.ID,
+					Detail: "secret " + secret + " was not provided; configure the sandbox environment again"})
+			}
+			old, _ := prev.(SandboxProfile)
+			p.noteUnshare(ref, overwrite, old.Shared)
+			w.Sandboxes = append(w.Sandboxes, BundleImportWrite[SandboxProfile]{Ref: ref, Def: v, Overwrite: overwrite, Previous: old})
 		case RuleDefinition:
 			v.ProjectID, v.Shared = target, p.state.Shared
 			v.WorkflowIDs = bundleRuleWorkflowIDs(v)
@@ -1654,7 +1740,12 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 		for i := range v.Nodes {
 			v.Nodes[i].ExecutionRunnerID = "" // runner bindings are not portable
 		}
-		v.SandboxProfileID, v.AutoSelectSandbox = p.state.SandboxProfileID, p.state.AutoSelectSandbox
+		// A LOOP whose sandbox travels in the bundle points at it (remapped
+		// to the imported or skipped-to sandbox) unless the importer chose a
+		// sandbox for the import, which wins.
+		if _, bundled := bundleWorkflowSandboxRef(v); !bundled || p.state.SandboxProfileID != "" || p.state.AutoSelectSandbox {
+			v.SandboxProfileID, v.AutoSelectSandbox = p.state.SandboxProfileID, p.state.AutoSelectSandbox
+		}
 		if v.AutoSelectSandbox {
 			v.SandboxProfileID = ""
 		}
@@ -1772,6 +1863,9 @@ func bundleAssetsBySource(src, remapped BundleAssets) map[BundleItemRef]any {
 	for i, v := range src.MCPServers {
 		out[BundleItemRef{BundleAssetMCP, v.ID}] = remapped.MCPServers[i]
 	}
+	for i, v := range src.Sandboxes {
+		out[BundleItemRef{BundleAssetSandbox, v.ID}] = remapped.Sandboxes[i]
+	}
 	return out
 }
 
@@ -1835,9 +1929,26 @@ func BundleImportWarnings(ctx context.Context, b Bundle) ([]string, error) {
 func sanitizeImportedBundle(b Bundle) (Bundle, []BundleRequirement) {
 	var reqs []BundleRequirement
 	assets := b.Assets
+	sandboxes := map[string]bool{}
+	assets.Sandboxes = make([]SandboxProfile, len(b.Assets.Sandboxes))
+	for i, v := range b.Assets.Sandboxes {
+		sandboxes[v.ID] = true
+		// Not SanitizeSandboxForBundle: the environment already holds the
+		// bundle's placeholders, which must not be wrapped again.
+		v = cloneBundleValue(v)
+		v.ProjectID, v.Shared, v.DockerfileID = "", false, ""
+		if strings.TrimSpace(v.Driver) != SandboxDriverDocker {
+			v.Dockerfile = nil
+		}
+		assets.Sandboxes[i] = v
+		reqs = append(reqs, bundleSandboxRequirements(v)...)
+	}
+	if len(b.Assets.Sandboxes) == 0 {
+		assets.Sandboxes = b.Assets.Sandboxes
+	}
 	assets.Workflows = make([]WorkflowDefinition, len(b.Assets.Workflows))
 	for i, v := range b.Assets.Workflows {
-		wf, r := SanitizeWorkflowForBundle(v)
+		wf, r := sanitizeWorkflowForBundle(v, func(id string) bool { return sandboxes[id] })
 		assets.Workflows[i] = wf
 		reqs = append(reqs, r...)
 	}

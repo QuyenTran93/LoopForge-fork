@@ -17,7 +17,7 @@ import (
 // bundle of up to BundleMaxBytes into definitions.
 type BundleShape struct {
 	// Assets counts the definitions per assets list, keyed in lower case
-	// (agents, workflows, rules, skills, mcpservers): encoding/json matches
+	// (agents, workflows, rules, skills, mcpservers, sandboxes): encoding/json matches
 	// field names with Unicode case folding, so the scan does too
 	// (bundleScanKey).
 	Assets map[string]int
@@ -249,7 +249,7 @@ func (sc *bundleScanner) value(dec *json.Decoder, path []string, typ reflect.Typ
 
 // bundleScanKeys are the field names the scan counts under, in the form
 // BundleShape uses.
-var bundleScanKeys = []string{"assets", "agents", "workflows", "rules", "skills", "mcpservers", "manifest", "files", "secrets", "requirements", "nodes", "edges"}
+var bundleScanKeys = []string{"assets", "agents", "workflows", "rules", "skills", "mcpservers", "sandboxes", "manifest", "files", "secrets", "requirements", "nodes", "edges"}
 
 // bundleScanKey maps an object key to the field encoding/json would decode it
 // into. encoding/json matches field names with Unicode case folding (as

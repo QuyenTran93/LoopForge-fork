@@ -3326,7 +3326,13 @@ paths:
         notification, knowledge and run-time fields are removed; what is
         needed to run is listed in manifest.requirements. Literal MCP header
         and environment values become ${bundle-secret:<ref>} placeholders
-        listed in manifest.secrets.
+        listed in manifest.secrets. With includeSandbox (default false) each
+        LOOP brings its fixed sandbox when the LOOP's project and the caller
+        see it (the platform default sandbox never travels); a sandbox can
+        also be selected directly (type sandbox). A docker sandbox carries
+        its Dockerfile and build-context files (at most 1 MiB each, 8 MiB per
+        sandbox); every sandbox environment value becomes a
+        ${bundle-secret:<ref>} placeholder listed in manifest.secrets.
       parameters:
         - name: download
           in: query
@@ -6283,7 +6289,7 @@ components:
       type: object
       required: [type, id]
       properties:
-        type: {type: string, enum: [agent, workflow, rule, skill, mcp]}
+        type: {type: string, enum: [agent, workflow, rule, skill, mcp, sandbox]}
         id:
           type: string
           description: >-
@@ -6306,6 +6312,7 @@ components:
           items:
             $ref: "#/components/schemas/BundleItemRef"
         includeDependencies: {type: boolean, default: true}
+        includeSandbox: {type: boolean, default: false, description: "Each exported LOOP brings its fixed sandbox profile when the LOOP's project and the caller see it; otherwise the LOOP lists a sandbox requirement"}
         projectId: {type: string, description: Preferred project when resolving MCP keys of platform-wide or template assets}
     Bundle:
       type: object
@@ -6329,7 +6336,7 @@ components:
                 type: object
                 required: [type, id, name, sha256, dependsOn]
                 properties:
-                  type: {type: string, enum: [agent, workflow, rule, skill, mcp]}
+                  type: {type: string, enum: [agent, workflow, rule, skill, mcp, sandbox]}
                   id: {type: string, description: "Bundle ID; MCP servers use their bundle MCP ID (the logical MCP key, BundleMCPID), not the stored MCP ID sent in the export request"}
                   name: {type: string}
                   sha256: {type: string, description: sha256 of the canonical JSON of the asset}
@@ -6361,8 +6368,8 @@ components:
                 type: object
                 required: [ref, assetType, assetId, field, name]
                 properties:
-                  ref: {type: string, description: "<mcpKey>.<headers|environment>.<NAME>"}
-                  assetType: {type: string}
+                  ref: {type: string, description: "<mcpKey>.<headers|environment>.<NAME> (sandbox: <sandboxId>.environment.<NAME>)"}
+                  assetType: {type: string, enum: [mcp, sandbox]}
                   assetId: {type: string}
                   field: {type: string, enum: [headers, environment]}
                   name: {type: string}
@@ -6386,6 +6393,7 @@ components:
             rules: {type: array, items: {$ref: "#/components/schemas/OpenObject"}}
             skills: {type: array, items: {$ref: "#/components/schemas/OpenObject"}}
             mcpServers: {type: array, items: {$ref: "#/components/schemas/OpenObject"}}
+            sandboxes: {type: array, description: "Sandbox profiles (optional; omitted when empty, so older bundles keep their checksum). Build-context files are inline in dockerfile.files", items: {$ref: "#/components/schemas/OpenObject"}}
         files:
           type: object
           description: "<assetType>/<assetId>/<path> -> base64 (standard) content"
@@ -6402,7 +6410,7 @@ components:
             projectId: {type: string, description: Target project; required unless the bundle has only MCP servers imported with mcpScope personal}
             shared: {type: boolean, description: "Share every imported role, rule, skill and LOOP (existing sharing rules apply)"}
             mcpScope: {type: string, enum: [project, personal], default: project, description: personal applies to MCP servers only}
-            sandboxProfileId: {type: string, description: Sandbox profile visible in the target project for imported LOOPs}
+            sandboxProfileId: {type: string, description: "Sandbox profile visible in the target project for imported LOOPs; needed (or autoSelectSandbox) unless the LOOPs' sandbox is in the bundle, and wins over it when given"}
             autoSelectSandbox: {type: boolean, description: Imported LOOPs pick a sandbox per run}
         decisions:
           type: object
@@ -6427,7 +6435,7 @@ components:
             type: object
             required: [type, id, targetId, status, reasons]
             properties:
-              type: {type: string, enum: [agent, workflow, rule, skill, mcp]}
+              type: {type: string, enum: [agent, workflow, rule, skill, mcp, sandbox]}
               id: {type: string}
               name: {type: string}
               targetId: {type: string, description: "ID in the target (MCP: the key)"}
@@ -6467,7 +6475,7 @@ components:
         id: {type: string}
         targetId: {type: string}
         storedId: {type: string, description: "MCP server row ID actually written (may be an alternate of the install ID)"}
-        revisionId: {type: string, description: Definition revision holding the overwritten content}
+        revisionId: {type: string, description: "Definition revision holding the overwritten content (sandboxes keep no revision: empty)"}
     BundleImportResult:
       type: object
       required: [created, overwritten, skipped, requirements, warnings]

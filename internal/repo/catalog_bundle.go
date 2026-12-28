@@ -20,6 +20,13 @@ type BundleClosureOptions struct {
 	// MCPVisible limits MCP key resolution to servers the caller may see.
 	// Nil allows every server.
 	MCPVisible func(domain.MCPServerDefinition) bool
+	// IncludeSandbox pulls the fixed sandbox of each LOOP in the closure into
+	// the bundle (plan D4) when the LOOP's project sees it and SandboxVisible
+	// allows it. Otherwise the LOOP keeps a sandbox requirement.
+	IncludeSandbox bool
+	// SandboxVisible limits the sandboxes pulled in to those the caller may
+	// read. Nil allows every sandbox.
+	SandboxVisible func(domain.SandboxProfile) bool
 }
 
 type bundleQueueItem struct {
@@ -114,6 +121,16 @@ func (r *CatalogRepo) BundleClosure(items []domain.BundleItemRef, opts BundleClo
 			}
 			continue
 		}
+		if ref.Type == domain.BundleAssetSandbox {
+			reserved, err := r.IsReservedSandboxID(ref.ID)
+			if err != nil {
+				return domain.BundleSources{}, err
+			}
+			if reserved {
+				return domain.BundleSources{}, &domain.BundleError{Code: domain.BundleErrInvalidRequest,
+					Message: "the platform default sandbox " + ref.ID + " cannot be exported; it exists on every instance", Items: []domain.BundleItemRef{ref}}
+			}
+		}
 		var def any
 		ok := domain.ValidBundleAssetType(ref.Type)
 		if ok {
@@ -173,6 +190,14 @@ func (r *CatalogRepo) BundleClosure(items []domain.BundleItemRef, opts BundleClo
 					continue
 				}
 				follow(ref, def, project)
+			}
+			if ref, profile, ok := r.bundleWorkflowSandbox(wf, project, opts); ok && (opts.IncludeSandbox || seen[ref]) {
+				deps = append(deps, domain.BundleDependency{Type: ref.Type, ID: ref.ID})
+				// The bundled LOOP references the sandbox by its bundle ID.
+				src.Workflows[len(src.Workflows)-1].SandboxProfileID = ref.ID
+				if claim(ref, bundleDefIdentity(profile)) {
+					queue = append(queue, bundleQueueItem{ref: ref, def: profile, project: project})
+				}
 			}
 			if opts.IncludeDependencies {
 				for _, rule := range res.allRules() {
@@ -276,6 +301,8 @@ func (r *CatalogRepo) BundleClosure(items []domain.BundleItemRef, opts BundleClo
 					src.MCPServers = append(src.MCPServers, server)
 				}
 			}
+		case domain.BundleAssetSandbox:
+			src.Sandboxes = append(src.Sandboxes, item.def.(domain.SandboxProfile))
 		case domain.BundleAssetRule:
 			src.Rules = append(src.Rules, item.def.(domain.RuleDefinition))
 		case domain.BundleAssetSkill:
@@ -429,8 +456,34 @@ func (b *bundleResolver) resolve(ref domain.BundleItemRef, project string, paren
 		return b.rule(ref.ID, project, root)
 	case domain.BundleAssetSkill:
 		return b.skill(ref.ID, project, root)
+	case domain.BundleAssetSandbox:
+		return b.r.Sandbox(ref.ID)
 	}
 	return nil, false
+}
+
+// bundleWorkflowSandbox resolves the fixed sandbox of a LOOP for the closure:
+// a stored, non-default sandbox the LOOP's project sees (project is the LOOP
+// project, or the export project for a generic LOOP) and the caller may read.
+// The platform default exists on every instance and never travels.
+func (r *CatalogRepo) bundleWorkflowSandbox(wf domain.WorkflowDefinition, project string, opts BundleClosureOptions) (domain.BundleItemRef, domain.SandboxProfile, bool) {
+	id := strings.TrimSpace(wf.SandboxProfileID)
+	if wf.AutoSelectSandbox || id == "" {
+		return domain.BundleItemRef{}, domain.SandboxProfile{}, false
+	}
+	if reserved, err := r.IsReservedSandboxID(id); err != nil || reserved {
+		return domain.BundleItemRef{}, domain.SandboxProfile{}, false
+	}
+	profile, ok := r.Sandbox(id)
+	if !ok || !domain.CatalogVisible(profile.ProjectID, profile.Shared, project) {
+		return domain.BundleItemRef{}, domain.SandboxProfile{}, false
+	}
+	if opts.SandboxVisible != nil && !opts.SandboxVisible(profile) {
+		return domain.BundleItemRef{}, domain.SandboxProfile{}, false
+	}
+	// The stored spelling of the ID: the LOOP may reference it in another
+	// case (case-insensitive ID columns).
+	return domain.BundleItemRef{Type: domain.BundleAssetSandbox, ID: strings.TrimSpace(profile.ID)}, profile, true
 }
 
 // agent resolves a role like the engine does for a LOOP node: the generic

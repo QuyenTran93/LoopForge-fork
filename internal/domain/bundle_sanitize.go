@@ -61,12 +61,25 @@ func BundleSecretRefFor(bundleID, field, name string) string {
 // sharing, runtime and per-instance fields, plus the requirements for the
 // parts that were removed but are needed to run it.
 func SanitizeWorkflowForBundle(v WorkflowDefinition) (WorkflowDefinition, []BundleRequirement) {
+	return sanitizeWorkflowForBundle(v, nil)
+}
+
+// sanitizeWorkflowForBundle is SanitizeWorkflowForBundle that keeps a fixed
+// sandbox reference when sandboxInBundle reports the sandbox travels in the
+// same bundle (plan D4): the LOOP then points at the bundled sandbox and no
+// sandbox requirement is listed.
+func sanitizeWorkflowForBundle(v WorkflowDefinition, sandboxInBundle func(string) bool) (WorkflowDefinition, []BundleRequirement) {
 	wf := cloneBundleValue(v)
 	req := func(kind, detail string) BundleRequirement {
 		return BundleRequirement{Kind: kind, AssetType: BundleAssetWorkflow, AssetID: wf.ID, Detail: detail}
 	}
 	var reqs []BundleRequirement
+	bundledSandbox := ""
+	if id := strings.TrimSpace(wf.SandboxProfileID); id != "" && !wf.AutoSelectSandbox && sandboxInBundle != nil && sandboxInBundle(id) {
+		bundledSandbox = id
+	}
 	switch {
+	case bundledSandbox != "":
 	case strings.TrimSpace(wf.SandboxProfileID) != "":
 		reqs = append(reqs, req(BundleRequirementSandbox, "source sandbox profile: "+strings.TrimSpace(wf.SandboxProfileID)))
 	case wf.AutoSelectSandbox:
@@ -83,7 +96,10 @@ func SanitizeWorkflowForBundle(v WorkflowDefinition) (WorkflowDefinition, []Bund
 	wf.CollaborationMode, wf.TaskTitle, wf.Notifications = "", "", nil
 	wf.Revision, wf.PublishedRevision = 0, 0
 	wf.ProjectID, wf.Shared, wf.Sharing, wf.Owner = "", false, nil, ""
-	wf.SandboxProfileID, wf.ProjectCredentialIDs = "", nil
+	wf.SandboxProfileID, wf.ProjectCredentialIDs = bundledSandbox, nil
+	if bundledSandbox != "" {
+		wf.AutoSelectSandbox = false
+	}
 	wf.Generic = false
 	wf.SandboxSnapshot, wf.ExecutorDefaults, wf.RoutingRoleFingerprints = nil, nil, nil
 	wf.CreatedAt, wf.UpdatedAt = time.Time{}, time.Time{}
@@ -220,6 +236,62 @@ func SanitizeMCPForBundle(v MCPServerDefinition) (MCPServerDefinition, []BundleS
 		reqs = append(reqs, BundleRequirement{Kind: BundleRequirementMCPCredential, AssetType: BundleAssetMCP, AssetID: server.ID, Detail: detail})
 	}
 	return server, secrets, reqs
+}
+
+// bundleSandboxSecretReference matches a sandbox environment value that is a
+// ${secret:NAME} platform reference; it is not a literal secret and stays.
+var bundleSandboxSecretReference = regexp.MustCompile(`^\$\{secret:[A-Za-z0-9_]+\}$`)
+
+// SanitizeSandboxForBundle returns a copy of a sandbox profile without
+// project, sharing and runner-spec fields. A docker sandbox keeps its
+// Dockerfile and build-context files (inline strings, scanned for secrets by
+// BuildBundle); a native one carries no Dockerfile. Every non-empty
+// environment value becomes a ${bundle-secret:<ref>} placeholder listed as a
+// secret (field "environment"), whether or not it looks like a credential:
+// the bundle never carries a real environment value. ${secret:NAME} platform
+// references stay. Privileged mode and resource limits are listed as sandbox
+// requirements, since the target runner has to support them.
+func SanitizeSandboxForBundle(v SandboxProfile) (SandboxProfile, []BundleSecretRef, []BundleRequirement) {
+	profile := cloneBundleValue(v)
+	profile.ID = strings.TrimSpace(profile.ID)
+	profile.Driver = strings.TrimSpace(profile.Driver)
+	profile.ProjectID, profile.Shared, profile.DockerfileID = "", false, ""
+	if profile.Driver != SandboxDriverDocker {
+		profile.Dockerfile = nil
+	}
+	var secrets []BundleSecretRef
+	names := make([]string, 0, len(profile.Environment))
+	for name := range profile.Environment {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		value := profile.Environment[name]
+		if value == "" || bundleSandboxSecretReference.MatchString(value) {
+			continue
+		}
+		ref := BundleSecretRefFor(profile.ID, "environment", name)
+		profile.Environment[name] = BundleSecretPlaceholder(ref)
+		secrets = append(secrets, BundleSecretRef{Ref: ref, AssetType: BundleAssetSandbox, AssetID: profile.ID, Field: "environment", Name: name})
+	}
+	return profile, secrets, bundleSandboxRequirements(profile)
+}
+
+// bundleSandboxRequirements lists what a sandbox needs from the target
+// runner: privileged mode and resource limits.
+func bundleSandboxRequirements(profile SandboxProfile) []BundleRequirement {
+	var reqs []BundleRequirement
+	req := func(detail string) {
+		reqs = append(reqs, BundleRequirement{Kind: BundleRequirementSandbox, AssetType: BundleAssetSandbox, AssetID: profile.ID, Detail: detail})
+	}
+	if profile.Privileged {
+		req("privileged Docker sandbox: the target runner must allow privileged sandboxes")
+	}
+	if profile.HasResourceLimits() {
+		req(fmt.Sprintf("Docker resource limits (cpuMillicores %d, memoryMiB %d, storageMiB %d): the target runner must support sandbox limits",
+			profile.CPUMillicores, profile.MemoryMiB, profile.StorageMiB))
+	}
+	return reqs
 }
 
 // BundleSecretFinding locates a literal secret found in free text.

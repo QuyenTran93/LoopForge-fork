@@ -35,6 +35,9 @@ type bundleExportRequest struct {
 	Items               []domain.BundleItemRef `json:"items"`
 	IncludeDependencies *bool                  `json:"includeDependencies"`
 	ProjectID           string                 `json:"projectId"`
+	// IncludeSandbox pulls each exported LOOP's fixed sandbox into the
+	// bundle when the LOOP's project and the caller see it (default false).
+	IncludeSandbox bool `json:"includeSandbox"`
 }
 
 // export answers POST /api/bundles/export. It is read-only: callers need read
@@ -58,7 +61,8 @@ func (h *bundleHandlers) export(c *gin.Context) {
 		return
 	}
 	mcpVisible := h.bundleMCPVisible(c)
-	src, err := h.repo.BundleClosure(items, repo.BundleClosureOptions{IncludeDependencies: includeDeps, ProjectID: projectID, UserID: h.bundleCallerID(c), MCPVisible: mcpVisible})
+	src, err := h.repo.BundleClosure(items, repo.BundleClosureOptions{IncludeDependencies: includeDeps, ProjectID: projectID, UserID: h.bundleCallerID(c), MCPVisible: mcpVisible,
+		IncludeSandbox: req.IncludeSandbox, SandboxVisible: func(v domain.SandboxProfile) bool { return h.catalogItemReadable(c, v.ProjectID, v.Shared, false) }})
 	if err != nil {
 		h.respondBundleError(c, err)
 		return
@@ -155,7 +159,7 @@ func normalizeBundleItems(in []domain.BundleItemRef) ([]domain.BundleItemRef, st
 	for _, item := range in {
 		ref := domain.BundleItemRef{Type: strings.TrimSpace(item.Type), ID: strings.TrimSpace(item.ID)}
 		if !domain.ValidBundleAssetType(ref.Type) {
-			return nil, "unsupported item type " + strings.TrimSpace(item.Type) + " (use agent, workflow, rule, skill or mcp)"
+			return nil, "unsupported item type " + strings.TrimSpace(item.Type) + " (use agent, workflow, rule, skill, mcp or sandbox)"
 		}
 		if ref.ID == "" {
 			return nil, "item id is required"
@@ -215,6 +219,11 @@ func (h *bundleHandlers) unreadableBundleAssets(c *gin.Context, src domain.Bundl
 	for _, v := range src.Skills {
 		if !h.catalogItemReadable(c, v.ProjectID, v.Shared, false) {
 			out = append(out, domain.BundleItemRef{Type: domain.BundleAssetSkill, ID: v.ID})
+		}
+	}
+	for _, v := range src.Sandboxes {
+		if !h.catalogItemReadable(c, v.ProjectID, v.Shared, false) {
+			out = append(out, domain.BundleItemRef{Type: domain.BundleAssetSandbox, ID: v.ID})
 		}
 	}
 	for _, v := range src.MCPServers {

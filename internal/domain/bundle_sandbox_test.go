@@ -1,0 +1,199 @@
+package domain
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+// legacyBundleAssets is BundleAssets as format v1 had it before plan D4
+// added sandboxes.
+type legacyBundleAssets struct {
+	Agents     []AgentDefinition     `json:"agents"`
+	Workflows  []WorkflowDefinition  `json:"workflows"`
+	Rules      []RuleDefinition      `json:"rules"`
+	Skills     []SkillDefinition     `json:"skills"`
+	MCPServers []MCPServerDefinition `json:"mcpServers"`
+}
+
+// AC7: a bundle without sandboxes encodes and hashes exactly as before the
+// sandbox type existed, so bundles exported by older instances still verify.
+func TestBundleWithoutSandboxesKeepsLegacyChecksum(t *testing.T) {
+	b := planTestBundle(t)
+	raw, err := json.Marshal(struct {
+		FormatVersion int                `json:"formatVersion"`
+		Kind          string             `json:"kind"`
+		Manifest      BundleManifest     `json:"manifest"`
+		Assets        legacyBundleAssets `json:"assets"`
+		Files         map[string]string  `json:"files"`
+	}{b.FormatVersion, b.Kind, b.Manifest, legacyBundleAssets{b.Assets.Agents, b.Assets.Workflows, b.Assets.Rules, b.Assets.Skills, b.Assets.MCPServers}, b.Files})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sha256Hex(raw); got != b.Checksum {
+		t.Fatalf("checksum %s differs from the legacy encoding %s", b.Checksum, got)
+	}
+	encoded, _ := json.Marshal(b)
+	if strings.Contains(string(encoded), `"sandboxes"`) {
+		t.Fatal("an empty sandboxes list must be omitted")
+	}
+	// A legacy file (no sandboxes key) decodes, verifies and plans.
+	var legacy Bundle
+	if err := json.Unmarshal(encoded, &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyBundle(legacy); err != nil {
+		t.Fatal(err)
+	}
+	if plan := PlanBundleImport(legacy, planTestState(), nil, map[string]string{"gh.headers.Authorization": "x"}); !plan.OK {
+		t.Fatalf("legacy plan = %+v", plan.Items)
+	}
+}
+
+func TestSanitizeSandboxForBundle(t *testing.T) {
+	docker := SandboxProfile{ID: " sb ", Name: "Docker", ProjectID: "pA", Shared: true, Driver: SandboxDriverDocker, DockerfileID: "x", Privileged: true,
+		CPUMillicores: 500, Dockerfile: &SandboxDockerfile{Content: "FROM alpine", Files: map[string]string{"a.sh": "echo"}},
+		Environment: map[string]string{"PATH": "/usr/bin", "REF": "${secret:TOKEN}", "EMPTY": ""}}
+	got, secrets, reqs := SanitizeSandboxForBundle(docker)
+	if got.ID != "sb" || got.ProjectID != "" || got.Shared || got.DockerfileID != "" || got.Dockerfile.Content != "FROM alpine" || got.Dockerfile.Files["a.sh"] != "echo" {
+		t.Fatalf("docker = %+v", got)
+	}
+	if got.Environment["PATH"] != BundleSecretPlaceholder("sb.environment.PATH") || got.Environment["REF"] != "${secret:TOKEN}" || got.Environment["EMPTY"] != "" {
+		t.Fatalf("environment = %+v", got.Environment)
+	}
+	if len(secrets) != 1 || secrets[0] != (BundleSecretRef{Ref: "sb.environment.PATH", AssetType: BundleAssetSandbox, AssetID: "sb", Field: "environment", Name: "PATH"}) {
+		t.Fatalf("secrets = %+v", secrets)
+	}
+	if len(reqs) != 2 || reqs[0].Kind != BundleRequirementSandbox || reqs[0].AssetType != BundleAssetSandbox {
+		t.Fatalf("requirements = %+v", reqs)
+	}
+	if docker.Environment["PATH"] != "/usr/bin" || docker.ProjectID != "pA" {
+		t.Fatal("the source profile was modified")
+	}
+	native, _, reqs := SanitizeSandboxForBundle(SandboxProfile{ID: "n", Name: "N", Driver: SandboxDriverNative, Dockerfile: &SandboxDockerfile{Content: "stale"}})
+	if native.Dockerfile != nil || len(reqs) != 0 {
+		t.Fatalf("native = %+v %+v", native, reqs)
+	}
+}
+
+func sandboxPlanBundle(t *testing.T) Bundle {
+	t.Helper()
+	b, err := BuildBundle(BundleSources{
+		Roots: []BundleItemRef{{BundleAssetWorkflow, "wf"}},
+		Workflows: []WorkflowDefinition{
+			{ID: "wf", Name: "Main", SandboxProfileID: "sb", Nodes: []WorkflowNode{{ID: "dev", Name: "Dev", Type: "agent", AgentID: "a1"}}},
+			{ID: "wf-other", Name: "Other", SandboxProfileID: "elsewhere", Nodes: []WorkflowNode{{ID: "dev", Name: "Dev", Type: "agent", AgentID: "a1"}}},
+		},
+		Agents:    []AgentDefinition{{ID: "a1", Name: "Dev", Prompt: "work"}},
+		Sandboxes: []SandboxProfile{{ID: "sb", Name: "SB", Driver: SandboxDriverNative, Environment: map[string]string{"K": "v"}}},
+	}, BuildBundleOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// A LOOP keeps its sandbox reference only when the sandbox is in the bundle;
+// a rename remaps it, and the LOOP does not need a target sandbox.
+func TestPlanBundleImportSandboxRemapsLOOP(t *testing.T) {
+	b := sandboxPlanBundle(t)
+	if b.Assets.Workflows[0].SandboxProfileID != "sb" || b.Assets.Workflows[1].SandboxProfileID != "" {
+		t.Fatalf("LOOP sandbox refs = %q %q", b.Assets.Workflows[0].SandboxProfileID, b.Assets.Workflows[1].SandboxProfileID)
+	}
+	state := planTestState()
+	state.SandboxProfileID, state.SandboxError = "", "choose a sandbox"
+	decisions := map[string]BundleImportDecision{"sandbox/sb": {Action: BundleActionRename, NewID: "sb-2"}}
+	plan := PlanBundleImport(b, state, decisions, map[string]string{"sb.environment.K": "target"})
+	if planItem(t, plan, BundleAssetWorkflow, "wf").Status != BundleImportCreate || planItem(t, plan, BundleAssetSandbox, "sb").Status != BundleImportRename {
+		t.Fatalf("items = %+v", plan.Items)
+	}
+	// The other LOOP has no bundled sandbox: the missing choice blocks it.
+	if planItem(t, plan, BundleAssetWorkflow, "wf-other").Status != BundleImportMissing {
+		t.Fatalf("items = %+v", plan.Items)
+	}
+	if len(plan.Writes.Sandboxes) != 1 {
+		t.Fatalf("sandbox writes = %+v", plan.Writes.Sandboxes)
+	}
+	sb := plan.Writes.Sandboxes[0].Def
+	if sb.ID != "sb-2" || sb.ProjectID != "pB" || sb.Environment["K"] != "target" {
+		t.Fatalf("sandbox write = %+v", sb)
+	}
+	for _, w := range plan.Writes.Workflows {
+		if w.Def.ID == "wf" && (w.Def.SandboxProfileID != "sb-2" || w.Def.AutoSelectSandbox) {
+			t.Fatalf("LOOP write = %+v", w.Def)
+		}
+	}
+	// A sandbox chosen for the import wins over the bundled one.
+	state.SandboxProfileID, state.SandboxError = "chosen", ""
+	plan = PlanBundleImport(b, state, decisions, nil)
+	for _, w := range plan.Writes.Workflows {
+		if w.Def.SandboxProfileID != "chosen" {
+			t.Fatalf("LOOP write = %+v", w.Def)
+		}
+	}
+	if !hasPlanRequirement(plan, BundleRequirementSecret, BundleAssetSandbox, "sb-2") {
+		t.Fatalf("requirements = %+v", plan.Requirements)
+	}
+}
+
+func hasPlanRequirement(plan BundleImportPlan, kind, typ, id string) bool {
+	for _, r := range plan.Requirements {
+		if r.Kind == kind && r.AssetType == typ && r.AssetID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// A hand-edited bundle: an environment placeholder the manifest does not
+// declare for the sandbox, an invalid driver and an oversized build-context
+// file are refused.
+func TestPlanBundleImportSandboxValidation(t *testing.T) {
+	b := sandboxPlanBundle(t)
+	b.Assets.Sandboxes[0].Environment["OTHER"] = BundleSecretPlaceholder("gh.headers.Authorization")
+	b.Assets.Sandboxes[0].Driver = "local"
+	plan := PlanBundleImport(b, planTestState(), nil, nil)
+	item := planItem(t, plan, BundleAssetSandbox, "sb")
+	if item.Status != BundleImportInvalid || !strings.Contains(strings.Join(item.Reasons, ";"), "does not declare") {
+		t.Fatalf("item = %+v", item)
+	}
+	big := SandboxProfile{ID: "sb", Driver: SandboxDriverDocker, Dockerfile: &SandboxDockerfile{Content: "FROM a",
+		Files: map[string]string{"f": strings.Repeat("x", BundleSandboxMaxFileBytes+1)}}}
+	if msg := BundleSandboxSizeError(big); !strings.Contains(msg, "build-context file") {
+		t.Fatalf("size error = %q", msg)
+	}
+	total := SandboxProfile{ID: "sb", Driver: SandboxDriverDocker, Dockerfile: &SandboxDockerfile{Content: "FROM a", Files: map[string]string{}}}
+	for i := range 9 {
+		total.Dockerfile.Files[strings.Repeat("d", i+1)] = strings.Repeat("x", BundleSandboxMaxFileBytes)
+	}
+	if msg := BundleSandboxSizeError(total); !strings.Contains(msg, "in total") {
+		t.Fatalf("total error = %q", msg)
+	}
+	withSandbox := sandboxPlanBundle(t)
+	withSandbox.Assets.Sandboxes[0] = big
+	if msg, tooLarge := BundleImportCheck(withSandbox); msg == "" || !tooLarge {
+		t.Fatalf("import check = %q %v", msg, tooLarge)
+	}
+}
+
+// A reserved (platform default) sandbox ID can only be skipped to.
+func TestPlanBundleImportSandboxReserved(t *testing.T) {
+	b := sandboxPlanBundle(t)
+	state := planTestState()
+	state.SandboxProfileID = ""
+	ref := BundleItemRef{BundleAssetSandbox, "sb"}
+	state.Reserved[ref], state.Available[ref] = true, true
+	state.TemplateIDs = map[BundleItemRef]string{ref: "generic-docker"}
+	if item := planItem(t, PlanBundleImport(b, state, nil, nil), BundleAssetSandbox, "sb"); item.Status != BundleImportReserved {
+		t.Fatalf("item = %+v", item)
+	}
+	plan := PlanBundleImport(b, state, map[string]BundleImportDecision{"sandbox/sb": {Action: BundleActionSkip}}, nil)
+	if item := planItem(t, plan, BundleAssetSandbox, "sb"); item.Status != BundleImportSkip || item.TargetID != "generic-docker" {
+		t.Fatalf("item = %+v", item)
+	}
+	for _, w := range plan.Writes.Workflows {
+		if w.Def.ID == "wf" && w.Def.SandboxProfileID != "generic-docker" {
+			t.Fatalf("LOOP write = %+v", w.Def)
+		}
+	}
+}

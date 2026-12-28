@@ -32,6 +32,10 @@ const (
 	BundleAssetRule     = "rule"
 	BundleAssetSkill    = "skill"
 	BundleAssetMCP      = "mcp"
+	// BundleAssetSandbox is a sandbox profile (docker recipe with its build
+	// context, or native environment). Added to format v1 as an optional
+	// assets list (plan D4), so bundles without sandboxes keep their checksum.
+	BundleAssetSandbox = "sandbox"
 )
 
 // Bundle error codes returned by the API.
@@ -66,7 +70,7 @@ const (
 )
 
 // BundleAssetTypes lists the valid asset types in bundle order.
-var BundleAssetTypes = []string{BundleAssetWorkflow, BundleAssetAgent, BundleAssetRule, BundleAssetSkill, BundleAssetMCP}
+var BundleAssetTypes = []string{BundleAssetWorkflow, BundleAssetAgent, BundleAssetRule, BundleAssetSkill, BundleAssetMCP, BundleAssetSandbox}
 
 // ValidBundleAssetType reports whether t is one of BundleAssetTypes.
 func ValidBundleAssetType(t string) bool {
@@ -116,7 +120,8 @@ type BundleFileRef struct {
 }
 
 // BundleSecretRef describes a credential removed from an MCP header or
-// environment value; the asset holds ${bundle-secret:<Ref>} instead.
+// environment value, or a sandbox environment value; the asset holds
+// ${bundle-secret:<Ref>} instead.
 type BundleSecretRef struct {
 	Ref       string `json:"ref"`
 	AssetType string `json:"assetType"`
@@ -150,6 +155,9 @@ type BundleAssets struct {
 	Rules      []RuleDefinition      `json:"rules"`
 	Skills     []SkillDefinition     `json:"skills"`
 	MCPServers []MCPServerDefinition `json:"mcpServers"`
+	// Sandboxes is omitted when empty so a bundle without sandboxes encodes,
+	// and hashes, exactly as before the type existed.
+	Sandboxes []SandboxProfile `json:"sandboxes,omitempty"`
 }
 
 type BundleSourceInfo struct {
@@ -287,6 +295,9 @@ func bundleAssetIndex(a BundleAssets) map[BundleItemRef]any {
 	for _, v := range a.MCPServers {
 		out[BundleItemRef{BundleAssetMCP, v.ID}] = v
 	}
+	for _, v := range a.Sandboxes {
+		out[BundleItemRef{BundleAssetSandbox, v.ID}] = v
+	}
 	return out
 }
 
@@ -300,6 +311,7 @@ type BundleSources struct {
 	Rules      []RuleDefinition
 	Skills     []SkillDefinition
 	MCPServers []MCPServerDefinition
+	Sandboxes  []SandboxProfile
 	// DependsOn lists each asset's outgoing references.
 	DependsOn map[BundleItemRef][]BundleDependency
 	// MCPAliases maps, per agent ID, the agent's raw mcpServers entries to
@@ -351,13 +363,18 @@ func BuildBundle(src BundleSources, opts BuildBundleOptions) (Bundle, error) {
 	for _, v := range src.Workflows {
 		inBundle[BundleItemRef{BundleAssetWorkflow, v.ID}] = true
 	}
+	for _, v := range src.Sandboxes {
+		inBundle[BundleItemRef{BundleAssetSandbox, strings.TrimSpace(v.ID)}] = true
+	}
 	b := Bundle{FormatVersion: BundleFormatVersion, Kind: BundleKind, ExportedAt: opts.ExportedAt.UTC(), Source: opts.Source, Files: map[string]string{}}
 	b.Manifest = BundleManifest{Assets: []BundleAssetRef{}, Files: []BundleFileRef{}, Secrets: []BundleSecretRef{}, Requirements: []BundleRequirement{}}
 	b.Assets = BundleAssets{Agents: []AgentDefinition{}, Workflows: []WorkflowDefinition{}, Rules: []RuleDefinition{}, Skills: []SkillDefinition{}, MCPServers: []MCPServerDefinition{}}
 	var reqs []BundleRequirement
 
 	for _, v := range src.Workflows {
-		wf, r := SanitizeWorkflowForBundle(v)
+		wf, r := sanitizeWorkflowForBundle(v, func(id string) bool {
+			return inBundle[BundleItemRef{BundleAssetSandbox, id}]
+		})
 		b.Assets.Workflows = append(b.Assets.Workflows, wf)
 		reqs = append(reqs, r...)
 	}
@@ -377,6 +394,12 @@ func BuildBundle(src BundleSources, opts BuildBundleOptions) (Bundle, error) {
 	for _, v := range src.MCPServers {
 		server, secrets, r := SanitizeMCPForBundle(v)
 		b.Assets.MCPServers = append(b.Assets.MCPServers, server)
+		b.Manifest.Secrets = append(b.Manifest.Secrets, secrets...)
+		reqs = append(reqs, r...)
+	}
+	for _, v := range src.Sandboxes {
+		profile, secrets, r := SanitizeSandboxForBundle(v)
+		b.Assets.Sandboxes = append(b.Assets.Sandboxes, profile)
 		b.Manifest.Secrets = append(b.Manifest.Secrets, secrets...)
 		reqs = append(reqs, r...)
 	}
@@ -456,6 +479,8 @@ func bundleAssetName(asset any) string {
 		return v.Name
 	case MCPServerDefinition:
 		return v.Name
+	case SandboxProfile:
+		return v.Name
 	}
 	return ""
 }
@@ -484,6 +509,7 @@ func sortBundleAssets(a *BundleAssets) {
 	sort.SliceStable(a.Rules, func(i, j int) bool { return a.Rules[i].ID < a.Rules[j].ID })
 	sort.SliceStable(a.Skills, func(i, j int) bool { return a.Skills[i].ID < a.Skills[j].ID })
 	sort.SliceStable(a.MCPServers, func(i, j int) bool { return a.MCPServers[i].ID < a.MCPServers[j].ID })
+	sort.SliceStable(a.Sandboxes, func(i, j int) bool { return a.Sandboxes[i].ID < a.Sandboxes[j].ID })
 }
 
 // cloneBundleValue deep-copies a definition through JSON so sanitizing never

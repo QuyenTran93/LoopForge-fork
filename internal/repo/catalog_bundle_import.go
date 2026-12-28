@@ -27,6 +27,10 @@ type BundleTargetOptions struct {
 	// (domain.BundleImportMCPIDs); the ones stored outside the target scope
 	// or for another key are reported in MCPIDTaken.
 	MCPIDs map[string]string
+	// MCPIDAlternates lists, per row ID of MCPIDs, the alternate IDs to try
+	// in order when that ID is taken; the first one no MCP server uses is
+	// reported in MCPIDAlternates of the state.
+	MCPIDAlternates map[string][]string
 }
 
 // BundleTargetState reads what an import of refs would collide with or
@@ -43,6 +47,8 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 		Available:   map[domain.BundleItemRef]bool{},
 		MCPIDTaken:  map[string]bool{},
 		Executors:   map[string]bool{},
+
+		MCPIDAlternates: map[string]string{},
 	}
 	if opts.MCPScope == domain.BundleMCPScopePersonal {
 		state.MCPOwner = fmt.Sprintf("%d", opts.UserID)
@@ -139,6 +145,25 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 		v.Scope = strings.TrimSpace(v.Scope)
 		if ok && (!bundleMCPInScope(v, state) || domain.MCPServerKey(v) != domain.NormalizeMCPKey(key)) {
 			state.MCPIDTaken[id] = true
+		}
+	}
+	// Pick alternates after every planned ID is known, so an alternate never
+	// takes another planned ID or one already picked.
+	picked := map[string]bool{}
+	for id := range state.MCPIDTaken {
+		for _, alt := range opts.MCPIDAlternates[id] {
+			if _, planned := opts.MCPIDs[alt]; planned || picked[alt] {
+				continue
+			}
+			_, used, err := payloadOneErr[domain.MCPServerDefinition](r.DB, "mcp_servers", alt)
+			if err != nil {
+				return domain.BundleTargetState{}, err
+			}
+			if !used {
+				state.MCPIDAlternates[id] = alt
+				picked[alt] = true
+				break
+			}
 		}
 	}
 	for _, e := range BuiltInExecutors() {
@@ -360,18 +385,19 @@ func (r *CatalogRepo) importBundleTx(w domain.BundleImportWrites, resultOut *dom
 				return err
 			}
 			revisionID := ""
+			var writeErr error
 			if item.Overwrite {
 				id, err := catalog.snapshotRevisionKeep("rule", previous.ID, previous.Name, 0, 0, previous, maxRevisionsPerEntity)
 				if err != nil {
 					return err
 				}
 				revisionID = id
-				err = catalog.PutRule(item.Def)
+				writeErr = catalog.PutRule(item.Def)
 			} else {
-				err = catalog.insertRule(item.Def)
+				writeErr = catalog.insertRule(item.Def)
 			}
-			if err != nil {
-				return bundleImportError(item.Ref, err)
+			if writeErr != nil {
+				return bundleImportError(item.Ref, writeErr)
 			}
 			if err := record(item.Ref, item.Def.ID, "", "rule", item.Overwrite, revisionID); err != nil {
 				return err

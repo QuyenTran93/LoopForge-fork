@@ -264,6 +264,11 @@ type BundleTargetState struct {
 	// scope or by a server with another key, so a computed install ID cannot
 	// be used.
 	MCPIDTaken map[string]bool
+	// MCPIDAlternates maps a taken install ID to a free alternate ID the
+	// caller picked for it (the same keyed alternates a market or custom
+	// install uses), so a new MCP server does not fail on an ID another
+	// user or project holds.
+	MCPIDAlternates map[string]string
 	// Executors holds the executor IDs that exist in the target.
 	Executors map[string]bool
 	// SandboxProfileID / AutoSelectSandbox is the sandbox imported LOOPs use;
@@ -1140,6 +1145,10 @@ func (p *bundlePlanner) setMCPStoredID(ref BundleItemRef, item *BundleImportItem
 	server := p.index[ref].(MCPServerDefinition)
 	item.StoredID = bundleMCPInstallID(server, item.TargetID, item.Status == BundleImportRename, p.state.MCPScope, p.state.MCPOwner)
 	if p.state.MCPIDTaken[item.StoredID] {
+		if alt := p.state.MCPIDAlternates[item.StoredID]; alt != "" && !p.state.MCPIDTaken[alt] {
+			item.StoredID = alt
+			return
+		}
 		item.Status = BundleImportForbidden
 		item.Reasons = append(item.Reasons, fmt.Sprintf("MCP ID %s is already used by another MCP server; rename the MCP key", item.StoredID))
 	}
@@ -1150,11 +1159,34 @@ func (p *bundlePlanner) setMCPStoredID(ref BundleItemRef, item *BundleImportItem
 // else the custom-install ID of its key. A personal server never keeps its
 // market ID (a run ignores personal market servers), so it is a custom one.
 func bundleMCPInstallID(server MCPServerDefinition, key string, renamed bool, scope, owner string) string {
-	base := "custom-" + key
+	return MCPInstallID(bundleMCPInstallBase(server, key, renamed, scope), scope, owner)
+}
+
+// bundleMCPInstallBase is the MCPInstallID base of bundleMCPInstallID.
+func bundleMCPInstallBase(server MCPServerDefinition, key string, renamed bool, scope string) string {
 	if market := strings.TrimSpace(server.MarketID); market != "" && !renamed && scope != BundleMCPScopePersonal {
-		base = market
+		return market
 	}
-	return MCPInstallID(base, scope, owner)
+	return "custom-" + key
+}
+
+// BundleImportMCPBases maps the same row IDs as BundleImportMCPIDs to the
+// MCPInstallID base they were computed from, so the caller can derive
+// alternate IDs for the ones already taken.
+func BundleImportMCPBases(b Bundle, decisions map[string]BundleImportDecision, scope, owner string) map[string]string {
+	out := map[string]string{}
+	for _, server := range b.Assets.MCPServers {
+		ref := BundleItemRef{BundleAssetMCP, server.ID}
+		key := NormalizeMCPKey(server.ID)
+		base := bundleMCPInstallBase(server, key, false, scope)
+		out[MCPInstallID(base, scope, owner)] = base
+		if d, ok := decisions[BundleDecisionKey(ref)]; ok && d.Action == BundleActionRename {
+			key := bundleRenameID(BundleAssetMCP, d.NewID)
+			base := bundleMCPInstallBase(server, key, true, scope)
+			out[MCPInstallID(base, scope, owner)] = base
+		}
+	}
+	return out
 }
 
 // BundleImportMCPIDs maps the row IDs new MCP servers of the bundle can get

@@ -434,6 +434,7 @@ func (h *bundleHandlers) planImportLocked(c *gin.Context, importRelease *func())
 	}
 	verifyBundleMarketIDs(&req.Bundle)
 	opts.MCPIDs = domain.BundleImportMCPIDs(req.Bundle, req.Decisions, opts.MCPScope, mcpOwnerKey(opts))
+	opts.MCPIDAlternates = h.bundleMCPIDAlternates(req, opts)
 	refs := domain.BundleImportCandidates(req.Bundle, req.Decisions)
 	if len(refs) > domain.BundleImportMaxReferences {
 		bundleError(c, http.StatusBadRequest, bundleInvalid(fmt.Sprintf("the bundle references more than %d assets", domain.BundleImportMaxReferences)))
@@ -888,6 +889,21 @@ func bundleImportBounds(shape domain.BundleShape, req domain.BundleImportRequest
 		return fmt.Sprintf("decisions and secrets are limited to %d entries each", domain.BundleImportMaxEntries)
 	}
 	return domain.BundleRequestSizeError(req.Decisions, req.Secrets)
+}
+
+// bundleMCPIDAlternates lists, per install ID a new MCP server of the bundle
+// can get, the alternates a market or custom install would try when that ID
+// is taken elsewhere (the keyed alternates, then a random one), so an import
+// does not fail on an ID another user or project holds.
+func (h *bundleHandlers) bundleMCPIDAlternates(req domain.BundleImportRequest, opts repo.BundleTargetOptions) map[string][]string {
+	owner := mcpOwnerKey(opts)
+	key := h.mcpInstallIDKey()
+	out := map[string][]string{}
+	for id, base := range domain.BundleImportMCPBases(req.Bundle, req.Decisions, opts.MCPScope, owner) {
+		candidates := mcpInstallIDCandidates(key, base, opts.MCPScope, owner)
+		out[id] = append(candidates[1:], randomMCPInstallID(base, opts.MCPScope, owner))
+	}
+	return out
 }
 
 func mcpOwnerKey(opts repo.BundleTargetOptions) string {

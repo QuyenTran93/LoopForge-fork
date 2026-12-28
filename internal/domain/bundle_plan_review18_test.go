@@ -105,3 +105,28 @@ func TestInstallScriptExcerptStatesOmission(t *testing.T) {
 		t.Fatalf("long script: %q", got)
 	}
 }
+
+// A taken MCP install ID uses the caller's free alternate instead of failing
+// the import (f-003); without one it stays forbidden.
+func TestPlanBundleImportUsesMCPAlternateID(t *testing.T) {
+	b := planTestBundle(t)
+	state := planTestState()
+	id := MCPInstallID("custom-gh", "project", "pB")
+	if bases := BundleImportMCPBases(b, nil, "project", "pB"); bases[id] != "custom-gh" || len(bases) != 1 {
+		t.Fatalf("bases = %v", bases)
+	}
+	state.MCPIDTaken[id] = true
+	state.MCPIDAlternates = map[string]string{id: "mcp-custom-gh-alt-project-pB"}
+	plan := PlanBundleImport(b, state, nil, nil)
+	if item := planItem(t, plan, BundleAssetMCP, "gh"); !plan.OK || item.Status != BundleImportCreate || item.StoredID != "mcp-custom-gh-alt-project-pB" {
+		t.Fatalf("plan ok=%v item = %+v", plan.OK, item)
+	}
+	if w := plan.Writes.MCPServers[0]; w.Def.ID != "mcp-custom-gh-alt-project-pB" {
+		t.Fatalf("write = %+v", w.Def)
+	}
+	state.MCPIDTaken["mcp-custom-gh-alt-project-pB"] = true
+	plan = PlanBundleImport(b, state, nil, nil)
+	if plan.OK || planItem(t, plan, BundleAssetMCP, "gh").Status != BundleImportForbidden {
+		t.Fatalf("taken alternate: %+v", plan.Items)
+	}
+}

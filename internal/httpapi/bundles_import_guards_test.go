@@ -186,7 +186,8 @@ func TestBundleImportOverwriteKeepsArchiveGuard(t *testing.T) {
 }
 
 // F6: a computed MCP row ID stored in the target scope for another key is
-// reported in the preview, not at commit.
+// detected in the preview, not at commit; since f-003 the import then uses a
+// free alternate ID and never touches the other key's row.
 func TestBundleImportPreviewDetectsMCPRowIDCollision(t *testing.T) {
 	env := newBundleTestEnv(t)
 	env.importTargetProject("proj-b")
@@ -197,8 +198,15 @@ func TestBundleImportPreviewDetectsMCPRowIDCollision(t *testing.T) {
 	b := env.exportBundle(`{"items":[{"type":"mcp","id":"` + trackerMCPID + `"}]}`)
 	target := domain.BundleImportTarget{ProjectID: "proj-b"}
 	plan := decodePlan(t, env.post("owner", "/api/bundles/import/preview", importBody(t, b, target, nil, nil)))
-	if item := bundlePlanItem(t, plan, domain.BundleAssetMCP, "tracker"); plan.OK || item.Status != domain.BundleImportForbidden {
+	item := bundlePlanItem(t, plan, domain.BundleAssetMCP, "tracker")
+	if !plan.OK || item.Status != domain.BundleImportCreate || item.StoredID == "" || item.StoredID == "mcp-custom-tracker-project-proj-b" {
 		t.Fatalf("preview: ok=%v %+v", plan.OK, item)
+	}
+	if w := env.post("owner", "/api/bundles/import", importBody(t, b, target, nil, nil)); w.Code != http.StatusOK {
+		t.Fatalf("commit: %d %s", w.Code, w.Body.String())
+	}
+	if jira, _ := env.s.MCPServer("mcp-custom-tracker-project-proj-b"); domain.MCPServerKey(jira) != "jira" {
+		t.Fatalf("the other key's row changed: %+v", jira)
 	}
 }
 

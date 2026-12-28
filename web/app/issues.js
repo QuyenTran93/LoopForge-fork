@@ -764,11 +764,15 @@ function renderIssueTargetBranchInputs(repositoryIds,targets){
   input.dataset.repositoryIds=JSON.stringify(repos.length===1?[repos[0].id]:[]);
   input.dataset.locked=parent?'1':'';
   input.hidden=repos.length>1;
-  input.disabled=!!parent||repos.length!==1;
+  // Locked to the epic branch: readonly (not disabled) so keyboard and screen
+  // reader users can still reach the value and its hint.
+  input.disabled=repos.length!==1;
+  input.readOnly=!!parent;
+  if(parent)input.setAttribute('aria-readonly','true');else input.removeAttribute('aria-readonly');
   input.value=repos.length===1?value(repos[0]):'';
   input.placeholder=repos.length===1?placeholder(repos[0]):placeholder(null);
   host.hidden=repos.length<2;
-  host.innerHTML=repos.length<2?'':repos.map(repo=>`<label class="repository-branch-row"><span>${escapeHTML(repo.name)}</span><input class="input" data-target-branch="${escapeHTML(repo.id)}" aria-label="${escapeHTML(t(`${repo.name} 的 MR 目标分支`,`MR target branch for ${repo.name}`,`Nhánh đích của MR cho ${repo.name}`))}" value="${escapeHTML(value(repo))}" placeholder="${escapeHTML(placeholder(repo))}"${parent?' disabled':''} autocomplete="off"></label>`).join('');
+  host.innerHTML=repos.length<2?'':repos.map(repo=>`<label class="repository-branch-row"><span>${escapeHTML(repo.name)}</span><input class="input" data-target-branch="${escapeHTML(repo.id)}" aria-label="${escapeHTML(t(`${repo.name} 的 MR 目标分支`,`MR target branch for ${repo.name}`,`Nhánh đích của MR cho ${repo.name}`))}" value="${escapeHTML(value(repo))}" placeholder="${escapeHTML(placeholder(repo))}"${parent?' readonly aria-readonly="true"':''} aria-describedby="issueTargetBranchHint" autocomplete="off"></label>`).join('');
   if(hint)hint.textContent=parent?t(`这是 ${issueKeyLabel(parent)} 的子需求，MR 始终合入父需求的 epic 分支，不能另选。`,`This is a child of ${issueKeyLabel(parent)}: its MR always targets the parent's epic branch and cannot be changed.`,`Đây là yêu cầu con của ${issueKeyLabel(parent)}: MR luôn nhắm vào nhánh epic của yêu cầu cha và không chọn nhánh khác được.`):t('MR 合入的分支：新工作分支从这里切出，MR 也提交到这里；留空使用仓库主分支。它不是上面的「继续开发分支」。','The branch that receives the MR: the new work branch is cut from it and the MR targets it. Leave blank to use the repository default branch. It is not the existing work branch above.');
 }
 // The parent picker leaves out the requirement and everything under it, so
@@ -1297,7 +1301,7 @@ async function saveIssue(e){
     $('#issueModal').classList.remove('open');
     renderIssues();
     if(!returnFromIssueEdit(saved.id,true))toast('需求已保存');
-    (Array.isArray(saved?.warnings)?saved.warnings:[]).forEach(warning=>toast(warning,'warn'));
+    (Array.isArray(saved?.warnings)?saved.warnings:[]).forEach(warning=>toast(warning,'warn',0));
   }catch(err){toast(err.message)}
   finally{button.disabled=false;button.textContent='保存'}
 }

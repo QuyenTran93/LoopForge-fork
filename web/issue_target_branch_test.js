@@ -32,7 +32,8 @@ function load(ctx, names) {
   }
 }
 function element(value = "") {
-  return {value, dataset: {}, hidden: false, disabled: false, textContent: "", innerHTML: "", placeholder: "", rows: [],
+  return {value, dataset: {}, hidden: false, disabled: false, readOnly: false, attrs: {}, textContent: "", innerHTML: "", placeholder: "", rows: [],
+    setAttribute(name, v) { this.attrs[name] = String(v); }, removeAttribute(name) { delete this.attrs[name]; },
     querySelectorAll(selector) { return selector === "[data-target-branch]" ? this.rows : []; }};
 }
 const elements = {"#issueTargetBranch": element(), "#issueTargetBranches": element(), "#issueTargetBranchHint": element()};
@@ -82,19 +83,24 @@ host.rows = [];
 // Child of an epic: locked to the parent's epic branch, nothing is sent.
 parentSelect.value = "epic";
 ctx.renderIssueTargetBranchInputs(["r1", "r2"], {r1: "release/1.2"});
-assert.match(host.innerHTML, /data-target-branch="r1"[^>]*value="feature\/epic-7"[^>]*disabled/);
-assert.match(host.innerHTML, /data-target-branch="r2"[^>]*value="feature\/epic-7-web"[^>]*disabled/);
+assert.match(host.innerHTML, /data-target-branch="r1"[^>]*value="feature\/epic-7"[^>]*readonly aria-readonly="true"/);
+assert.match(host.innerHTML, /data-target-branch="r2"[^>]*value="feature\/epic-7-web"[^>]*readonly aria-readonly="true"/);
+assert.doesNotMatch(host.innerHTML, /disabled/, "locked rows stay focusable");
 assert.match(hint.textContent, /child of #7/);
 assert.deepEqual({...ctx.selectedIssueTargetBranches()}, {});
 parentSelect.value = "single-epic";
 ctx.renderIssueTargetBranchInputs(["r1"], {});
 assert.equal(input.value, "feature/epic-8");
-assert.equal(input.disabled, true);
+assert.equal(input.disabled, false, "locked field stays in the Tab order");
+assert.equal(input.readOnly, true);
+assert.equal(input.attrs["aria-readonly"], "true");
 // Leaving the epic restores what was typed before locking, never the epic branch.
 parentSelect.value = "";
 ctx.renderIssueTargetBranchInputs(["r1"]);
 assert.equal(input.value, "");
 assert.equal(input.disabled, false);
+assert.equal(input.readOnly, false);
+assert.equal(input.attrs["aria-readonly"], undefined);
 input.value = "release/9";
 parentSelect.value = "single-epic";
 ctx.renderIssueTargetBranchInputs(["r1"]);

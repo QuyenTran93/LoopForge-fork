@@ -834,3 +834,35 @@ func TestEpicOrphanWithoutChildrenDispatchRefused(t *testing.T) {
 		t.Fatalf("childless issue with a plain work branch: %v", err)
 	}
 }
+
+// Review-auto F8: a middle epic branch cut from a parent epic branch that was
+// recut since holds work from the old base, which the parent's delivery does
+// not cover: the finished-parent advice keeps telling to reopen the parent
+// instead of letting the epic move as is.
+func TestEpicMiddleFinishedParentAdviceKeepsRecutBranchGuarded(t *testing.T) {
+	detach := "Detach this issue from it, or move it under an open epic issue"
+	for name, tc := range map[string]struct {
+		from   string
+		want   string
+		reject string
+	}{
+		"cut from delivered parent": {"feature/epic-7", detach, "Reopen"},
+		"cut from recut parent":     {domain.EpicBranchFromRecutParent, "Reopen parent issue #7", detach},
+	} {
+		env := newEpicDispatchEnv(t)
+		middle := env.putMiddleEpic()
+		middle.RepositoryBranches = map[string]string{epicTestRepo: "feature/epic-8"}
+		middle.EpicBranchSources = map[string]domain.EpicBranchSource{epicTestRepo: {Branch: "feature/epic-8", From: tc.from}}
+		middle = env.put(middle)
+		parent, _ := env.st.Issue("epic")
+		parent.Status, parent.DeliveryState = "done", "merged"
+		parent.SetDeliveryMRs([]domain.DeliveryMR{{RepositoryID: epicTestRepo, URL: "https://github.com/acme/app/pull/1", State: "merged"}})
+		parent = env.put(parent)
+		repository, _ := env.st.Repository(epicTestRepo)
+		err := middleEpicParentFinished(env.d, middle, parent, []domain.Repository{repository})
+		wantHTTPError(t, err, http.StatusConflict, tc.want)
+		if strings.Contains(err.Error(), tc.reject) {
+			t.Fatalf("%s: advice %q must not contain %q", name, err, tc.reject)
+		}
+	}
+}

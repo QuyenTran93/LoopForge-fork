@@ -2110,3 +2110,120 @@ func TestEpicGuardStaleOnWrite(t *testing.T) {
 		t.Fatalf("disabled epic branches refused: %v", err)
 	}
 }
+
+// Review-auto F6: a move with clearEpicBranches that sends the recorded epic
+// branch blank still counts it as cleared: while the old branch is on the
+// remote the move is refused, and once it is deleted the save cuts it again
+// from the new base instead of recording the old one.
+func TestEpicBranchClearWithBlankBranchChecksOldBranch(t *testing.T) {
+	st, h, stub := newEpicBranchTestHandler(t)
+	grand, middle, middleBranch := putMovableMiddleEpic(t, st)
+	body := map[string]any{"id": middle.ID, "title": "detached", "parentId": "", "clearEpicBranches": true, "repositoryIds": []string{"epic-web"}, "baseBranch": "", "repositoryBranches": map[string]string{}}
+	stub.existing = map[string]bool{"epic-web/" + middleBranch: true}
+	out := requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", body, http.StatusConflict)
+	if !strings.Contains(out["error"], fmt.Sprintf("cannot clear the epic branch %s (repository web) while it still exists on the remote", middleBranch)) || len(stub.calls) != 0 {
+		t.Fatalf("blank clearing move with the old branch on the remote = %q calls=%+v", out["error"], stub.calls)
+	}
+	if stored, _ := st.Issue(middle.ID); stored.ParentID != grand.ID || stored.RepositoryBranches["epic-web"] != middleBranch {
+		t.Fatalf("refused move was stored: %+v", stored)
+	}
+	stub.existing = map[string]bool{}
+	stub.reset()
+	saveEpicIssue(t, h, body, http.StatusOK)
+	if len(stub.created) != 1 || stub.created[0] != (epicBranchCall{"epic-web", middleBranch, "develop"}) {
+		t.Fatalf("branch must be cut again from the default branch: %+v", stub.created)
+	}
+	stored, _ := st.Issue(middle.ID)
+	if stored.ParentID != "" || stored.RepositoryBranches["epic-web"] != middleBranch {
+		t.Fatalf("detach not stored: %+v", stored)
+	}
+	if from, known := stored.EpicBranchSourceFor("epic-web", middleBranch); !known || from != "" {
+		t.Fatalf("recut branch source = %q known=%v", from, known)
+	}
+}
+
+// Review-auto F7: a move with clearEpicBranches stores the new branch source
+// as pending before pushing, and skips the push when the issue moves again
+// meanwhile: the branch would be cut from the old base, and the issue's old
+// source entry would let a later save record it as cut from that source.
+func TestEpicBranchClearedBranchStoresSourceBeforePush(t *testing.T) {
+	t.Run("pending source stored before the push", func(t *testing.T) {
+		st, h, stub := newEpicBranchTestHandler(t)
+		_, middle, middleBranch := putMovableMiddleEpic(t, st)
+		middle.EpicBranchSources = map[string]domain.EpicBranchSource{"epic-web": {Branch: middleBranch, From: "feature/epic-grand"}}
+		if err := st.PutIssue(middle); err != nil {
+			t.Fatal(err)
+		}
+		var during domain.EpicBranchSource
+		stub.during = func(string) {
+			current, _ := st.Issue(middle.ID)
+			during = current.EpicBranchSources["epic-web"]
+		}
+		saveEpicIssue(t, h, map[string]any{"id": middle.ID, "title": "moved", "parentId": "epic-other", "clearEpicBranches": true}, http.StatusOK)
+		if during != (domain.EpicBranchSource{Branch: middleBranch, From: "feature/epic-other", Pending: true}) {
+			t.Fatalf("source during the push = %+v", during)
+		}
+		if len(stub.created) != 1 || stub.created[0] != (epicBranchCall{"epic-web", middleBranch, "feature/epic-other"}) {
+			t.Fatalf("branch must be cut from the new parent's epic branch: %+v", stub.created)
+		}
+	})
+	t.Run("moved again before the push", func(t *testing.T) {
+		st, h, stub := newEpicBranchTestHandler(t)
+		_, middle, middleBranch := putMovableMiddleEpic(t, st)
+		checks := 0
+		stub.duringExists = func(string) {
+			// The first check is the clearing move's remote check; the
+			// second runs right before the push.
+			if checks++; checks != 2 {
+				return
+			}
+			current, _ := st.Issue(middle.ID)
+			current.ParentID = ""
+			if err := st.PutIssue(current); err != nil {
+				t.Error(err)
+			}
+		}
+		got := saveEpicIssue(t, h, map[string]any{"id": middle.ID, "title": "moved", "parentId": "epic-other", "clearEpicBranches": true}, http.StatusOK)
+		if len(stub.created) != 0 {
+			t.Fatalf("branch cut from the old base was pushed: %+v", stub.created)
+		}
+		if !strings.Contains(strings.Join(got.Warnings, "\n"), fmt.Sprintf("epic branch %s was not created because", middleBranch)) {
+			t.Fatalf("warnings = %v", got.Warnings)
+		}
+	})
+}
+
+// Review-auto F8: a nested epic whose branch was cut from a parent epic
+// branch recut since stays guarded once that parent is delivered: the
+// parent's delivery does not cover the old base, so the move is refused and
+// the recut marker is not reset to the default branch.
+func TestEpicBranchRecutNestedBranchGuardedAfterParentDelivered(t *testing.T) {
+	st, h, _ := newEpicBranchTestHandler(t)
+	grand, middle, middleBranch := putMovableMiddleEpic(t, st)
+	middle.EpicBranchSources = map[string]domain.EpicBranchSource{"epic-web": {Branch: middleBranch, From: domain.EpicBranchFromRecutParent}}
+	if err := st.PutIssue(middle); err != nil {
+		t.Fatal(err)
+	}
+	markEpicDelivered(&grand, "done")
+	if err := st.PutIssue(grand); err != nil {
+		t.Fatal(err)
+	}
+	for _, parentID := range []string{"", "epic-other"} {
+		out := requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", map[string]any{"id": middle.ID, "title": "moved", "parentId": parentID}, http.StatusConflict)
+		if !strings.Contains(out["error"], "recut since") || !strings.Contains(out["error"], middleBranch) {
+			t.Fatalf("move to %q = %q", parentID, out["error"])
+		}
+	}
+	stored, _ := st.Issue(middle.ID)
+	if stored.ParentID != grand.ID || stored.EpicBranchSources["epic-web"].From != domain.EpicBranchFromRecutParent {
+		t.Fatalf("refused move changed the epic: %+v", stored)
+	}
+	// reparentEpicBranchSources keeps the marker on a delivered parent too.
+	h2 := issuesHandlers{deps: &deps{repo: st, epicBranchesEnabled: true}}
+	moved := stored
+	moved.ParentID = ""
+	h2.reparentEpicBranchSources(&moved, stored)
+	if moved.EpicBranchSources["epic-web"].From != domain.EpicBranchFromRecutParent {
+		t.Fatalf("recut marker reset: %+v", moved.EpicBranchSources)
+	}
+}

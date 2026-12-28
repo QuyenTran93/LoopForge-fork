@@ -194,6 +194,9 @@ func middleEpicParentFinished(d *deps, issue, parent domain.Issue, repositories 
 	h.normalizeLegacyIssueBaseBranch(&parent)
 	var repositoryIDs []string
 	recorded := false
+	// recut is set when a recorded branch was cut from a parent epic branch
+	// recut since: the parent's delivery does not cover its old base.
+	recut := false
 	for _, repository := range repositories {
 		branch := issue.WorkBranchForRepository(repository.ID)
 		if branch == "" || issueSharedBranch(branch, repository) {
@@ -203,8 +206,12 @@ func middleEpicParentFinished(d *deps, issue, parent domain.Issue, repositories 
 		// Like guardEpicReparent, a branch the platform cut from the default
 		// branch holds none of the parent's work: that repository keeps no
 		// branch cut from the parent and is left out of the delivery check.
-		if from, known := issue.EpicBranchSourceFor(repository.ID, branch); known && from == "" {
+		from, known := issue.EpicBranchSourceFor(repository.ID, branch)
+		if known && from == "" {
 			continue
+		}
+		if known && from == domain.EpicBranchFromRecutParent {
+			recut = true
 		}
 		repositoryIDs = append(repositoryIDs, repository.ID)
 	}
@@ -216,8 +223,8 @@ func middleEpicParentFinished(d *deps, issue, parent domain.Issue, repositories 
 	grandparentID := strings.TrimSpace(parent.ParentID)
 	grandparent, hasGrandparent := h.epicLookupIssue(grandparentID)
 	switch {
-	case !fromParent || epicDeliveredToDefault(h.epicLookupIssue, parent, repositoryIDs):
-	case grandparentID != "" && grandparentID != parent.ID && hasGrandparent && epicWorkReaches(h.epicLookupIssue, parent, grandparentID, repositoryIDs):
+	case !fromParent || (!recut && epicDeliveredToDefault(h.epicLookupIssue, parent, repositoryIDs)):
+	case !recut && grandparentID != "" && grandparentID != parent.ID && hasGrandparent && epicWorkReaches(h.epicLookupIssue, parent, grandparentID, repositoryIDs):
 		advice = fmt.Sprintf("Move this issue under issue #%d, the parent's parent, whose epic branch already holds the parent's merged work, or reopen parent issue #%d", grandparent.Number, parent.Number)
 	default:
 		advice = fmt.Sprintf("Reopen parent issue #%d. To detach or move this epic instead, merge its epic branch into parent issue #%d's epic branch if needed and delete it on the remote, then save it with the new parent and clearEpicBranches: true to cut a new one from the new base", parent.Number, parent.Number)

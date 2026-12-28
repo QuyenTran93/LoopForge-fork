@@ -466,14 +466,18 @@ func (h issuesHandlers) epicReparented(v, existing domain.Issue) bool {
 // clearReparentedEpicBranches handles clearEpicBranches on a save that moves
 // an epic to another parent (or detaches it): it blanks every branch the
 // reparent guard would report (see reparentKeptBranches), including manually
-// named ones, to let the save cut fresh ones from the new base. It returns
-// those old branches per repository; the save must not record them again (see
-// refuseClearedEpicBranchesOnRemote and epicBranchTarget.fresh).
+// named ones, to let the save cut fresh ones from the new base. A recorded
+// branch the request already sends blank counts as cleared too: the save
+// would plan the same epic branch name again and find the old branch on the
+// remote. It returns those old branches per repository; the save must not
+// record them again (see refuseClearedEpicBranchesOnRemote and
+// epicBranchTarget.fresh).
 func (h issuesHandlers) clearReparentedEpicBranches(v *domain.Issue, existing domain.Issue, clear bool) map[string]string {
 	if !clear || !h.epicReparented(*v, existing) {
 		return nil
 	}
 	old := h.reparentKeptBranches(*v, existing)
+	maps.Copy(old, h.reparentBlankedBranches(*v, existing))
 	if len(old) == 0 {
 		return nil
 	}
@@ -488,6 +492,29 @@ func (h issuesHandlers) clearReparentedEpicBranches(v *domain.Issue, existing do
 	v.RepositoryBranches = branches
 	v.BaseBranch = ""
 	return old
+}
+
+// reparentBlankedBranches returns, per repository still bound to v, the
+// branches existing recorded that v sends blank, with the same coverage as
+// reparentKeptBranches: every recorded branch while v has children, and
+// otherwise only branches named like existing's own epic branch.
+func (h issuesHandlers) reparentBlankedBranches(v, existing domain.Issue) map[string]string {
+	h.normalizeLegacyIssueBaseBranch(&existing)
+	current := v
+	h.normalizeLegacyIssueBaseBranch(&current)
+	hasChildren := h.issueHasChildren(v)
+	blanked := map[string]string{}
+	for _, id := range h.issueBoundRepositoryIDs(current) {
+		branch := existing.WorkBranchForRepository(id)
+		if branch == "" || current.WorkBranchForRepository(id) != "" {
+			continue
+		}
+		if !hasChildren && !recordedEpicBranchName(existing.Number, branch) {
+			continue
+		}
+		blanked[id] = branch
+	}
+	return blanked
 }
 
 // refuseClearedEpicBranchesOnRemote refuses with 409 a move that clears epic
@@ -750,8 +777,18 @@ func (h issuesHandlers) guardEpicReparent(v, existing domain.Issue) ([]string, e
 	}
 	old, ok := h.epicParentOf(existing)
 	repositoryIDs := make([]string, 0, len(kept))
-	for id := range kept {
+	var recut []string
+	for id, branch := range kept {
 		repositoryIDs = append(repositoryIDs, id)
+		if from, known := existing.EpicBranchSourceFor(id, branch); known && from == domain.EpicBranchFromRecutParent {
+			recut = append(recut, branch)
+		}
+	}
+	// A kept branch cut from a parent epic branch that was recut since holds
+	// work from the old base, which the parent's delivery does not cover.
+	if len(recut) > 0 {
+		slices.Sort(recut)
+		return nil, HTTPError{http.StatusConflict, fmt.Sprintf("Issue #%d keeps the epic branch %s, cut from a parent epic branch that was recut since; it may hold work from the old base that the parent's delivery does not cover, so changing its parent would merge that work into the new target. Merge it if needed, delete it on the remote and save with the new parent and clearEpicBranches: true to cut a new one from the new base (or pick a different branch)", existing.Number, strings.Join(slices.Compact(recut), ", "))}
 	}
 	if !ok || epicWorkReaches(h.epicLookupIssue, old, v.ParentID, repositoryIDs) {
 		return nil, nil
@@ -881,7 +918,9 @@ func (h issuesHandlers) reparentEpicBranchSources(v *domain.Issue, existing doma
 			if !epicDeliveredToDefault(h.epicLookupIssue, old, []string{id}) {
 				continue
 			}
-			if source, known := existing.EpicBranchSourceFor(id, branch); !known || source != "" {
+			// A branch cut from a recut parent branch keeps its marker: the
+			// parent's delivery does not cover its old base.
+			if source, known := existing.EpicBranchSourceFor(id, branch); !known || (source != "" && source != domain.EpicBranchFromRecutParent) {
 				reset[id] = branch
 			}
 		}
@@ -1139,7 +1178,10 @@ func (h issuesHandlers) epicBranchAlreadyOwn(target epicBranchTarget) epicBranch
 // or a concurrent save of the same branch recognises the branch as the
 // platform's own (see epicBranchAlreadyOwn). It only does so for a branch that
 // would otherwise be refused when found on the remote (see
-// existingBranchUsable) and that the remote reports missing: a branch that
+// existingBranchUsable), or that a reparenting save cleared (fresh: the
+// issue's old source entry would otherwise stay and a later save could take a
+// branch cut from the new parent as cut from the old source), and that the
+// remote reports missing: a branch that
 // already exists may have been cut from another base. Failures are logged and
 // leave the earlier behaviour (the branch is refused if found later). It
 // reports whether it replaced a pending source with a different one: another
@@ -1153,7 +1195,7 @@ func (h issuesHandlers) epicBranchAlreadyOwn(target epicBranchTarget) epicBranch
 // the caller must not push the branch, which would be cut from the old base
 // and recorded on no issue, so a later save could find it on the remote.
 func (h issuesHandlers) storePendingEpicBranchSource(ctx context.Context, userID int64, target epicBranchTarget) (replaced bool, moved string) {
-	if h.remoteBranchExists == nil || strings.TrimSpace(target.issueID) == "" || target.fresh || target.existingBranchUsable() {
+	if h.remoteBranchExists == nil || strings.TrimSpace(target.issueID) == "" || (!target.fresh && target.existingBranchUsable()) {
 		return false, ""
 	}
 	exists, err := h.remoteBranchExists(ctx, userID, target.repository, target.branch)

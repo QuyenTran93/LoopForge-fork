@@ -1,0 +1,198 @@
+{
+  "%s 未包含预期关键字「%s」": [
+    "%s does not contain the expected keyword %q."
+  ],
+  "%s「%s」在 %d 次运行中出现 %s": [
+    "%s %q across %d runs: %s"
+  ],
+  "- 外部 ID：": [
+    "- External ID: "
+  ],
+  "- 类型：": [
+    "- Type: "
+  ],
+  "- 链接：": [
+    "- URL: "
+  ],
+  "- 需求 %s「%s」": [
+    "- Requirement %s: %q"
+  ],
+  "API 地址已跨源变更，请重新填写自定义审查 API Key": [
+    "API origin changed. Re-enter the custom review API key."
+  ],
+  "LOOP「%s」近 %d 次运行统计：平均 Token %d、平均工具调用 %.1f 次、平均耗时 %.1fs、一次成功率 %.0f%%。%s": [
+    "LOOP %q, last %d runs: average tokens %d, tool calls %.1f, duration %.1fs, first-pass success %.0f%%. %s"
+  ],
+  "。请在平台查看详情。": [
+    ". View the execution in LoopForge."
+  ],
+  "「%s」对应多个需求，请用需求编号，例如：澄清 LOOP-7。": [
+    "%q matches several work items. Use a work item key such as /clarify LOOP-7."
+  ],
+  "「%s」执行 %d 次，返工 %d 次": [
+    "%q executed %d times, including %d reworks"
+  ],
+  "不支持的 CLI：%s": [
+    "unsupported CLI: %s"
+  ],
+  "仓库「%s」未找到匹配的个人 SSH 密钥，请核对检出权限。": [
+    "Repository %q has no matching personal SSH key. Check the checkout credentials."
+  ],
+  "仓库「%s」未配置匹配主机的 Git 令牌。公开仓库可能可以读取，私有仓库检出和推送需要凭据。": [
+    "Repository %q has no Git token for its host. Public repositories may allow reads. Checking out or pushing to a private repository requires credentials."
+  ],
+  "只有平台管理员可以编辑通用模板角色": [
+    "Only platform administrators can edit built-in template roles."
+  ],
+  "在当前项目里没有找到需求「%s」。请用需求编号，例如：澄清 LOOP-7。": [
+    "No work item in this project matches %q. Use a work item key such as /clarify LOOP-7."
+  ],
+  "失败": [
+    " failed"
+  ],
+  "失败阶段：": [
+    "Failure phase: "
+  ],
+  "如运行到步骤「%s」，需要绑定代码仓库。": [
+    "Step %q requires a linked repository if it runs."
+  ],
+  "子 LOOP 已启动": [
+    "Child LOOP started."
+  ],
+  "审查模型：": [
+    "Review model: "
+  ],
+  "工具调用失败": [
+    "Tool failures"
+  ],
+  "已取消": [
+    " cancelled"
+  ],
+  "已完成": [
+    " completed"
+  ],
+  "已将本对话绑定到需求 %s 的 LOOP 运行 %s 的工作区。": [
+    "This conversation is now bound to the workspace for requirement %s, LOOP run %s. "
+  ],
+  "平台当前不支持沙箱「%s」": [
+    "The platform does not support sandbox %q."
+  ],
+  "当前 LOOP 运行：": [
+    "Current LOOP run: "
+  ],
+  "所选执行机器不支持沙箱「%s」": [
+    "The selected runner does not support sandbox %q."
+  ],
+  "执行了同名同类步骤「%s」，另一步骤为 %s": [
+    "A step named %q with the same type also ran as %s"
+  ],
+  "执行器「%s」在当前环境不可用。运行到对应步骤时会失败，可配置后重试。": [
+    "Executor %q is unavailable in this environment. Configure it before running the affected step."
+  ],
+  "未发现需处理的运行轨迹问题": [
+    "No actionable run trace findings."
+  ],
+  "未绑定代码仓库": [
+    "No repository is bound"
+  ],
+  "本对话当前绑定的工作区：%s。": [
+    "Workspace bound to this conversation: %s. "
+  ],
+  "步骤「%s」按仓库执行，请先绑定代码仓库": [
+    "Step %q runs per repository. Link a repository first."
+  ],
+  "流水线已取消": [
+    "Pipeline cancelled"
+  ],
+  "用户名需 2–64 位，以字母或数字开头，只能包含字母、数字、_ . -": [
+    "Username must be 2–64 characters, start with a letter or digit, and use only letters, digits, _, ., or -."
+  ],
+  "用户：": [
+    "User: "
+  ],
+  "省 Token": [
+    "token reduction"
+  ],
+  "等待人工确认": [
+    "Waiting for human confirmation"
+  ],
+  "等待人工验证：": [
+    "Waiting for manual verification: "
+  ],
+  "继续使用本对话当前的工作区。": [
+    "Continuing in the workspace already bound to this conversation. "
+  ],
+  "继续使用本对话当前绑定的需求 %s 的 LOOP 运行 %s 的工作区。": [
+    "Continuing in the workspace for requirement %s, LOOP run %s. "
+  ],
+  "节点「%s」命令门禁退出非 0：%s": [
+    "Node %q did not exit with code 0: %s"
+  ],
+  "节点「%s」已取消，流水线无法继续；请从该节点重跑": [
+    "Node %q was canceled. Retry from that node to continue."
+  ],
+  "节点「%s」执行失败：%s": [
+    "Node %q failed: %s"
+  ],
+  "节点「%s」返工 %d 次，扣 %d 分": [
+    "Node %q needed %d reworks, minus %d points."
+  ],
+  "节点「%s」重试 %d 次，扣 %d 分": [
+    "Node %q needed %d retries, minus %d points."
+  ],
+  "节点「%s」门禁结论为 %s（期望 %s）": [
+    "Node %q submitted %s, expected %s."
+  ],
+  "节点「%s」门禁结论为 %s，扣 %d 分": [
+    "Node %q gate result was %s, minus %d points."
+  ],
+  "规则": [
+    "rule"
+  ],
+  "角色": [
+    "Role ",
+    "role"
+  ],
+  "该用户名已被使用": [
+    "This username is already taken."
+  ],
+  "请先填写自定义审查 API Key": [
+    "Enter the custom review API key first."
+  ],
+  "请先登录后再安装 CLI": [
+    "Sign in to check CLI installation status."
+  ],
+  "请填写 CodeBuddy API Key": [
+    "Enter the CodeBuddy API key."
+  ],
+  "请填写自定义审查 API Key": [
+    "Enter the custom review API key."
+  ],
+  "请填写自定义审查模型 ID": [
+    "Enter the custom review model ID."
+  ],
+  "请选择或填写自定义审查模型 ID": [
+    "Select or enter a custom review model ID."
+  ],
+  "运行已取消": [
+    "the run was cancelled"
+  ],
+  "运行已由用户暂停": [
+    "Run paused by user"
+  ],
+  "运行正在等待人工确认，无需暂停": [
+    "The run is already waiting for human approval and does not need to be paused."
+  ],
+  "门禁开始：": [
+    "Gate started: "
+  ],
+  "门禁未通过：": [
+    "Gate failed: "
+  ],
+  "门禁通过：": [
+    "Gate passed: "
+  ],
+  "需求": [
+    "requirement"
+  ]
+}

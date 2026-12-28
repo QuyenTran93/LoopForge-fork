@@ -331,5 +331,8 @@
   "需求 %s 的 LOOP 运行 %s（%s）": "Yêu cầu %s, lần chạy LOOP %s (%s)",
   "项目 Owner 缺少 %s 凭据。请编辑并保存一次任务，以你的凭据执行": "Owner của dự án chưa có thông tin xác thực %s. Hãy sửa và lưu tác vụ một lần để tác vụ chạy bằng chính thông tin xác thực của mình.",
   "项目 Owner 缺少可用的执行器凭据。请编辑并保存一次任务，以你的凭据执行": "Owner của dự án chưa có thông tin xác thực trình thực thi dùng được. Hãy sửa và lưu tác vụ một lần để tác vụ chạy bằng chính thông tin xác thực của mình.",
-  "；分类：": "; mã: "
+  "；分类：": "; mã: ",
+  "HTML 原型": "Nguyên mẫu HTML",
+  "图片": "Ảnh",
+  "附件": "Tệp đính kèm"
 }

@@ -727,9 +727,9 @@ async function realignBaseline(runId){
     const run=findAlignRun(runId)||{};
     const waitingConfirm=run.nodes?.confirm?.status==='waiting_approval';
     if(waitingConfirm){
-      await api(`/api/runs/${encodeURIComponent(runId)}/reject`,{method:'POST',body:JSON.stringify({nodeId:'confirm',targetId:'resolve',reason:'人工触发重新对齐',context:'请直接执行 git merge origin/master 并逐块解决全部冲突后提交；verify 节点会校验 HEAD 必须是合并提交，只输出计划会被再次打回'})});
+      await api(`/api/runs/${encodeURIComponent(runId)}/reject`,{method:'POST',body:JSON.stringify({nodeId:'confirm',targetId:'resolve',reason:lfT('人工触发重新对齐','Realignment triggered manually','Căn chỉnh lại do người dùng yêu cầu'),context:lfT('请直接执行 git merge origin/master 并逐块解决全部冲突后提交；verify 节点会校验 HEAD 必须是合并提交，只输出计划会被再次打回','Run git merge origin/master directly, resolve every conflict hunk, then commit. The verify node checks that HEAD is a merge commit; output that is only a plan will be sent back again.','Chạy trực tiếp git merge origin/master, xử lý hết từng đoạn xung đột rồi commit. Node verify sẽ kiểm tra HEAD phải là merge commit; nếu chỉ đưa ra kế hoạch thì sẽ bị trả lại lần nữa.')})});
     }else{
-      await api(`/api/runs/${encodeURIComponent(runId)}/retry`,{method:'POST',body:JSON.stringify({nodeId:'resolve',reason:'人工触发重新对齐',context:'请直接执行 git merge origin/master 并逐块解决全部冲突后提交；verify 节点会校验 HEAD 必须是合并提交，只输出计划会被再次打回'})});
+      await api(`/api/runs/${encodeURIComponent(runId)}/retry`,{method:'POST',body:JSON.stringify({nodeId:'resolve',reason:lfT('人工触发重新对齐','Realignment triggered manually','Căn chỉnh lại do người dùng yêu cầu'),context:lfT('请直接执行 git merge origin/master 并逐块解决全部冲突后提交；verify 节点会校验 HEAD 必须是合并提交，只输出计划会被再次打回','Run git merge origin/master directly, resolve every conflict hunk, then commit. The verify node checks that HEAD is a merge commit; output that is only a plan will be sent back again.','Chạy trực tiếp git merge origin/master, xử lý hết từng đoạn xung đột rồi commit. Node verify sẽ kiểm tra HEAD phải là merge commit; nếu chỉ đưa ra kế hoạch thì sẽ bị trả lại lần nữa.')})});
     }
     toast('已触发重新对齐，Agent 开始执行','ok');
     startLiveRun(runId);

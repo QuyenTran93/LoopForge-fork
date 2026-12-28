@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 
 	"github.com/gin-gonic/gin"
@@ -42,7 +43,7 @@ func (h *scheduleHandlers) scheduleJobExecutions(c *gin.Context) {
 		TraceID: strings.TrimSpace(c.Query("traceId")),
 		Limit:   limit,
 	})
-	c.JSON(http.StatusOK, h.scheduleExecutionViews(items))
+	c.JSON(http.StatusOK, h.scheduleExecutionViews(items, locale.Request(c.Request)))
 }
 
 // scheduleExecutionDashboard is one page of the execution dashboard. Total
@@ -120,7 +121,7 @@ func (h *scheduleHandlers) scheduleJobExecutionDashboard(c *gin.Context) {
 		recentFailed = whole.Failed
 	}
 	c.JSON(http.StatusOK, scheduleExecutionDashboard{
-		Items:        h.scheduleExecutionViews(items),
+		Items:        h.scheduleExecutionViews(items, locale.Request(c.Request)),
 		Total:        total,
 		Overview:     scheduleExecutionOverview{Current: current, Previous: previous, Since: now.Truncate(time.Hour).Add(-167 * time.Hour)},
 		Records:      h.repo.CountScheduleJobExecutions(project),
@@ -136,7 +137,7 @@ type scheduleJobExecutionView struct {
 	SessionGone bool `json:"sessionGone,omitempty"`
 }
 
-func (h *scheduleHandlers) scheduleExecutionViews(items []domain.ScheduleJobExecution) []scheduleJobExecutionView {
+func (h *scheduleHandlers) scheduleExecutionViews(items []domain.ScheduleJobExecution, lang locale.Language) []scheduleJobExecutionView {
 	var sessionIDs []string
 	for _, e := range items {
 		// A running execution may record its conversation just before saving it.
@@ -150,6 +151,8 @@ func (h *scheduleHandlers) scheduleExecutionViews(items []domain.ScheduleJobExec
 	}
 	out := make([]scheduleJobExecutionView, len(items))
 	for i, e := range items {
+		e.Error = localizeScheduleError(e.Error, e.Blockers, lang)
+		e.Blockers = localizeScheduleBlockers(e.Blockers, lang)
 		out[i] = scheduleJobExecutionView{ScheduleJobExecution: e}
 		if alive, checked := exists[e.SessionID]; checked && e.Status != "running" {
 			out[i].SessionGone = !alive

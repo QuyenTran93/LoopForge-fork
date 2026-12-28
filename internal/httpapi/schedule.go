@@ -210,10 +210,6 @@ func (h *scheduleHandlers) scheduleJobs(c *gin.Context) {
 			if job.OwnerUserID == 0 && job.SharedTaskID == "" {
 				job.OwnerUserID = existing.OwnerUserID
 			}
-			if job.Blockers == nil {
-				job.Blockers = existing.Blockers
-				job.DependencyWaitingTotal = existing.DependencyWaitingTotal
-			}
 		}
 		if job.Cron == "" && job.IntervalSec < 30 {
 			job.IntervalSec = 300
@@ -238,6 +234,10 @@ func (h *scheduleHandlers) scheduleJobs(c *gin.Context) {
 		job.LastTraceID = prior.LastTraceID
 		job.LastSessionID = prior.LastSessionID
 		job.LastSessionGone = false
+		// Blockers reach clients in their display language, so a save keeps
+		// the stored (content-language) list instead of the echoed one.
+		job.Blockers = prior.Blockers
+		job.DependencyWaitingTotal = prior.DependencyWaitingTotal
 		// The pinned conversation is chosen by the first fixed-mode run, never
 		// by a save; leaving fixed mode unpins it, so re-enabling starts fresh.
 		job.FixedSessionID = ""
@@ -283,6 +283,8 @@ func (h *scheduleHandlers) scheduleJobs(c *gin.Context) {
 			c.JSON(200, visible[0])
 			return
 		}
+		stored.LastError = localizeScheduleError(stored.LastError, stored.Blockers, locale.Request(c.Request))
+		stored.Blockers = localizeScheduleBlockers(stored.Blockers, locale.Request(c.Request))
 		c.JSON(200, stored)
 	}
 }
@@ -333,6 +335,8 @@ func (h *scheduleHandlers) bindScheduleRunAs(c *gin.Context, job *domain.Schedul
 			respond(c, err)
 			return true
 		}
+		stored.LastError = localizeScheduleError(stored.LastError, stored.Blockers, locale.Request(c.Request))
+		stored.Blockers = localizeScheduleBlockers(stored.Blockers, locale.Request(c.Request))
 		c.JSON(200, stored)
 		return true
 	}
@@ -460,6 +464,8 @@ func (h *scheduleHandlers) scheduleJobEnabled(c *gin.Context) {
 		respond(c, err)
 		return
 	}
+	saved.LastError = localizeScheduleError(saved.LastError, saved.Blockers, locale.Request(c.Request))
+	saved.Blockers = localizeScheduleBlockers(saved.Blockers, locale.Request(c.Request))
 	c.JSON(200, withScheduleNextRun(saved))
 }
 
@@ -488,6 +494,8 @@ func (h *scheduleHandlers) scheduleJobRun(c *gin.Context) {
 		respond(c, err)
 		return
 	}
+	job.LastError = localizeScheduleError(job.LastError, job.Blockers, locale.Request(c.Request))
+	job.Blockers = localizeScheduleBlockers(job.Blockers, locale.Request(c.Request))
 	c.JSON(http.StatusAccepted, job)
 }
 
@@ -557,6 +565,11 @@ func (h *scheduleHandlers) guardScheduledBaseline(job domain.ScheduleJob, issues
 	return blocked, nil
 }
 
+// alignRunStartFailedSeparator joins a baseline conflict reason and the error
+// that kept its alignment run from starting. Responses translate both parts
+// and the separator itself (see displayBlockerReason).
+const alignRunStartFailedSeparator = "；对齐 Run 启动失败："
+
 // blockerFromConflict turns an AlignConflictError into a structured blocker
 // and makes sure an alignment run exists, linking its ID so the UI can jump
 // to the auto-resolve run.
@@ -573,7 +586,7 @@ func (h *scheduleHandlers) blockerFromConflict(job domain.ScheduleJob, repo doma
 	}
 	if runID, err := h.startBaselineAlignRun(job, repo, conflict, responsibleUserID); err != nil {
 		log.Printf("baseline align run start failed: repo=%s: %v", repo.ID, err)
-		blocker.Reason = blocker.Reason + "；对齐 Run 启动失败：" + err.Error()
+		blocker.Reason = blocker.Reason + alignRunStartFailedSeparator + err.Error()
 	} else if runID != "" {
 		blocker.AlignRunID = runID
 	} else if runID, ok := h.activeAlignRunID(repo.ID); ok {

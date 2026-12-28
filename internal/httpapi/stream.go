@@ -56,6 +56,7 @@ func (h *streamHandlers) streamRun(c *gin.Context) {
 	c.Header("X-Accel-Buffering", "no")
 	ping := time.NewTicker(15 * time.Second)
 	defer ping.Stop()
+	lang := locale.Request(r)
 	after, _ := strconv.ParseInt(c.Query("after"), 10, 64)
 	logsAfter, _ := strconv.ParseInt(c.Query("logsAfter"), 10, 64)
 	for {
@@ -70,7 +71,7 @@ func (h *streamHandlers) streamRun(c *gin.Context) {
 			logDelta := make([]domain.LogRecord, 0)
 			for _, event := range run.Telemetry {
 				if event.Sequence > after {
-					delta = append(delta, slimTelemetryEvent(event))
+					delta = append(delta, localizeTelemetryEvent(slimTelemetryEvent(event), lang))
 				}
 			}
 			after = run.TelemetrySequence
@@ -86,7 +87,7 @@ func (h *streamHandlers) streamRun(c *gin.Context) {
 			if len(logDelta) > 80 {
 				logDelta = logDelta[len(logDelta)-80:]
 			}
-			run = withExecutionTarget(h.repo, publicLiveRun(run))
+			run = withExecutionTarget(h.repo, publicLiveRun(run, lang))
 			raw, _ := json.Marshal(map[string]any{"run": run, "telemetryDelta": delta, "logDelta": logDelta})
 			_, _ = fmt.Fprintf(w, "id: %d\nevent: run\ndata: %s\n\n", run.Revision, raw)
 			c.Writer.Flush()
@@ -512,7 +513,7 @@ func (h *streamHandlers) executeClarify(ctx context.Context, issue domain.Issue,
 	prompt.WriteString(issue.Title)
 	prompt.WriteString(lang.Text("\n描述：", "\nDescription: "))
 	prompt.WriteString(issue.Description)
-	if assets := issueAssetsClarifySummary(h.repo, issue.ID); assets != "" {
+	if assets := issueAssetsClarifySummary(lang, h.repo, issue.ID); assets != "" {
 		prompt.WriteString(assets)
 	}
 	if len(request.History) > 0 {

@@ -263,17 +263,29 @@ func TestVietnameseWorkspaceNoticesKeepIssueAndRunOrder(t *testing.T) {
 }
 
 // A format-string zh matches only its own key, and a broad Vietnamese pattern
-// never captures literal copy of a message English knows more precisely.
+// never captures literal copy of a message the catalog knows more precisely.
 func TestBroadVietnamesePatternsDoNotCaptureOtherMessages(t *testing.T) {
 	const zh, en = "子 LOOP %s 已完成，交接 %d 个产物", "Child LOOP %s completed and handed off %d artifacts."
-	if got := Vietnamese.Text(zh, en); got != en {
-		t.Fatalf("Text(format string) = %q, want English fallback", got)
+	if got := Vietnamese.Text(zh, en); got != "LOOP con %s đã hoàn tất và bàn giao %d tạo phẩm." {
+		t.Fatalf("Text(format string) = %q, want its own Vietnamese entry", got)
 	}
-	if got := Vietnamese.Message("子 LOOP r1 已完成，交接 3 个产物"); got != "Child LOOP r1 completed and handed off 3 artifacts." {
+	if got := Vietnamese.Message("子 LOOP r1 已完成，交接 3 个产物"); got != "LOOP con r1 đã hoàn tất và bàn giao 3 tạo phẩm." {
 		t.Fatalf("Message = %q", got)
 	}
 	if got := Vietnamese.Message("子 LOOP r1 failed"); got != "LOOP con r1 đã kết thúc với trạng thái failed." {
 		t.Fatalf("broad pattern no longer matches its own message: %q", got)
+	}
+	// A format string without a Vietnamese entry falls back to the caller's
+	// English instead of a broader Vietnamese pattern.
+	vi := CatalogEntries(Vietnamese)
+	for key, english := range CatalogEntries(English) {
+		if vi[key] != "" || !hasVerbs(key) {
+			continue
+		}
+		if got := Vietnamese.Text(key, english); got != english {
+			t.Fatalf("Text(%q) = %q, want English fallback %q", key, got, english)
+		}
+		return
 	}
 }
 
@@ -332,5 +344,62 @@ func TestPatternMatchingSkipsOversizedText(t *testing.T) {
 	}
 	if got, ok := LocalizedMessage(Vietnamese, long); ok {
 		t.Fatalf("oversized text was pattern-matched for vi: %.40q", got)
+	}
+}
+
+func TestForMessageDetectsVietnamese(t *testing.T) {
+	cases := map[string]Language{
+		"你好":                          Chinese,
+		"/clarify LOOP-7":             English,
+		"Please review the café menu": English,
+		"Đăng nhập bằng số điện thoại": Vietnamese,
+		"tôi muốn xem tiến độ":         Vietnamese,
+		"ăn":                           Vietnamese,
+		"Xác nhận 部署":                  Chinese,
+	}
+	for text, want := range cases {
+		if got := ForMessage(text); got != want {
+			t.Errorf("ForMessage(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+// Every Vietnamese entry of the bots catalog is what a Vietnamese reader
+// gets for its Chinese key, and Chinese keeps the source text.
+func TestBotsCatalogServesVietnamese(t *testing.T) {
+	raw, err := catalogFiles.ReadFile("catalog/vi/bots.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vi map[string]string
+	if err := json.Unmarshal(raw, &vi); err != nil {
+		t.Fatal(err)
+	}
+	en := CatalogEntries(English)
+	for zh, want := range vi {
+		if hasVerbs(zh) && en[zh] == "" {
+			continue // a pattern for concatenated text, covered by its callers
+		}
+		english := en[zh]
+		if english == "" {
+			english = "x"
+		}
+		if got := Vietnamese.Text(zh, english); got != keepEdgeSpace(want, english) {
+			t.Errorf("Vietnamese.Text(%q) = %q, want %q", zh, got, want)
+		}
+		if got := Chinese.Text(zh, english); got != zh {
+			t.Errorf("Chinese.Text(%q) = %q", zh, got)
+		}
+	}
+}
+
+// The sentinel is spliced into the message with %w, so the whole sentence
+// needs its own entry; otherwise its Chinese prefix survives translation.
+func TestRemoteBranchExistsMessageHasNoChinese(t *testing.T) {
+	const stored = "远端已存在分支 feature/x，请选择继续已有分支或调整命名设置"
+	for _, lang := range []Language{English, Vietnamese} {
+		if got := lang.Message(stored); ContainsHan(got) || !strings.Contains(got, "feature/x") {
+			t.Errorf("%s.Message = %q", lang, got)
+		}
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
 	"agentflow/internal/gitwork"
+	"agentflow/internal/locale"
 	"agentflow/internal/runtime"
 
 	"github.com/gin-gonic/gin"
@@ -280,7 +281,7 @@ func (h *runsHandlers) runWorkspace(c *gin.Context) {
 		}
 		if gitUnavailable {
 			payload["gitUnavailable"] = true
-			payload["warning"] = workspaceGitUnavailableWarning
+			payload["warning"] = locale.Request(c.Request).Message(workspaceGitUnavailableWarning)
 		}
 		if location := h.nativeWorkspaceLocation(c.Request, run, ""); location != nil {
 			if location.showHostPath {
@@ -378,7 +379,7 @@ func (h *runsHandlers) runWorkspace(c *gin.Context) {
 const workspaceGitUnavailableWarning = "当前无法读取 Git 变更和历史，工作区文件仍可浏览。"
 
 func respondWorkspaceGitUnavailable(c *gin.Context, operation string, run domain.Run) {
-	payload := gin.H{"gitUnavailable": true, "warning": workspaceGitUnavailableWarning}
+	payload := gin.H{"gitUnavailable": true, "warning": locale.Request(c.Request).Message(workspaceGitUnavailableWarning)}
 	switch operation {
 	case domain.RunnerWorkspaceOperationLog:
 		payload["repository"], payload["branch"], payload["head"], payload["commits"] = c.Query("repository"), "", "", []workspaceCommit{}

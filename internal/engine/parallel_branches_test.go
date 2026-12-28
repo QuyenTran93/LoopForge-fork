@@ -444,7 +444,7 @@ fi`
 					t.Fatal("fresh review output did not reach the join")
 				}
 			} else {
-				if !strings.Contains(got.Nodes["review"].Error, "重新生成") || got.Nodes["summary"].Attempt != 0 {
+				if !strings.Contains(got.Nodes["review"].Error, "regenerate it for this run") || got.Nodes["summary"].Attempt != 0 {
 					t.Fatalf("stale file passed review or let the join start: %+v", got.Nodes)
 				}
 				for _, artifact := range got.Artifacts {

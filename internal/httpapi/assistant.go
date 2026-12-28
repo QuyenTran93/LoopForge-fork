@@ -184,6 +184,10 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 		return
 	}
 	defer h.active.Delete(fmt.Sprintf("%d/%s", ownerID, req.SessionID))
+	// A transcript read in English or Vietnamese carries translated notes;
+	// compare and store it with the Chinese source.
+	prior, _ := h.repo.AssistantSession(ownerID, req.SessionID)
+	req.Messages = restoreTranscriptNotes(req.Messages, prior.Messages)
 	if err := h.bindSOPDesignerTranscript(ownerID, &req); err != nil {
 		c.JSON(409, gin.H{"error": err.Error()})
 		return
@@ -481,7 +485,7 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 		c.Status(200)
 		var mu sync.Mutex
 		emit = func(event string, payload any) {
-			data, err := json.Marshal(payload)
+			data, err := transcriptJSON(payload, req.uiLanguage())
 			if err != nil {
 				return
 			}

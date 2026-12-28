@@ -3,6 +3,7 @@ package httpapi
 import (
 	"agentflow/internal/apperr"
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"errors"
 	"github.com/gin-gonic/gin"
@@ -261,7 +262,16 @@ func (h *projectsHandlers) deleteProject(c *gin.Context) {
 		return
 	}
 	if blockers := h.projectDeleteBlockers(p.ID); len(blockers) > 0 {
-		c.JSON(http.StatusConflict, gin.H{"error": "项目「" + p.Name + "」还有" + strings.Join(blockers, "、") + "，请先停止后再删除"})
+		// The error writer translates the sentence; its blocker list is
+		// assembled here, so each item is translated before joining.
+		lang, sep := locale.Request(c.Request), "、"
+		if lang.IsEnglish() {
+			sep = ", "
+		}
+		for i, blocker := range blockers {
+			blockers[i] = lang.Message(blocker)
+		}
+		c.JSON(http.StatusConflict, gin.H{"error": "项目「" + p.Name + "」还有" + strings.Join(blockers, sep) + "，请先停止后再删除"})
 		return
 	}
 	now := time.Now().UTC()

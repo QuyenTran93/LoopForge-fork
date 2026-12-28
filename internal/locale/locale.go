@@ -138,7 +138,9 @@ func (l Language) Text(zh, en string) string {
 	return zh
 }
 
-// ForMessage is used for integrations such as chat bots which have no browser.
+// ForMessage is used for integrations such as chat bots which have no browser:
+// Chinese text answers in Chinese, text with Vietnamese letters (ă, đ, ơ, ư
+// or a tone-marked vowel) in Vietnamese, anything else in English.
 func ForMessage(text string) Language {
 	if strings.TrimSpace(text) == "" {
 		return Default()
@@ -146,7 +148,23 @@ func ForMessage(text string) Language {
 	if ContainsHan(text) {
 		return Chinese
 	}
+	if containsVietnamese(text) {
+		return Vietnamese
+	}
 	return English
+}
+
+// containsVietnamese reports letters that only Vietnamese uses among the
+// languages bots see: ă, đ, ơ, ư and the tone-marked vowels of the Latin
+// Extended Additional block (U+1EA0–U+1EF9).
+func containsVietnamese(text string) bool {
+	return strings.ContainsFunc(text, func(r rune) bool {
+		switch r {
+		case 'ă', 'Ă', 'đ', 'Đ', 'ơ', 'Ơ', 'ư', 'Ư':
+			return true
+		}
+		return r >= 0x1EA0 && r <= 0x1EF9
+	})
 }
 
 func ContainsHan(text string) bool {

@@ -14,6 +14,7 @@ import (
 	"agentflow/internal/domain"
 	"agentflow/internal/gitwork"
 	"agentflow/internal/knowledge"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"agentflow/internal/testutil/dockercache"
@@ -523,9 +524,10 @@ func TestShellAndPythonScriptNodesExecuteInOrder(t *testing.T) {
 	if len(finished.Artifacts) == 0 || finished.Nodes["python"].Status != "succeeded" {
 		t.Fatalf("script run did not produce artifact: %+v", finished)
 	}
+	lang := locale.Language(finished.ExecutionContext.Language)
 	for _, nodeID := range []string{"shell", "python"} {
 		output := finished.Nodes[nodeID].Output
-		if !strings.Contains(output, "# Script result") || !strings.Contains(output, "Stdout: (empty)") {
+		if !strings.Contains(output, lang.Text("# 脚本执行结果", "# Script result")) || !strings.Contains(output, lang.Text("标准输出：无", "Standard output: None")) {
 			t.Fatalf("script %s did not retain an execution summary: %q", nodeID, output)
 		}
 	}
@@ -2068,7 +2070,7 @@ func TestRenderPromptAppendsIssueIdentityFromStore(t *testing.T) {
 	}
 	wf := domain.WorkflowDefinition{ID: "generic-product-delivery", Nodes: []domain.WorkflowNode{{ID: "tapd", AgentID: "product-tapd"}}}
 	node := domain.WorkflowNode{ID: "tapd", AgentID: "product-tapd"}
-	run := domain.Run{Input: "在soul广场页面新增一个banner", ExecutionContext: domain.TelemetryContext{IssueID: issue.ID}}
+	run := domain.Run{Input: "在soul广场页面新增一个banner", ExecutionContext: domain.TelemetryContext{IssueID: issue.ID, Language: "en"}}
 	got := renderPromptWithStore(s, wf, node, run)
 	if !strings.Contains(got, "External ID: 1010000000100001887") || strings.Contains(got, "回写") {
 		t.Fatalf("old run prompt must receive live TAPD identity:\n%s", got)
@@ -2227,9 +2229,9 @@ func TestRolePromptCompilesTaskbook(t *testing.T) {
 		Prompt:       "实现登录限流。仓库：{{repository}}\n需求：{{input}}\n先修改实现，再运行测试。",
 		Verification: []domain.VerificationGate{{Name: "单测门禁"}},
 	}
-	run := domain.Run{Input: "每分钟最多 10 次", Repository: domain.RepositoryContext{RepositoryID: "repo", Name: "service", GongfengProjectID: "team/service", BaseBranch: "main"}, Nodes: map[string]*domain.NodeRun{"build": {Feedback: "补充边界用例"}}}
+	run := domain.Run{Input: "每分钟最多 10 次", ExecutionContext: domain.TelemetryContext{Language: "en"}, Repository: domain.RepositoryContext{RepositoryID: "repo", Name: "service", GongfengProjectID: "team/service", BaseBranch: "main"}, Nodes: map[string]*domain.NodeRun{"build": {Feedback: "补充边界用例"}}}
 	got := applyPromptPlaceholders(nil, domain.WorkflowDefinition{}, node, role, run)
-	for _, want := range []string{"# Node task brief", "## Acting role\n\n开发工程师", "## Task description\n\n实现登录限流", "每分钟最多 10 次", "service (team/service), latest remote baseline main, work branch for this run", "先修改实现", "change-report.json", "单测门禁 must pass, with real command evidence retained", "fix only failed items", "补充边界用例"} {
+	for _, want := range []string{"# Node task brief", "## Assigned role\n\n开发工程师", "## Instructions\n\n实现登录限流", "每分钟最多 10 次", "service (team/service), current remote base main, work branch", "先修改实现", "change-report.json", "单测门禁 must pass. Retain evidence from the actual commands.", "Fix failed items only", "补充边界用例"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("compiled taskbook does not contain %q:\n%s", want, got)
 		}
@@ -3118,7 +3120,7 @@ func TestShouldRecordLogSkipsModelGeneration(t *testing.T) {
 
 func TestDockerImageBuildNotice(t *testing.T) {
 	t.Parallel()
-	if dockerImageBuildLabel(nil) != "沙箱镜像" {
+	if dockerImageBuildLabel(nil) != "Sandbox image" {
 		t.Fatalf("empty snap label = %q", dockerImageBuildLabel(nil))
 	}
 	snap := &domain.RunnerSandboxSpec{Dockerfile: &domain.DockerfileDefinition{ID: "skillhub-backend", Name: "Skillhub Backend", Content: "FROM debian"}}

@@ -513,7 +513,7 @@ func TestExecutionRestoreDoesNotIgnoreCorruptSavedCheckpoint(t *testing.T) {
 	if err := e.repo.DB.Model(&repo.WorkspaceCheckpoint{}).Where("run_id = ?", id).Update("sha256", "invalid").Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := e.RestoreConversationWorkspaceIfNeeded(context.Background(), id); err == nil || !strings.Contains(err.Error(), "validation failed") {
+	if err := e.RestoreConversationWorkspaceIfNeeded(context.Background(), id); err == nil || !strings.Contains(err.Error(), "verification failed") {
 		t.Fatalf("corrupt saved data silently replaced: %v", err)
 	}
 	r, _ := e.repo.RunState(id)

@@ -507,6 +507,15 @@ func (r *BotInteractionsRepo) BotInteractionRecords(botID string) ([]domain.BotI
 	return rows, err
 }
 
+// RecentBotConversationMessages lists the latest chat messages people sent
+// in a conversation (newest first), leaving out Bot posts and card actions;
+// the clarification flow reads them for the chat's language.
+func (r *BotInteractionsRepo) RecentBotConversationMessages(conversationID, excludeID string, limit int) ([]domain.BotInteraction, error) {
+	var rows []domain.BotInteraction
+	err := r.DB.Where("conversation_id = ? AND id <> ? AND (action = '' OR action IS NULL)", conversationID, excludeID).Order("created_at desc, id desc").Limit(limit).Find(&rows).Error
+	return rows, err
+}
+
 // BotInteractionsAwaitingReview lists a project's interactions that need a
 // manual decision, including records of deleted Bots (project snapshot).
 func (r *BotInteractionsRepo) BotInteractionsAwaitingReview(projectID string) ([]domain.BotInteraction, error) {

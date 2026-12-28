@@ -3622,18 +3622,24 @@ paths:
       description: >-
         Same body as the preview. The plan is recomputed on the server; when
         it is not ok nothing is written and 409 bundle_import_blocked returns
-        the plan. Writes MCP servers, rules, skills (with files), roles and
-        LOOPs (nested before parents) in one transaction: any failure writes
-        nothing. Overwrites archive the previous content as a definition
-        revision (agent and workflow revisions as usual, kind rule, skill or
-        mcp for the others; skill and MCP revisions keep the replaced files
-        in archivedFiles[{path, mode, size, sha256, content (base64)}], MCP
-        header and environment values are masked; the newest 5 skill or MCP
-        revisions are kept, 20 for the other kinds; rule, skill and MCP
-        revisions have no restore route). Placeholders ${bundle-secret:<ref>}
-        are replaced by secrets[ref], only in the MCP server, field and name
-        the manifest declares the ref for; without a value the header/environment key is
-        dropped and listed in requirements (kind secret).
+        the plan. Writes MCP servers, rules, skills (with files), roles,
+        sandbox profiles (with Dockerfile build-context files) and LOOPs
+        (sandboxes and nested LOOPs before the LOOPs that use them) in one
+        transaction: any failure writes nothing. Overwrites archive the
+        previous content as a definition revision (agent and workflow
+        revisions as usual, kind rule, skill or mcp for the others; skill and
+        MCP revisions keep the replaced files in archivedFiles[{path, mode,
+        size, sha256, content (base64)}], MCP header and environment values
+        are masked; the newest 5 skill or MCP revisions are kept, 20 for the
+        other kinds; rule, skill and MCP revisions have no restore route).
+        Sandboxes are the exception: a sandbox overwrite replaces the stored
+        profile and keeps no revision (overwritten[].revisionId is empty), so
+        environment values not provided in secrets are lost. Placeholders
+        ${bundle-secret:<ref>} are replaced by secrets[ref], only in the MCP
+        server or sandbox, field and name the manifest declares the ref for
+        (sandbox refs are sandbox.<sandboxId>.environment.<NAME>); without a
+        value the header/environment key is dropped and listed in
+        requirements (kind secret).
       requestBody:
         required: true
         content:
@@ -6415,7 +6421,7 @@ components:
           type: object
           properties:
             projectId: {type: string, description: Target project; required unless the bundle has only MCP servers imported with mcpScope personal}
-            shared: {type: boolean, description: "Share every imported role, rule, skill and LOOP (existing sharing rules apply)"}
+            shared: {type: boolean, description: "Share every imported role, rule, skill, sandbox profile and LOOP (existing sharing rules apply). A shared sandbox is visible to other projects with its environment values"}
             mcpScope: {type: string, enum: [project, personal], default: project, description: personal applies to MCP servers only}
             sandboxProfileId: {type: string, description: "Sandbox profile visible in the target project for imported LOOPs; needed (or autoSelectSandbox) unless the LOOPs' sandbox is in the bundle, and wins over it when given (unless keepBundledSandbox). A chosen profile that is not available blocks every imported LOOP, also one whose sandbox is in the bundle"}
             autoSelectSandbox: {type: boolean, description: Imported LOOPs pick a sandbox per run}

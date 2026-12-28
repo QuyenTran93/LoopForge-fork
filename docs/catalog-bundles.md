@@ -105,8 +105,9 @@ page opens the same wizard:
 2. **Destination**
    - *Destination project*: only projects you can write to; the current
      project is selected.
-   - *Share*: imported roles, LOOPs, rules and skills become visible to other
-     projects (normal sharing rules apply).
+   - *Share*: imported roles, LOOPs, rules, skills and sandboxes (with their
+     environment values) become visible to other projects (normal sharing
+     rules apply).
    - *MCP scope* (only when the bundle has MCP servers): this project, or
      personal (only you).
    - *LOOP sandbox* (only when the bundle has LOOPs): let the Agent choose, or

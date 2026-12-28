@@ -135,7 +135,11 @@ func TestOpenAPIBundleSchemasHaveNoStrayKeys(t *testing.T) {
 		t.Fatal("no Bundle schemas")
 	}
 	shared := schemas["BundleImportRequest"].(map[string]any)["properties"].(map[string]any)["target"].(map[string]any)["properties"].(map[string]any)["shared"].(map[string]any)
-	if desc, _ := shared["description"].(string); !strings.Contains(desc, "role, rule, skill and LOOP") {
+	if desc, _ := shared["description"].(string); !strings.Contains(desc, "role, rule, skill, sandbox profile and LOOP") || !strings.Contains(desc, "environment values") {
 		t.Fatalf("target.shared description = %q", desc)
+	}
+	importOp := doc["paths"].(map[string]any)["/api/bundles/import"].(map[string]any)["post"].(map[string]any)
+	if desc, _ := importOp["description"].(string); !strings.Contains(desc, "sandbox overwrite replaces the stored") || !strings.Contains(desc, "keeps no revision") {
+		t.Fatalf("importBundle description must document that a sandbox overwrite keeps no revision: %q", desc)
 	}
 }

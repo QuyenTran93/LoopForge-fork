@@ -116,8 +116,8 @@ const (
 // BundleImportTarget is where an import writes.
 type BundleImportTarget struct {
 	ProjectID string `json:"projectId"`
-	// Shared marks every imported agent, rule, skill and LOOP as shared,
-	// through the existing sharing rules.
+	// Shared marks every imported agent, rule, skill, sandbox profile and
+	// LOOP as shared, through the existing sharing rules.
 	Shared bool `json:"shared,omitempty"`
 	// MCPScope is "project" (default) or "personal" (MCP servers only).
 	MCPScope          string `json:"mcpScope,omitempty"`

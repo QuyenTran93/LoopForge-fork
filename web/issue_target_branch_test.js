@@ -120,7 +120,7 @@ assert.equal(input.disabled, false);
 // delivery the issue asked for, not a baseline merge.
 const dctx = {issueManuallyClosed: () => false, deliveryMRLinked: () => true};
 vm.createContext(dctx);
-load(dctx, ["deliveryMRList", "issueSelectedTargetBranches", "deliveryMRIntoSelectedTarget", "deliveryMergedIntoSelectedTarget", "deliveryLockedLabel"]);
+load(dctx, ["deliveryMRList", "issueSelectedTargetBranches", "deliveryMRBoundRepository", "deliveryMRIntoSelectedTarget", "deliveryMergedIntoSelectedTarget", "deliveryLockedLabel"]);
 const mr = (extra) => ({url: "https://git.example/g/api/-/merge_requests/1", state: "integrated", ...extra});
 const targeted = (mrs, extra = {}) => ({deliveryMrState: "integrated", deliveryMrs: mrs, targetBranches: {r1: "release/1.2"}, repositoryIds: ["r1"], ...extra});
 assert.equal(dctx.deliveryLockedLabel(targeted([mr({repositoryId: "r1", targetBranch: "release/1.2"})])), "MR 已合入");
@@ -141,6 +141,15 @@ assert.equal(dctx.deliveryLockedLabel(targeted([closedMR, mr({repositoryId: "r1"
 // count as merged into the selected target even when its branch name matches.
 assert.equal(dctx.deliveryMRIntoSelectedTarget(targeted([]), mr({targetBranch: "release/1.2", unboundRepository: true})), false, "unbound repository MR");
 assert.equal(dctx.deliveryLockedLabel(targeted([mr({targetBranch: "release/1.2", unboundRepository: true})])), "已合入基线", "unbound repository MR keeps the baseline label");
+// Review-auto F21: the issue's own deliveryMrs carry no unboundRepository
+// flag; an MR without a repositoryId whose project is none of the bound
+// repositories' projects keeps the baseline label on the issue page too.
+dctx.state = {data: {repositories: [{id: "r1", gongfengProjectId: "g/api"}, {id: "r2", gongfengProjectId: "g/web"}]}};
+assert.equal(dctx.deliveryLockedLabel(targeted([mr({project: "g/other", targetBranch: "release/1.2"})])), "已合入基线", "unbound project on the issue page");
+assert.equal(dctx.deliveryMRIntoSelectedTarget(targeted([]), mr({project: "G/API", targetBranch: "release/1.2"})), true, "bound project resolves to its repository");
+assert.equal(dctx.deliveryMRIntoSelectedTarget(targeted([], {repositoryIds: ["r1", "r2"]}), mr({project: "g/web", targetBranch: "release/1.2"})), false, "a bound project is compared with its own repository's target");
+assert.equal(dctx.deliveryMRIntoSelectedTarget(targeted([], {repositoryIds: ["r1", "r3"]}), mr({project: "g/other", targetBranch: "release/1.2"})), true, "a bound repository without a known project leaves it unknown");
+delete dctx.state;
 assert.match(en, /"已合入目标分支": ?"Merged into target branch"/);
 assert.match(vi, /"已合入目标分支": ?"Đã hợp nhất vào nhánh đích"/);
 // Review-auto F6: the other delivery views use the same label: the

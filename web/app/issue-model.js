@@ -402,13 +402,40 @@ const deliveryMRStateText={merged:'已合入',integrated:'已合入基线',opene
 function issueSelectedTargetBranches(i){
   return Object.entries(i?.targetBranches||{}).map(([id,b])=>[String(id).trim(),String(b||'').trim()]).filter(([id,b])=>id&&b);
 }
+// The bound repository an MR without a recorded repositoryId belongs to,
+// resolved from the repository catalog the way the server does for the
+// delivery dashboard (deliveryMRRepository in internal/repo/delivery.go):
+// {id} when exactly one bound repository has the MR's project, {unbound:true}
+// when the project is known, every bound repository has a project and none is
+// the MR's, otherwise {} (unknown).
+function deliveryMRBoundRepository(i,mr){
+  const project=String(mr?.project||'').trim().toLowerCase();
+  if(!project)return {};
+  const bound=[...new Set([...(i?.repositoryIds||[]),i?.repositoryId].map(id=>String(id||'').trim()).filter(Boolean))];
+  if(!bound.length)return {};
+  const catalog=(typeof state!=='undefined'&&state?.data?.repositories)||[];
+  let match='',known=0;
+  for(const id of bound){
+    const repo=catalog.find(r=>r.id===id),repoProject=String(repo?.gongfengProjectId||'').trim().toLowerCase();
+    if(!repoProject)continue;
+    known++;
+    if(repoProject!==project)continue;
+    if(match&&match!==id)return {};
+    match=id;
+  }
+  if(match)return {id:match};
+  return known===bound.length?{unbound:true}:{};
+}
 function deliveryMRIntoSelectedTarget(i,mr){
   // An MR of a repository the issue is not bound to never counts, even when
-  // its target branch has the selected name.
+  // its target branch has the selected name. The delivery dashboard flags it
+  // (unboundRepository); the issue's own deliveryMrs are resolved here.
   if(String(mr?.state||'').toLowerCase()!=='integrated'||mr?.unboundRepository)return false;
   const targets=issueSelectedTargetBranches(i);
   if(!targets.length)return false;
-  const branch=String(mr?.targetBranch||'').trim(),repo=String(mr?.repositoryId||'').trim();
+  let repo=String(mr?.repositoryId||'').trim();
+  if(!repo){const resolved=deliveryMRBoundRepository(i,mr);if(resolved.unbound)return false;repo=resolved.id||'';}
+  const branch=String(mr?.targetBranch||'').trim();
   if(repo){const target=targets.find(([id])=>id===repo)?.[1]||'';return !!target&&(!branch||branch===target);}
   if(branch)return targets.some(([,b])=>b===branch);
   // No repository or target recorded on the MR: only a single-repository

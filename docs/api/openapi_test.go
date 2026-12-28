@@ -143,3 +143,36 @@ func TestOpenAPIBundleSchemasHaveNoStrayKeys(t *testing.T) {
 		t.Fatalf("importBundle description must document that a sandbox overwrite keeps no revision: %q", desc)
 	}
 }
+
+// An unquoted " #" starts a YAML comment and silently cuts a description off
+// (review a3ae47c5 F20): the save warnings description must parse whole.
+func TestOpenAPISaveWarningsDescriptionIsNotCutOff(t *testing.T) {
+	var doc map[string]any
+	if err := yaml.Unmarshal(OpenAPI, &doc); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	var walk func(node any)
+	walk = func(node any) {
+		switch v := node.(type) {
+		case map[string]any:
+			for key, value := range v {
+				if s, ok := value.(string); ok && key == "description" && strings.HasPrefix(s, "Non-fatal save warnings") {
+					found = true
+					if !strings.HasSuffix(s, "(a fixed marker, never a branch name).") || !strings.Contains(s, "issue #N changed from X") {
+						t.Errorf("save warnings description is cut off: %q", s)
+					}
+				}
+				walk(value)
+			}
+		case []any:
+			for _, item := range v {
+				walk(item)
+			}
+		}
+	}
+	walk(doc)
+	if !found {
+		t.Fatal("save warnings description not found")
+	}
+}

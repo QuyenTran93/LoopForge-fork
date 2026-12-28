@@ -20,6 +20,13 @@ type BundleClosureOptions struct {
 	// MCPVisible limits MCP key resolution to servers the caller may see.
 	// Nil allows every server.
 	MCPVisible func(domain.MCPServerDefinition) bool
+	// IncludeSandbox pulls the fixed sandbox of each LOOP in the closure into
+	// the bundle (plan D4) when the LOOP's project sees it and SandboxVisible
+	// allows it. Otherwise the LOOP keeps a sandbox requirement.
+	IncludeSandbox bool
+	// SandboxVisible limits the sandboxes pulled in to those the caller may
+	// read. Nil allows every sandbox.
+	SandboxVisible func(domain.SandboxProfile) bool
 }
 
 type bundleQueueItem struct {
@@ -37,6 +44,15 @@ type bundleResolver struct {
 	templates []GenericTemplate
 	mcp       []domain.MCPServerDefinition
 	loaded    map[string]bool
+	// sandboxes caches the stored sandbox behind each LOOP sandbox ID, so
+	// LOOPs sharing a sandbox read it once per export.
+	sandboxes map[string]bundleSandboxLookup
+}
+
+type bundleSandboxLookup struct {
+	profile domain.SandboxProfile
+	ok      bool
+	err     error
 }
 
 func (b *bundleResolver) allRules() []domain.RuleDefinition {
@@ -80,7 +96,8 @@ func (r *CatalogRepo) BundleClosure(items []domain.BundleItemRef, opts BundleClo
 		TemplateSkills: map[string]bool{},
 		Files:          map[domain.BundleItemRef]map[string][]byte{},
 	}
-	res := &bundleResolver{r: r, loaded: map[string]bool{}}
+	res := &bundleResolver{r: r, loaded: map[string]bool{}, sandboxes: map[string]bundleSandboxLookup{}}
+	selectedSandbox := false
 	var missing []domain.BundleItemRef
 	seen := map[domain.BundleItemRef]bool{}
 	identity := map[domain.BundleItemRef]string{}
@@ -113,6 +130,19 @@ func (r *CatalogRepo) BundleClosure(items []domain.BundleItemRef, opts BundleClo
 				src.MCPServers = append(src.MCPServers, server)
 			}
 			continue
+		}
+		if ref.Type == domain.BundleAssetSandbox {
+			reserved, err := r.IsReservedSandboxID(ref.ID)
+			if err != nil {
+				return domain.BundleSources{}, err
+			}
+			if reserved {
+				return domain.BundleSources{}, &domain.BundleError{Code: domain.BundleErrInvalidRequest,
+					Message: "the platform default sandbox " + ref.ID + " cannot be exported; it exists on every instance", Items: []domain.BundleItemRef{ref}}
+			}
+		}
+		if ref.Type == domain.BundleAssetSandbox {
+			selectedSandbox = true
 		}
 		var def any
 		ok := domain.ValidBundleAssetType(ref.Type)
@@ -173,6 +203,20 @@ func (r *CatalogRepo) BundleClosure(items []domain.BundleItemRef, opts BundleClo
 					continue
 				}
 				follow(ref, def, project)
+			}
+			// Without includeSandbox only a selected sandbox can join the
+			// LOOP, so the lookup is skipped when none was selected.
+			ref, profile, ok, err := res.workflowSandbox(wf, project, opts, opts.IncludeSandbox || selectedSandbox)
+			if err != nil {
+				return domain.BundleSources{}, err
+			}
+			if ok && (opts.IncludeSandbox || seen[ref]) {
+				deps = append(deps, domain.BundleDependency{Type: ref.Type, ID: ref.ID})
+				// The bundled LOOP references the sandbox by its bundle ID.
+				src.Workflows[len(src.Workflows)-1].SandboxProfileID = ref.ID
+				if claim(ref, bundleDefIdentity(profile)) {
+					queue = append(queue, bundleQueueItem{ref: ref, def: profile, project: project})
+				}
 			}
 			if opts.IncludeDependencies {
 				for _, rule := range res.allRules() {
@@ -276,6 +320,8 @@ func (r *CatalogRepo) BundleClosure(items []domain.BundleItemRef, opts BundleClo
 					src.MCPServers = append(src.MCPServers, server)
 				}
 			}
+		case domain.BundleAssetSandbox:
+			src.Sandboxes = append(src.Sandboxes, item.def.(domain.SandboxProfile))
 		case domain.BundleAssetRule:
 			src.Rules = append(src.Rules, item.def.(domain.RuleDefinition))
 		case domain.BundleAssetSkill:
@@ -429,8 +475,58 @@ func (b *bundleResolver) resolve(ref domain.BundleItemRef, project string, paren
 		return b.rule(ref.ID, project, root)
 	case domain.BundleAssetSkill:
 		return b.skill(ref.ID, project, root)
+	case domain.BundleAssetSandbox:
+		return b.r.Sandbox(ref.ID)
 	}
 	return nil, false
+}
+
+// workflowSandbox resolves the fixed sandbox of a LOOP for the closure: a
+// stored, non-default sandbox the LOOP's project sees (project is the LOOP
+// project, or the export project for a generic LOOP) and the caller may read.
+// The platform default exists on every instance and never travels. A failed
+// read is an error, never "no sandbox", so the export cannot silently drop a
+// sandbox. lookup false skips the read (the sandbox could not join).
+func (b *bundleResolver) workflowSandbox(wf domain.WorkflowDefinition, project string, opts BundleClosureOptions, lookup bool) (domain.BundleItemRef, domain.SandboxProfile, bool, error) {
+	id := strings.TrimSpace(wf.SandboxProfileID)
+	if !lookup || wf.AutoSelectSandbox || id == "" {
+		return domain.BundleItemRef{}, domain.SandboxProfile{}, false, nil
+	}
+	found, cached := b.sandboxes[id]
+	if !cached {
+		found = b.r.bundleSandbox(id)
+		b.sandboxes[id] = found
+	}
+	if found.err != nil {
+		return domain.BundleItemRef{}, domain.SandboxProfile{}, false, found.err
+	}
+	profile := found.profile
+	if !found.ok || !domain.CatalogVisible(profile.ProjectID, profile.Shared, project) {
+		return domain.BundleItemRef{}, domain.SandboxProfile{}, false, nil
+	}
+	if opts.SandboxVisible != nil && !opts.SandboxVisible(profile) {
+		return domain.BundleItemRef{}, domain.SandboxProfile{}, false, nil
+	}
+	// The stored spelling of the ID: the LOOP may reference it in another
+	// case (case-insensitive ID columns).
+	return domain.BundleItemRef{Type: domain.BundleAssetSandbox, ID: strings.TrimSpace(profile.ID)}, profile, true, nil
+}
+
+// bundleSandbox reads a LOOP's stored, non-reserved sandbox. Unlike Sandbox,
+// a database or payload error is returned instead of reported as not found.
+func (r *CatalogRepo) bundleSandbox(id string) bundleSandboxLookup {
+	reserved, err := r.IsReservedSandboxID(id)
+	if err != nil {
+		return bundleSandboxLookup{err: fmt.Errorf("sandbox %q lookup: %w", id, err)}
+	}
+	if reserved {
+		return bundleSandboxLookup{}
+	}
+	profile, ok, err := payloadOneErr[domain.SandboxProfile](r.DB, "sandboxes", id)
+	if err != nil {
+		return bundleSandboxLookup{err: err}
+	}
+	return bundleSandboxLookup{profile: platformSandboxProfile(profile), ok: ok}
 }
 
 // agent resolves a role like the engine does for a LOOP node: the generic

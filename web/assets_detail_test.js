@@ -251,5 +251,24 @@ async function save(type, existing, values) {
   assert.strictEqual(ctx.state.data.skills[0], savedSkill);
   assert.match(ctx.state.skillUploadStatus, /已替换为 2 个文件 · 198 B/);
   assert.ok(calls.some(c => c[0] === 'toast' && c[1] === '已替换为 2 个文件 · 198 B'));
+  // ---------- Open an imported sandbox in its (other) project ----------
+  reset('rules', { sandboxes: [{ id: 'sb-copy', name: 'Copy', projectId: 'p2', driver: 'docker' }] });
+  const switcher = { value: 'p1', onchange: async ({ target }) => { ctx.state.projectFilter = target.value; } };
+  const views = [];
+  Object.assign(ctx, { $: sel => (sel === '#projectSwitcher' ? switcher : null), switchView: name => { views.push(name); ctx.state.assetType = name; } });
+  const savedRender = ctx.renderAssets, savedScroll = ctx.scrollAssetTop;
+  ctx.renderAssets = () => {}; ctx.scrollAssetTop = () => {};
+  assert.strictEqual(await ctx.openProjectSandbox('p2', 'sb-copy'), true);
+  assert.strictEqual(ctx.state.projectFilter, 'p2');
+  assert.deepStrictEqual(views, ['sandboxes']);
+  assert.strictEqual(ctx.state.selectedAsset, 'sb-copy');
+  // An unknown project or a sandbox not visible (yet) still opens the list.
+  reset('rules', { sandboxes: [] });
+  views.length = 0;
+  assert.strictEqual(await ctx.openProjectSandbox('gone', 'sb-x'), true);
+  assert.strictEqual(ctx.state.projectFilter, 'p1');
+  assert.deepStrictEqual(views, ['sandboxes']);
+  assert.strictEqual(ctx.state.selectedAsset, null);
+  ctx.renderAssets = savedRender; ctx.scrollAssetTop = savedScroll;
   console.log('assets detail ok');
 })().catch(err => { console.error(err); process.exit(1); });

@@ -111,7 +111,7 @@ agentflow MCP tools (bundles_*)  ──PublicOperations──┘            │
 | D1 | Định dạng gói + Export (domain, API, MCP, OpenAPI, nút Export trên 5 loại tài sản) | L | todo | — | — | — |
 | D2 | Import backend: preview dry-run, skip/rename/overwrite, secret, atomic, round-trip test | L | todo | — | — | D1 |
 | D3 | Import UI: wizard nhập gói trên list/detail 5 loại tài sản + tài liệu | M | in-review | — | — | D2 |
-| D4 | Sandbox profile trong gói | M | backlog | để giai đoạn sau (v2) — mặc định của yêu cầu; cần owner quyết có xuất Dockerfile/env native không | — | D2 |
+| D4 | Sandbox profile trong gói | M | done (review) | owner đã quyết: xuất Dockerfile + file build-context; env native qua placeholder | — | D2 |
 | D5 | Schedule job trong gói | M | backlog | để giai đoạn sau (v2) — mặc định của yêu cầu; job tham chiếu issue/user nên cần owner quyết phạm vi | — | D2 |
 | D6 | Gói zip/stream cho gói >64 MiB + ký số gói | M | backlog | tuỳ chọn / nice-to-have — chỉ cần khi có gói vượt giới hạn hoặc yêu cầu chống giả mạo | — | D2 |
 | D7 | UI xem/khôi phục revision của rule/skill/MCP (revision do ghi đè import tạo ra) | M | backlog | tuỳ chọn / nice-to-have — revision đã được lưu ở D2, UI xem thêm sau | — | D2 |
@@ -210,7 +210,8 @@ Ghi chú tách D1/D2/D3: mỗi phần ước ~800–1100 dòng (kể cả test);
 - **Ngoài phạm vi:** UI revision rule/skill/MCP (D7).
 
 ### D4 — Sandbox profile trong gói
-- **Trạng thái:** backlog — để giai đoạn sau (v2); cần owner quyết có xuất Dockerfile + file kèm / env native không (env native có thể chứa secret).
+- **Trạng thái:** done (chờ review) — owner đã quyết: xuất Dockerfile + file build-context (giới hạn 1 MiB/file, 8 MiB/sandbox, quét secret); mọi giá trị env sandbox (kể cả không phải secret) thành `${bundle-secret:<sandboxId>.environment.<NAME>}` + `manifest.secrets`, không xuất giá trị thật; `includeSandbox` mặc định false.
+- **Quyết định đã chốt khi làm:** `assets.sandboxes` là field `omitempty` của format v1 (gói cũ giữ nguyên checksum); file build-context là chuỗi inline trong `dockerfile.files`, không dùng `manifest.files`/`Bundle.Files`; LOOP chỉ giữ `sandboxProfileId` khi sandbox nằm trong gói; import ghi sandbox vào `target.projectId` trước LOOP trong cùng transaction; `target.sandboxProfileId`/`autoSelectSandbox` nếu có thì thắng sandbox trong gói; overwrite sandbox không tạo revision; sandbox mặc định nền tảng (`generic-docker`) không bao giờ xuất; secret env chưa nhập bị bỏ khỏi env + requirement `secret` (giống MCP).
 - Goal: thêm type `sandbox` vào gói, LOOP kéo theo sandbox của nó. AC: export/import sandbox docker (Dockerfile + files) và native (env qua placeholder). Files: `internal/domain/bundle*.go`, `internal/repo/catalog_bundle.go`, `web/app/bundles.js`, `web/app/assets.js`. Test: round-trip sandbox. Deps: D2. Size: M. Lane: backend+ui. Ngoài phạm vi: schedule (D5).
 
 ### D5 — Schedule job trong gói

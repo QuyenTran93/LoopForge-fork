@@ -573,6 +573,13 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 			invalid[a.Ref] = domain.BundleImportReason(err.Error())
 		}
 	}
+	// Sandboxes this import writes: a LOOP that points at one cannot be
+	// checked against the store yet (the sandbox is written first, in the
+	// same transaction, where the repo checks run again).
+	pendingSandboxes := map[string]domain.SandboxProfile{}
+	for _, sb := range w.Sandboxes {
+		pendingSandboxes[strings.ToLower(sb.Def.ID)] = sb.Def
+	}
 	loops := map[string]bool{}
 	planned := map[string]domain.WorkflowDefinition{}
 	for _, wf := range w.Workflows {
@@ -609,7 +616,7 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 		if err := c.Request.Context().Err(); err != nil {
 			return nil, err
 		}
-		if err := h.bundleWorkflowCheck(item.Def, agents, routingCheck, state.SandboxError == ""); err != nil {
+		if err := h.bundleWorkflowCheck(item.Def, agents, routingCheck, pendingSandboxes, state.SandboxError == ""); err != nil {
 			invalid[item.Ref] = domain.BundleImportReason(err.Error())
 			continue
 		}
@@ -690,7 +697,7 @@ func (h *bundleHandlers) bundleWriteChecks(c *gin.Context, w domain.BundleImport
 // bundleNonMCPAssets counts the decoded definitions other than MCP servers.
 func bundleNonMCPAssets(b domain.Bundle) int {
 	a := b.Assets
-	return len(a.Workflows) + len(a.Agents) + len(a.Rules) + len(a.Skills)
+	return len(a.Workflows) + len(a.Agents) + len(a.Rules) + len(a.Skills) + len(a.Sandboxes)
 }
 
 func bundlePlannedWorkflows(w domain.BundleImportWrites) []domain.WorkflowDefinition {
@@ -701,7 +708,7 @@ func bundlePlannedWorkflows(w domain.BundleImportWrites) []domain.WorkflowDefini
 	return out
 }
 
-func (h *bundleHandlers) bundleWorkflowCheck(def domain.WorkflowDefinition, agents map[string]domain.AgentDefinition, routing *engine.RoutingArtifactCheck, sandboxChosen bool) error {
+func (h *bundleHandlers) bundleWorkflowCheck(def domain.WorkflowDefinition, agents map[string]domain.AgentDefinition, routing *engine.RoutingArtifactCheck, pendingSandboxes map[string]domain.SandboxProfile, sandboxChosen bool) error {
 	def.Nodes = slices.Clone(def.Nodes)
 	def.Edges = slices.Clone(def.Edges)
 	// The preview checks of a LOOP save: a built-in CLI, and a contract
@@ -714,7 +721,23 @@ func (h *bundleHandlers) bundleWorkflowCheck(def domain.WorkflowDefinition, agen
 	if _, err := domain.AttachPreviewBuild(def); err != nil {
 		return err
 	}
-	if sandboxChosen {
+	pending, bundled := domain.SandboxProfile{}, false
+	if !def.AutoSelectSandbox && strings.TrimSpace(def.SandboxProfileID) != "" {
+		pending, bundled = pendingSandboxes[strings.ToLower(strings.TrimSpace(def.SandboxProfileID))]
+	}
+	switch {
+	case bundled:
+		// The sandbox is imported with the LOOP: the LOOP save checks run
+		// without the store lookup, and the sharing rule on the planned one.
+		check := def
+		check.AutoSelectSandbox, check.SandboxProfileID = true, ""
+		if err := h.repo.ValidateWorkflowWrite(check, def.Status == "published"); err != nil {
+			return err
+		}
+		if def.Shared && !pending.Shared {
+			return fmt.Errorf("Shared LOOPs can only use shared sandboxes")
+		}
+	case sandboxChosen || strings.TrimSpace(def.SandboxProfileID) != "":
 		if err := h.repo.ValidateWorkflowWrite(def, def.Status == "published"); err != nil {
 			return err
 		}
@@ -757,14 +780,18 @@ func bundleBuiltInOrDefaultExecutor(agent domain.AgentDefinition) bool {
 
 // bundleUnshareGuard reports why a shared target asset cannot be unshared,
 // with the reference checks of a normal save: shared LOOPs using a role,
-// shared roles using a rule or skill, and shared schedule tasks. It loads the
-// shared roles, LOOPs and tasks once per import, on first use.
+// shared roles using a rule or skill, shared LOOPs using a sandbox, and
+// shared schedule tasks. It loads the shared roles, LOOPs and tasks once per
+// import, on first use.
 type bundleUnshareGuard struct {
 	h         *bundleHandlers
 	loaded    bool
 	agents    []domain.AgentDefinition    // shared roles
 	workflows []domain.WorkflowDefinition // shared, non-generic LOOPs
-	tasks     []domain.SharedScheduleVersion
+	// sandboxRefs holds the lower-cased fixed sandbox IDs of every shared
+	// LOOP, generic ones included (as catalogHandlers.sharedWorkflowUsesSandbox).
+	sandboxRefs map[string]bool
+	tasks       []domain.SharedScheduleVersion
 }
 
 func (g *bundleUnshareGuard) load() error {
@@ -776,8 +803,15 @@ func (g *bundleUnshareGuard) load() error {
 			g.agents = append(g.agents, agent)
 		}
 	}
+	g.sandboxRefs = map[string]bool{}
 	for _, wf := range g.h.repo.Workflows() {
-		if wf.Shared && !wf.Generic {
+		if !wf.Shared {
+			continue
+		}
+		if ref := strings.TrimSpace(wf.SandboxProfileID); ref != "" && !wf.AutoSelectSandbox {
+			g.sandboxRefs[strings.ToLower(ref)] = true
+		}
+		if !wf.Generic {
 			g.workflows = append(g.workflows, wf)
 		}
 	}
@@ -794,7 +828,7 @@ func (g *bundleUnshareGuard) load() error {
 func (g *bundleUnshareGuard) blocker(assetType, id string) (string, error) {
 	var scheduleKind string
 	switch assetType {
-	case domain.BundleAssetAgent, domain.BundleAssetRule, domain.BundleAssetSkill, domain.BundleAssetWorkflow:
+	case domain.BundleAssetAgent, domain.BundleAssetRule, domain.BundleAssetSkill, domain.BundleAssetWorkflow, domain.BundleAssetSandbox:
 	default:
 		return "", nil
 	}
@@ -802,6 +836,12 @@ func (g *bundleUnshareGuard) blocker(assetType, id string) (string, error) {
 		return "", err
 	}
 	switch assetType {
+	case domain.BundleAssetSandbox:
+		// As a sandbox save: a sandbox shared LOOPs still use stays shared.
+		if g.sharedWorkflowUsesSandbox(id) {
+			return "it is still used by a shared LOOP", nil
+		}
+		return "", nil
 	case domain.BundleAssetAgent:
 		if agent, ok := g.h.repo.Agent(id); ok && g.sharedWorkflowUsesAgent(agent) {
 			return "it is still used by a shared LOOP", nil
@@ -837,6 +877,21 @@ func (g *bundleUnshareGuard) sharedWorkflowUsesAgent(agent domain.AgentDefinitio
 		})
 		if uses && !g.h.repo.AgentShadowsTemplateOutside(agent, workflow.ProjectID) {
 			return true
+		}
+	}
+	return false
+}
+
+// sharedWorkflowUsesSandbox is catalogHandlers.sharedWorkflowUsesSandbox on
+// the loaded LOOPs: the ID as given or as stored (case-insensitive).
+func (g *bundleUnshareGuard) sharedWorkflowUsesSandbox(id string) bool {
+	id = strings.TrimSpace(id)
+	if g.sandboxRefs[strings.ToLower(id)] {
+		return true
+	}
+	if profile, ok := g.h.repo.Sandbox(id); ok {
+		if stored := strings.TrimSpace(profile.ID); stored != "" {
+			return g.sandboxRefs[strings.ToLower(stored)]
 		}
 	}
 	return false
@@ -998,10 +1053,12 @@ func (h *bundleHandlers) bundleAssetWritable(c *gin.Context, ref domain.BundleIt
 // clone rule: autoSelectSandbox, or a profile visible in the target project.
 func (h *bundleHandlers) bundleImportSandbox(c *gin.Context, t domain.BundleImportTarget, state *domain.BundleTargetState) {
 	lang := locale.Request(c.Request)
+	state.KeepBundledSandbox = t.KeepBundledSandbox
 	id, auto, chosen, ok := selectWorkflowSandbox(h.repo, t.ProjectID, t.SandboxProfileID, t.AutoSelectSandbox)
 	switch {
 	case !ok:
 		chosenID := strings.TrimSpace(t.SandboxProfileID)
+		state.SandboxUnavailable = true
 		state.SandboxError = fmt.Sprintf(lang.Text("所选运行沙箱 %s 在目标项目中不可用", "sandbox profile %s is not available in the target project"), chosenID)
 	case !chosen:
 		state.SandboxError = lang.Text("请选择运行沙箱（target.sandboxProfileId）或自动选择（target.autoSelectSandbox）", "choose target.sandboxProfileId or target.autoSelectSandbox for the imported LOOPs")

@@ -52,6 +52,14 @@ With `AGENTFLOW_EPIC_BRANCHES` enabled, a child of an epic always targets its pa
 - the form locks the field and shows the epic branch;
 - the API refuses any other value with `400` (sending the epic branch itself is accepted and not stored);
 - moving an issue that has a target under an epic clears the old target, and the save response carries
-  a warning about it.
+  a warning about it (also when the save sends the stored target back unchanged);
+- a top-level epic that selected a target `X` cuts its epic branch from `X`, not from the repository
+  default branch, since its own MR targets `X`.
+
+In a scheduled job, an issue with a target that cannot be dispatched (no responsible user, or its
+work branch is its target) is skipped and reported; the job keeps dispatching its other issues.
+
+When a delivery MR was merged into the issue's own target, the issue shows "MR merged" (the MR link
+shows "Merged into target branch") instead of "Merged into baseline".
 
 With epic branches disabled, an issue with a parent chooses its target freely.

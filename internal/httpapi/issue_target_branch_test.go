@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"fmt"
 	"maps"
 	"net/http"
 	"strings"
@@ -268,5 +269,57 @@ func TestScheduledBaselineSkipsIssueTargetBranch(t *testing.T) {
 	blocked, err := h.guardScheduledBaseline(domain.ScheduleJob{}, []domain.Issue{targeted})
 	if err != nil || len(blocked) != 0 {
 		t.Fatalf("guard for a targeted issue = %+v, %v; want nothing", blocked, err)
+	}
+}
+
+// Review-auto F2: a top-level epic that selected an MR target branch opens its
+// MR into that branch, so its epic branch is cut from it, not from the
+// repository default branch.
+func TestEpicBranchCutFromEpicTargetBranch(t *testing.T) {
+	st, h, stub := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, nil)
+	want := fmt.Sprintf("feature/epic-%d", parent.Number)
+	saveEpicIssue(t, h, map[string]any{"id": parent.ID, "title": "epic v2", "targetBranches": map[string]string{"epic-api": "release/1.2"}}, http.StatusOK)
+	if len(stub.created) != 1 || stub.created[0] != (epicBranchCall{"epic-api", want, "release/1.2"}) {
+		t.Fatalf("epic branch must be cut from the epic's MR target branch: %+v", stub.created)
+	}
+	stored, _ := st.Issue(parent.ID)
+	if stored.TargetBranchForRepository("epic-api") != "release/1.2" || stored.WorkBranchForRepository("epic-api") != want {
+		t.Fatalf("stored epic = %+v", stored)
+	}
+}
+
+// Review-auto F3: a client that sends the stored target back unchanged while
+// attaching the issue to an epic is not choosing a new target: the save goes
+// through, the target is cleared and the response warns about it.
+func TestIssueTargetBranchesEpicChildUnchangedStoredTarget(t *testing.T) {
+	st, h, _ := newEpicBranchTestHandler(t)
+	parent := putEpicFixture(t, st, []string{"epic-api"}, map[string]string{"epic-api": "feature/epic-1"})
+	standalone := domain.Issue{ID: "standalone", ProjectID: "platform", Title: "standalone", Status: "backlog", Priority: "medium", Kind: "requirement", Source: "local",
+		RepositoryIDs: []string{"epic-api"}, RepositoryID: "epic-api", TargetBranches: map[string]string{"epic-api": "release/1.2"}}
+	if err := st.PutIssue(standalone); err != nil {
+		t.Fatal(err)
+	}
+	moved := epicTargetSave(t, h, map[string]any{
+		"id": "standalone", "parentId": parent.ID, "repositoryIds": []string{"epic-api"},
+		"targetBranches": map[string]string{"epic-api": "release/1.2"},
+	}, http.StatusOK)
+	if len(moved.TargetBranches) != 0 || len(moved.Warnings) != 1 || !strings.Contains(moved.Warnings[0], "no longer applies") {
+		t.Fatalf("unchanged stored target on reparent = %+v", moved)
+	}
+	// Once a child, any target other than the epic branch is refused again.
+	requestError(t, h, http.MethodPut, map[string]any{"id": "standalone", "targetBranches": map[string]string{"epic-api": "release/1.2"}}, "child of epic")
+}
+
+// Review-auto F5: a continued work branch is not cut from the target again;
+// the prompt says the run continues it and its MR targets the target.
+func TestIssueTargetBranchDispatchPromptContinuedWorkBranch(t *testing.T) {
+	env := targetDispatchEnv(t)
+	env.put(domain.Issue{ID: "continued-prompt", Title: "continued", RepositoryIDs: []string{epicTestRepo},
+		RepositoryBranches: map[string]string{epicTestRepo: "feature/mine"}, TargetBranches: map[string]string{epicTestRepo: "release/1.2"}})
+	run := env.dispatch(dispatchRequest{IssueID: "continued-prompt"})
+	want := "MR target branch selected on this issue: release/1.2; the run continues the existing work branch feature/mine and its MR targets release/1.2, not the repository default branch main"
+	if strings.Count(run.Input, want) != 1 || strings.Contains(run.Input, "starts from origin/release/1.2") {
+		t.Fatalf("prompt for a continued work branch:\n%s", run.Input)
 	}
 }

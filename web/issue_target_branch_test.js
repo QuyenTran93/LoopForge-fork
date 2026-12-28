@@ -116,4 +116,21 @@ parentSelect.value = "epic";
 ctx.renderIssueTargetBranchInputs(["r1"], {r1: "release/1.2"});
 assert.equal(input.value, "release/1.2");
 assert.equal(input.disabled, false);
+// Review-auto F6: an MR merged into the issue's own MR target branch is the
+// delivery the issue asked for, not a baseline merge.
+const dctx = {issueManuallyClosed: () => false, deliveryMRLinked: () => true};
+vm.createContext(dctx);
+load(dctx, ["deliveryMRList", "issueSelectedTargetBranches", "deliveryMRIntoSelectedTarget", "deliveryMergedIntoSelectedTarget", "deliveryLockedLabel"]);
+const mr = (extra) => ({url: "https://git.example/g/api/-/merge_requests/1", state: "integrated", ...extra});
+const targeted = (mrs, extra = {}) => ({deliveryMrState: "integrated", deliveryMrs: mrs, targetBranches: {r1: "release/1.2"}, repositoryIds: ["r1"], ...extra});
+assert.equal(dctx.deliveryLockedLabel(targeted([mr({repositoryId: "r1", targetBranch: "release/1.2"})])), "MR 已合入");
+assert.equal(dctx.deliveryLockedLabel(targeted([mr({targetBranch: "release/1.2"})])), "MR 已合入");
+assert.equal(dctx.deliveryLockedLabel(targeted([mr({})])), "MR 已合入", "single repository without a recorded target");
+assert.equal(dctx.deliveryLockedLabel(targeted([mr({repositoryId: "r1", targetBranch: "agentflow/integration"})])), "已合入基线");
+assert.equal(dctx.deliveryLockedLabel(targeted([mr({repositoryId: "r2"})], {repositoryIds: ["r1", "r2"]})), "已合入基线", "a repository without a target keeps the baseline label");
+assert.equal(dctx.deliveryLockedLabel(targeted([mr({})], {repositoryIds: ["r1", "r2"]})), "已合入基线", "unknown repository of a multi-repository issue");
+assert.equal(dctx.deliveryLockedLabel(targeted([mr({repositoryId: "r1"})], {targetBranches: {}})), "已合入基线", "no target selected: unchanged");
+assert.equal(dctx.deliveryLockedLabel(targeted([mr({repositoryId: "r1"}), {url: "https://git.example/g/web/-/merge_requests/2", state: "merged", repositoryId: "r2"}], {repositoryIds: ["r1", "r2"]})), "MR 已合入");
+assert.match(en, /"已合入目标分支": ?"Merged into target branch"/);
+assert.match(vi, /"已合入目标分支": ?"Đã hợp nhất vào nhánh đích"/);
 console.log("ok");

@@ -116,7 +116,10 @@ func (h issuesHandlers) applyEpicChildTargetBranches(issue *domain.Issue, existi
 		for _, id := range ids {
 			branch := strings.TrimSpace(issue.TargetBranches[id])
 			epic := parent.WorkBranchForRepository(id)
-			if branch == "" || branch == epic {
+			// The stored target the client sent back unchanged (e.g. a full
+			// issue saved while attaching it to an epic) is not a new choice:
+			// it is cleared below with a warning, as when it is omitted.
+			if branch == "" || branch == epic || (found && branch == existing.TargetBranchForRepository(id)) {
 				continue
 			}
 			name := id
@@ -167,6 +170,11 @@ func issueTargetBranchWorkConflict(repository domain.Repository, workBranch, tar
 
 // issueTargetBranchContextLine is the prompt line telling the agent that its
 // MR targets the branch selected on the issue rather than the default branch.
+// A continued work branch (selected on the issue or pushed by a deferred run)
+// already exists, so it is not cut from the target branch again.
 func issueTargetBranchContextLine(rc domain.RepositoryContext) string {
+	if rc.RequireExistingWorkBranch {
+		return fmt.Sprintf("\n  - MR target branch selected on this issue: %s; the run continues the existing work branch %s and its MR targets %s, not the repository default branch %s", rc.BaseBranch, rc.WorkBranch, rc.BaseBranch, rc.DefaultBranch)
+	}
 	return fmt.Sprintf("\n  - MR target branch selected on this issue: %s; the work branch starts from origin/%s and its MR targets %s, not the repository default branch %s", rc.BaseBranch, rc.BaseBranch, rc.BaseBranch, rc.DefaultBranch)
 }

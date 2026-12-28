@@ -46,6 +46,15 @@ Khi bật `AGENTFLOW_EPIC_BRANCHES`, issue con của epic luôn nhắm vào nhá
 
 - form khóa ô nhánh đích và hiển thị nhánh epic;
 - API từ chối mọi giá trị khác bằng `400` (gửi đúng nhánh epic thì được chấp nhận nhưng không lưu);
-- gắn issue đã chọn nhánh đích vào epic thì giá trị cũ bị xóa và response có cảnh báo.
+- gắn issue đã chọn nhánh đích vào epic thì giá trị cũ bị xóa và response có cảnh báo (kể cả khi lần lưu
+  gửi lại đúng giá trị đã lưu);
+- epic cấp cao nhất đã chọn nhánh đích `X` thì nhánh epic được tách từ `X`, không phải từ nhánh mặc định,
+  vì MR của chính epic nhắm vào `X`.
+
+Trong run theo lịch, issue có nhánh đích mà không dispatch được (không có người phụ trách, hoặc nhánh làm
+việc trùng nhánh đích) bị bỏ qua và được báo lại; job vẫn chạy tiếp các issue khác.
+
+Khi MR giao hàng đã merge vào đúng nhánh đích của issue, issue hiển thị "MR đã merge" (liên kết MR ghi
+"Đã hợp nhất vào nhánh đích") thay vì "đã merge vào baseline".
 
 Khi tắt tính năng epic, issue có cha vẫn chọn nhánh đích tự do.

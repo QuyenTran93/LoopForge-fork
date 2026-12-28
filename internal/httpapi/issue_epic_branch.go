@@ -61,6 +61,11 @@ type epicBranchTarget struct {
 	// epic branch for a middle epic, or "" for the repository's default
 	// branch.
 	from string
+	// targetBase is the MR target branch a top-level epic selected for the
+	// repository (see domain.Issue.TargetBranches): its MR merges into that
+	// branch, so its epic branch is cut from it instead of the default
+	// branch. It is ignored once from names a parent's epic branch.
+	targetBase string
 	// fromPlanned marks a from branch that is the parent's epic branch
 	// created by the same save; it is only used once that branch exists.
 	fromPlanned bool
@@ -101,6 +106,9 @@ func (t epicBranchTarget) existingBranchUsable() bool {
 func (t epicBranchTarget) source() string {
 	if from := strings.TrimSpace(t.from); from != "" {
 		return from
+	}
+	if base := strings.TrimSpace(t.targetBase); base != "" {
+		return base
 	}
 	return strings.TrimSpace(t.repository.DefaultBranch)
 }
@@ -1304,7 +1312,7 @@ func (h issuesHandlers) epicBranchTargets(loadScope func() *epicBranchScope, num
 		if err != nil {
 			return nil, nil, HTTPError{Status: http.StatusBadRequest, Message: fmt.Sprintf("Repository %s: %v; adjust the repository work-branch prefix", repository.Name, err)}
 		}
-		target := epicBranchTarget{repository: repository, branch: branch}
+		target := epicBranchTarget{repository: repository, branch: branch, targetBase: epic.TargetBranchForRepository(id)}
 		target.recordedFrom, target.recordedFromKnown = epic.EpicBranchIntentFor(id, branch)
 		targets = append(targets, target)
 	}

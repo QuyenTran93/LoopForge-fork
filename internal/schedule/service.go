@@ -477,10 +477,11 @@ func (s *Service) dispatchMatched(job domain.ScheduleJob, matched []domain.Issue
 			}
 			continue
 		}
-		if exempt[item.issue.ID] {
-			// The baseline guard skips epic children, so it no longer turns a
-			// missing responsible user into a blocker for them; skip such a
-			// child here instead of letting its dispatch error fail the job.
+		if exempt[item.issue.ID] || issueSelectsTargetBranch(s.repo, item.issue) {
+			// The baseline guard skips epic children and repositories the
+			// issue selected an MR target branch for, so it no longer turns a
+			// missing responsible user into a blocker for them; skip such an
+			// issue here instead of letting its dispatch error fail the job.
 			if _, responsibleErr := s.repo.ResponsibleUser(item.issue); responsibleErr != nil {
 				if item.promoted() {
 					plan.markStuck(item, responsibleErr.Error())
@@ -752,6 +753,9 @@ func skippableDispatchError(err error) bool {
 		"已经跑过", "already ran",
 		"has already gone through LOOP", "has already been run", "has already been rerun",
 		"澄清未达标", "clarification not met",
+		// The work branch (selected, or pushed by a deferred run) is the
+		// issue's MR target branch: only that issue waits for a fix.
+		"is the issue's MR target branch",
 	} {
 		if strings.Contains(msg, marker) {
 			return true
@@ -825,6 +829,18 @@ func (s *Service) baselineExemptIDs(issues []domain.Issue) map[string]bool {
 		return nil
 	}
 	return s.baselineExempt(issues)
+}
+
+// issueSelectsTargetBranch reports whether the issue selected an MR target
+// branch for one of its repositories; the baseline guard skips those
+// repositories, so it does not check the issue's responsible user there.
+func issueSelectsTargetBranch(st *repo.Store, issue domain.Issue) bool {
+	for _, repoID := range issueRepositoryIDs(st, issue) {
+		if issue.TargetBranchForRepository(repoID) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // issueBlocked reports whether the issue must wait: a multi-repository issue

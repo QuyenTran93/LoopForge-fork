@@ -259,6 +259,20 @@ async function createConversationSandbox(projectId){
   switchView('sandboxes');
   openAssetDetail('__new__',{driver:'docker'});
 }
+// Opens a sandbox in its project (e.g. one a bundle import just wrote into
+// another project): switch the top-bar project first, then show the sandbox,
+// or the sandbox list when it is not visible (yet).
+async function openProjectSandbox(projectId,id){
+  if(!await confirmAssetLeave())return false;
+  if(projectId&&state.projectFilter!==projectId&&(state.data.projects||[]).some(project=>project.id===projectId)){
+    const select=$('#projectSwitcher');
+    if(select){select.value=projectId;await select.onchange({target:select})}
+    if(state.projectFilter!==projectId)return false;
+  }
+  switchView('sandboxes');
+  if(id&&state.assetType==='sandboxes'&&assetFindVisible(id))openAssetDetail(id);
+  return true;
+}
 function openAssetDetail(id,defaults={}){
   if(!id||state.selectedAsset===id)return;
   const type=state.assetType;

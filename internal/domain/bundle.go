@@ -229,6 +229,8 @@ type BundleError struct {
 	SelectedItems []BundleItemRef        `json:"selectedItems,omitempty"`
 	Findings      []BundleSecretFinding  `json:"findings,omitempty"`
 	Details       []BundleMismatchDetail `json:"details,omitempty"`
+	// SandboxLimit names the sandbox bound of a bundle_sandbox_too_large.
+	SandboxLimit *BundleSandboxLimit `json:"sandboxLimit,omitempty"`
 }
 
 func (e *BundleError) Error() string { return e.Message }

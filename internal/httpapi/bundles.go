@@ -108,6 +108,15 @@ func (h *bundleHandlers) export(c *gin.Context) {
 		h.respondBundleError(c, err)
 		return
 	}
+	// A sandbox over its size bounds gets its own code, so the client can
+	// name the sandbox, file and limit in the page language.
+	for _, v := range bundle.Assets.Sandboxes {
+		if l := domain.BundleSandboxSizeLimit(v); l != nil {
+			bundleError(c, http.StatusRequestEntityTooLarge, &domain.BundleError{Code: domain.BundleErrSandboxTooLarge,
+				Message: domain.BundleSandboxSizeError(v) + "; reduce it, then export again", SandboxLimit: l})
+			return
+		}
+	}
 	// Every bundle check of an import applies here too, so an export is
 	// always importable.
 	if msg, tooLarge := domain.BundleImportCheck(bundle); msg != "" {
@@ -300,7 +309,7 @@ func (h *bundleHandlers) respondBundleError(c *gin.Context, err error) {
 		status = http.StatusForbidden
 	case domain.BundleErrSecretDetected, domain.BundleErrImportInvalid:
 		status = http.StatusUnprocessableEntity
-	case domain.BundleErrTooLarge, domain.BundleErrLimitExceeded:
+	case domain.BundleErrTooLarge, domain.BundleErrLimitExceeded, domain.BundleErrSandboxTooLarge:
 		status = http.StatusRequestEntityTooLarge
 	case domain.BundleErrConflict:
 		status = http.StatusConflict

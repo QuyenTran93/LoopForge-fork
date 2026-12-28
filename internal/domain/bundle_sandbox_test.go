@@ -169,6 +169,15 @@ func TestPlanBundleImportSandboxValidation(t *testing.T) {
 	if msg := BundleSandboxSizeError(total); !strings.Contains(msg, "in total") {
 		t.Fatalf("total error = %q", msg)
 	}
+	if l := BundleSandboxSizeLimit(big); l == nil || *l != (BundleSandboxLimit{SandboxID: "sb", Kind: BundleSandboxLimitFile, Path: "f", Limit: BundleSandboxMaxFileBytes}) {
+		t.Fatalf("size limit = %+v", l)
+	}
+	if l := BundleSandboxSizeLimit(total); l == nil || *l != (BundleSandboxLimit{SandboxID: "sb", Kind: BundleSandboxLimitTotal, Limit: BundleSandboxMaxBytes}) {
+		t.Fatalf("total limit = %+v", l)
+	}
+	if l := BundleSandboxSizeLimit(SandboxProfile{ID: "sb", Driver: SandboxDriverNative, Environment: map[string]string{"A": "b"}}); l != nil {
+		t.Fatalf("small sandbox limit = %+v", l)
+	}
 	withSandbox := sandboxPlanBundle(t)
 	withSandbox.Assets.Sandboxes[0] = big
 	if msg, tooLarge := BundleImportCheck(withSandbox); msg == "" || !tooLarge {

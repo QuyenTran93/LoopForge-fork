@@ -619,6 +619,23 @@ const conflictPlan = {
   t.w.bundleImportSetProject('p2');
   assert.equal(t.s().target.sandbox, '__bundle__');
   assert.equal(t.w.bundleImportRequirementLink({ kind: 'secret', assetType: 'sandbox', assetId: 'sb-docker' }).view, 'sandboxes');
+  // The Share help names sandboxes: import shares them too.
+  assert.match(t.q('#bundleImportSharedHint').textContent, /sandboxes \(with their environment values\)/);
+  // "Open sandbox" opens the imported sandbox (at its renamed ID) in the
+  // destination project, not in the current one.
+  const opened = [];
+  t.w.openProjectSandbox = (projectId, id) => { opened.push([projectId, id]); return Promise.resolve(true); };
+  Object.assign(t.s(), { step: 'done', result: { created: [{ type: 'sandbox', id: 'sb-docker', targetId: 'sb-docker-copy' }], overwritten: [], skipped: [],
+    requirements: [{ kind: 'secret', assetType: 'sandbox', assetId: 'sb-docker', detail: 'PATH_EXTRA' }], warnings: [] } });
+  t.w.renderBundleImport();
+  const sandboxLink = t.q('[data-bundle-import-link="sandboxes"]');
+  assert.equal(sandboxLink.textContent, 'Open sandbox');
+  assert.equal(sandboxLink.getAttribute('href'), '#/sandboxes/sb-docker-copy');
+  sandboxLink.click();
+  await t.flush(0);
+  assert.deepEqual(opened, [['p2', 'sb-docker-copy']]);
+  assert.deepEqual(t.calls.views, [], 'no switch to the current project list');
+  assert.equal(t.s(), null);
   // The sandbox list refreshes after an import that wrote one.
   await t.w.refreshAfterBundleImport({ created: [{ type: 'sandbox', id: 'sb-docker' }], overwritten: [] });
   assert.ok(t.calls.api.some(c => c.url === '/api/sandboxes'));

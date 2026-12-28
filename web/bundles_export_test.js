@@ -114,6 +114,43 @@ const bundle = { formatVersion: 1, kind: 'loopforge.bundle', manifest: { assets:
   assert.equal(env.calls.toastEntries[0].dismissed, true);
   assert.equal(env.calls.downloads.length, 0);
 
+  // A secret in a sandbox Dockerfile or build file: readable locations and
+  // advice that works (Dockerfiles do not resolve ${secret:NAME}).
+  const sandboxSecret = Object.assign(new Error('secret'), { code: 'bundle_secret_detected', status: 422, body: { findings: [
+    { assetType: 'sandbox', assetId: 'sb', field: 'dockerfile.content', line: 2, kind: 'api-key' },
+    { assetType: 'sandbox', assetId: 'sb', field: 'dockerfile.files.scripts/x.sh', line: 4, kind: 'api-key' },
+  ] } });
+  env = setup({ lang: 'en', apiResult: sandboxSecret });
+  await env.context.openBundleExportDialog([{ type: 'sandbox', id: 'sb' }]);
+  assert.match(env.calls.dialogs[1].html, /<code>sb<\/code> · Dockerfile line 2/);
+  assert.match(env.calls.dialogs[1].html, /<code>sb<\/code> · Build file <code>scripts\/x.sh<\/code> line 4/);
+  assert.doesNotMatch(env.calls.dialogs[1].html, /dockerfile\./);
+  assert.match(env.context.$('#confirmMessage').textContent, /do not resolve \$\{secret:NAME\}.*sandbox environment or project credentials/);
+  assert.doesNotMatch(env.context.$('#confirmMessage').textContent, /Replace them with/);
+  // A sandbox environment value keeps the ${secret:NAME} advice.
+  env = setup({ lang: 'vi', apiResult: Object.assign(new Error('secret'), { code: 'bundle_secret_detected', status: 422, body: { findings: [
+    { assetType: 'sandbox', assetId: 'sb', field: 'environment.TOKEN', kind: 'api-key' },
+  ] } }) });
+  await env.context.openBundleExportDialog([{ type: 'sandbox', id: 'sb' }]);
+  assert.match(env.context.$('#confirmMessage').textContent, /Hãy thay bằng tham chiếu/);
+  assert.doesNotMatch(env.context.$('#confirmMessage').textContent, /tệp kèm theo/);
+
+  // A sandbox over its size bounds: sandbox, file and limit in MiB, worded
+  // for an export, never the server's English sentence.
+  for (const [lang, expected] of [
+    ['vi', 'Tệp kèm theo data/big.txt của sandbox sb-big lớn hơn 1 MiB (tối đa 8 MiB cho mỗi sandbox). Hãy giảm kích thước tệp rồi xuất lại.'],
+    ['en', 'Build file data/big.txt of sandbox sb-big is larger than 1 MiB (at most 8 MiB per sandbox). Make the file smaller, then export again.'],
+  ]) {
+    env = setup({ lang, apiResult: Object.assign(new Error('build-context file "data/big.txt" of sandbox "sb-big" exceeds 1048576 bytes'), { code: 'bundle_sandbox_too_large', status: 413,
+      body: { sandboxLimit: { sandboxId: 'sb-big', kind: 'file', path: 'data/big.txt', limit: 1048576 } } }) });
+    await env.context.openBundleExportDialog([{ type: 'sandbox', id: 'sb-big' }]);
+    assert.equal(env.calls.toasts[1][0], expected);
+  }
+  env = setup({ lang: 'vi', apiResult: Object.assign(new Error('x'), { code: 'bundle_sandbox_too_large', status: 413, body: { sandboxLimit: { sandboxId: 'sb', kind: 'total', limit: 8 << 20 } } }) });
+  await env.context.openBundleExportDialog([{ type: 'sandbox', id: 'sb' }]);
+  assert.equal(env.calls.toasts[1][0], 'Dockerfile và các tệp kèm theo của sandbox sb lớn hơn 8 MiB tổng cộng. Hãy giảm kích thước hoặc bớt tệp rồi xuất lại.');
+  assert.doesNotMatch(env.calls.toasts[1][0], /nhập|bytes|1048576/);
+
   // Other errors surface as a toast.
   env = setup({ apiResult: Object.assign(new Error('boom'), { code: 'other', status: 400 }) });
   await env.context.openBundleExportDialog([{ type: 'workflow', id: 'wf' }]);

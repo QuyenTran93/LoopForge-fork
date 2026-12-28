@@ -118,6 +118,7 @@ function bundleExportErrorMessage(err){
       :lfT('资产不存在','Asset not found','Không tìm thấy tài sản');
     case 'bundle_conflict':return lfT(`不同定义使用了同一资产 ID：${refs}，请分开导出`,`Different definitions share one bundle ID: ${refs}. Export them separately.`,`Các định nghĩa khác nhau dùng chung một ID trong gói: ${refs}. Hãy xuất riêng.`);
     case 'bundle_too_large':return lfT('资产包超过 64 MiB 上限','The bundle exceeds the 64 MiB limit','Gói vượt quá giới hạn 64 MiB');
+    case 'bundle_sandbox_too_large':return bundleSandboxLimitMessage(err.body?.sandboxLimit)||lfT('沙箱超过资产包大小限制，请缩小后再导出。','A sandbox is over the bundle size limits. Make it smaller, then export again.','Sandbox vượt giới hạn kích thước của gói. Hãy giảm kích thước rồi xuất lại.');
     // A field or count bound of an import; the server message names it.
     case 'bundle_limit_exceeded':return lfT(`超出导入限制：${err.message||''}`,`Over an import limit: ${err.message||''}`,`Vượt giới hạn nhập: ${err.message||''}`);
     // The bundle would fail an import check; the server message names why.
@@ -130,6 +131,30 @@ function bundleExportErrorMessage(err){
       :err.message||lfT('导出失败','Export failed','Xuất thất bại');
   }
 }
+// Byte limits read as MiB/KiB; the sandbox limits are whole MiB.
+function bundleSizeLabel(bytes){
+  if(bytes>=1<<20&&bytes%(1<<20)===0)return `${bytes/(1<<20)} MiB`;
+  if(bytes>=1<<10&&bytes%(1<<10)===0)return `${bytes/(1<<10)} KiB`;
+  return lfT(`${bytes} 字节`,`${bytes} bytes`,`${bytes} byte`);
+}
+// A sandbox over a bundle size bound (bundle_sandbox_too_large): name the
+// sandbox, the file and the limit, and say what fixes it.
+function bundleSandboxLimitMessage(l){
+  if(!l||!l.sandboxId)return '';
+  const id=l.sandboxId,path=l.path||'',limit=bundleSizeLabel(l.limit||0),total=bundleSizeLabel(BUNDLE_SANDBOX_MAX_BYTES);
+  switch(l.kind){
+    case 'dockerfile':return lfT(`沙箱 ${id} 的 Dockerfile 超过 ${limit}。请缩小 Dockerfile 后再导出。`,`The Dockerfile of sandbox ${id} is larger than ${limit}. Make the Dockerfile smaller, then export again.`,`Dockerfile của sandbox ${id} lớn hơn ${limit}. Hãy giảm kích thước Dockerfile rồi xuất lại.`);
+    case 'file':return lfT(`沙箱 ${id} 的构建文件 ${path} 超过 ${limit}（每个沙箱合计最多 ${total}）。请缩小该文件后再导出。`,`Build file ${path} of sandbox ${id} is larger than ${limit} (at most ${total} per sandbox). Make the file smaller, then export again.`,`Tệp kèm theo ${path} của sandbox ${id} lớn hơn ${limit} (tối đa ${total} cho mỗi sandbox). Hãy giảm kích thước tệp rồi xuất lại.`);
+    case 'total':return lfT(`沙箱 ${id} 的 Dockerfile 和构建文件合计超过 ${limit}。请缩小或删除部分构建文件后再导出。`,`The Dockerfile and build files of sandbox ${id} are larger than ${limit} in total. Make files smaller or remove some, then export again.`,`Dockerfile và các tệp kèm theo của sandbox ${id} lớn hơn ${limit} tổng cộng. Hãy giảm kích thước hoặc bớt tệp rồi xuất lại.`);
+    case 'fileCount':return lfT(`沙箱 ${id} 的构建文件超过 ${l.limit} 个。请删除部分文件后再导出。`,`Sandbox ${id} has more than ${l.limit} build files. Remove some, then export again.`,`Sandbox ${id} có hơn ${l.limit} tệp kèm theo. Hãy bớt tệp rồi xuất lại.`);
+    case 'filePath':return lfT(`沙箱 ${id} 有构建文件路径超过 ${limit}。请缩短路径后再导出。`,`A build file path of sandbox ${id} is longer than ${limit}. Shorten it, then export again.`,`Một đường dẫn tệp kèm theo của sandbox ${id} dài hơn ${limit}. Hãy rút ngắn rồi xuất lại.`);
+    case 'envName':return lfT(`沙箱 ${id} 有环境变量名超过 ${limit}。请缩短后再导出。`,`An environment variable name of sandbox ${id} is longer than ${limit}. Shorten it, then export again.`,`Một tên biến môi trường của sandbox ${id} dài hơn ${limit}. Hãy rút ngắn rồi xuất lại.`);
+    case 'envValue':return lfT(`沙箱 ${id} 的环境变量 ${path} 超过 ${limit}。请缩短后再导出。`,`Environment variable ${path} of sandbox ${id} is larger than ${limit}. Shorten it, then export again.`,`Biến môi trường ${path} của sandbox ${id} lớn hơn ${limit}. Hãy rút ngắn rồi xuất lại.`);
+    default:return lfT(`沙箱 ${id} 的环境变量合计超过 ${limit}。请删减后再导出。`,`The environment of sandbox ${id} is larger than ${limit} in total. Remove some variables, then export again.`,`Biến môi trường của sandbox ${id} lớn hơn ${limit} tổng cộng. Hãy bớt biến rồi xuất lại.`);
+  }
+}
+// Mirrors domain.BundleSandboxMaxBytes (Dockerfile plus build files).
+const BUNDLE_SANDBOX_MAX_BYTES=8<<20;
 function bundleExportServerErrorMessage(){
   return lfT('服务器错误，无法导出资产包。请稍后重试或联系管理员。','Could not export the bundle because of a server error. Try again later or contact an administrator.','Không xuất được gói do lỗi máy chủ. Hãy thử lại sau hoặc báo quản trị viên.');
 }
@@ -143,14 +168,37 @@ function downloadBundleFile(bundle,name){
   a.remove();
   setTimeout(()=>URL.revokeObjectURL(a.href),0);
 }
+// A sandbox Dockerfile or build-context file: these do not resolve
+// ${secret:NAME}, so the fix differs from other fields.
+function bundleSandboxBuildField(f){
+  return f.assetType==='sandbox'&&(f.field==='dockerfile.content'||String(f.field||'').startsWith('dockerfile.files.'));
+}
+// The finding location in words for sandbox build fields; the raw field path
+// for the others.
+function bundleSecretFieldHTML(f){
+  if(f.assetType==='sandbox'&&f.field==='dockerfile.content')return escapeHTML('Dockerfile');
+  if(bundleSandboxBuildField(f)){
+    const path=f.field.slice('dockerfile.files.'.length);
+    return `${escapeHTML(lfT('构建文件','Build file','Tệp kèm theo'))} <code>${escapeHTML(path)}</code>`;
+  }
+  return `<code>${escapeHTML(f.field)}</code>`;
+}
 function bundleSecretFindingsHTML(findings){
-  return `<ul class="bundle-secret-findings">${findings.map(f=>`<li><b>${escapeHTML(bundleTypeLabel(f.assetType))}</b> <code>${escapeHTML(f.assetId)}</code> · <code>${escapeHTML(f.field)}</code>${f.line?escapeHTML(lfT(` 第 ${f.line} 行`,` line ${f.line}`,` dòng ${f.line}`)):''}</li>`).join('')}</ul>`;
+  return `<ul class="bundle-secret-findings">${findings.map(f=>`<li><b>${escapeHTML(bundleTypeLabel(f.assetType))}</b> <code>${escapeHTML(f.assetId)}</code> · ${bundleSecretFieldHTML(f)}${f.line?escapeHTML(lfT(` 第 ${f.line} 行`,` line ${f.line}`,` dòng ${f.line}`)):''}</li>`).join('')}</ul>`;
+}
+function bundleSecretFindingsAdvice(findings){
+  const build=findings.some(bundleSandboxBuildField),other=findings.some(f=>!bundleSandboxBuildField(f));
+  const general=lfT('以下位置包含疑似密钥。请改为 ${secret:NAME} 引用或删除后再导出。','These places look like literal secrets. Replace them with a ${secret:NAME} reference or remove them, then export again.','Các vị trí sau có vẻ chứa bí mật dạng văn bản. Hãy thay bằng tham chiếu ${secret:NAME} hoặc xóa đi, rồi xuất lại.');
+  const sandbox=lfT('Dockerfile 和构建文件不会解析 ${secret:NAME}：请从中删除该值，改为通过沙箱环境变量或项目凭据传入，然后再导出。','Dockerfiles and build files do not resolve ${secret:NAME}: remove the value from the Dockerfile or build file and pass it through the sandbox environment or project credentials instead, then export again.','Dockerfile và tệp kèm theo không thay được ${secret:NAME}: hãy xóa giá trị khỏi Dockerfile hoặc tệp kèm theo và truyền qua biến môi trường của sandbox hoặc thông tin xác thực dự án, rồi xuất lại.');
+  if(!build)return general;
+  if(!other)return lfT('以下位置包含疑似密钥。','These places look like literal secrets.','Các vị trí sau có vẻ chứa bí mật dạng văn bản.')+' '+sandbox;
+  return general+' '+sandbox;
 }
 // The server never echoes the secret itself, only where it is.
 function showBundleSecretFindings(findings){
   return afOpenDialog(modal=>{
     $('#confirmTitle').textContent=lfT('包含明文密钥，无法导出','Bundle contains literal secrets','Gói chứa bí mật dạng văn bản, không thể xuất');
-    $('#confirmMessage').textContent=lfT('以下位置包含疑似密钥。请改为 ${secret:NAME} 引用或删除后再导出。','These places look like literal secrets. Replace them with a ${secret:NAME} reference or remove them, then export again.','Các vị trí sau có vẻ chứa bí mật dạng văn bản. Hãy thay bằng tham chiếu ${secret:NAME} hoặc xóa đi, rồi xuất lại.');
+    $('#confirmMessage').textContent=bundleSecretFindingsAdvice(findings);
     const ok=$('#confirmOkBtn');
     ok.textContent=lfT('知道了','OK','Đã hiểu');
     ok.className='button primary';
@@ -736,7 +784,7 @@ function renderBundleImportTarget(form){
   const tx9=lfT('只列出你有写权限的项目。','Only projects you can write to are listed.','Chỉ liệt kê dự án bạn có quyền ghi.');
   const tx10=lfT('你没有可写入的项目。','You have no project you can write to.','Bạn không có dự án nào có quyền ghi.');
   const tx11=lfT('共享','Share','Chia sẻ');
-  const tx12=lfT('导入的角色、LOOP、规则和技能对其他项目可见。','Imported roles, LOOPs, rules and skills are visible to other projects.','Vai trò, LOOP, quy tắc và skill được nhập sẽ hiển thị cho các dự án khác.');
+  const tx12=lfT('导入的角色、LOOP、规则、技能和沙箱（含其环境变量）对其他项目可见。','Imported roles, LOOPs, rules, skills and sandboxes (with their environment values) are visible to other projects.','Vai trò, LOOP, quy tắc, skill và sandbox (kèm giá trị biến môi trường) được nhập sẽ hiển thị cho các dự án khác.');
   const tx13=lfT('MCP 范围','MCP scope','Phạm vi MCP');
   const tx14=lfT('本项目','This project','Dự án này');
   const tx15=lfT('个人（仅自己可见）','Personal (only you)','Cá nhân (chỉ mình bạn)');
@@ -878,7 +926,7 @@ function bundleImportConfirmTargetHTML(){
 }
 function bundleImportRequirementLink(req){
   if(req.kind==='mcpCredential'||(req.assetType==='mcp'&&req.kind==='secret'))return {view:'mcp',label:lfT('打开 MCP','Open MCP','Mở MCP')};
-  if(req.assetType==='sandbox')return {view:'sandboxes',label:lfT('打开沙箱','Open sandboxes','Mở sandbox')};
+  if(req.assetType==='sandbox')return {view:'sandboxes',label:lfT('打开沙箱','Open sandbox','Mở sandbox')};
   if(req.kind==='projectCredential'||req.kind==='credentialEnv')return {view:'projectCredentials',label:lfT('打开凭据管理','Open credentials','Mở quản lý thông tin xác thực')};
   return null;
 }
@@ -890,13 +938,32 @@ function renderBundleImportDone(form){
   const reqs=r.requirements||[];
   const tx40=lfT('已导入','Imported','Đã nhập');
   const tx41=lfT('以下事项需要在目标项目中配置后，导入的资产才能正常运行：','Configure these in the destination project before the imported assets can run:','Hãy cấu hình các mục sau trong dự án đích để tài sản đã nhập chạy được:');
-  pane.innerHTML=`<div class="bundle-import-done-head"><span class="hui-badge" data-tone="success"><span class="hui-badge-glyph"><svg class="agent-icon harness-icon" data-icon="check" width="12" height="12" aria-hidden="true" focusable="false"></svg></span><span class="hui-badge-label">${escapeHTML(tx40)}</span></span><b>${escapeHTML(bundleImportResultSummary(r))}</b></div><p class="bundle-import-help">${escapeHTML(tx41)}</p><ul class="bundle-import-requirements">${reqs.map(req=>{const link=bundleImportRequirementLink(req);return `<li><span class="hui-badge" data-size="sm" data-tone="warn"><span class="hui-badge-label">${escapeHTML(bundleImportRequirementKind(req.kind))}</span></span><span class="bundle-import-req-text" data-i18n-data><b>${escapeHTML(bundleTypeLabel(req.assetType))} <code>${escapeHTML(req.assetId)}</code></b>${req.detail?` · ${escapeHTML(req.detail)}`:''}</span>${link?`<a class="button small" href="#/${link.view}" data-bundle-import-link="${link.view}">${escapeHTML(link.label)}</a>`:''}</li>`}).join('')}</ul>`;
+  pane.innerHTML=`<div class="bundle-import-done-head"><span class="hui-badge" data-tone="success"><span class="hui-badge-glyph"><svg class="agent-icon harness-icon" data-icon="check" width="12" height="12" aria-hidden="true" focusable="false"></svg></span><span class="hui-badge-label">${escapeHTML(tx40)}</span></span><b>${escapeHTML(bundleImportResultSummary(r))}</b></div><p class="bundle-import-help">${escapeHTML(tx41)}</p><ul class="bundle-import-requirements">${reqs.map(req=>{const link=bundleImportRequirementLink(req);return `<li><span class="hui-badge" data-size="sm" data-tone="warn"><span class="hui-badge-label">${escapeHTML(bundleImportRequirementKind(req.kind))}</span></span><span class="bundle-import-req-text" data-i18n-data><b>${escapeHTML(bundleTypeLabel(req.assetType))} <code>${escapeHTML(req.assetId)}</code></b>${req.detail?` · ${escapeHTML(req.detail)}`:''}</span>${link?bundleImportRequirementLinkHTML(link,req,r):''}</li>`}).join('')}</ul>`;
+  const projectId=s.target.projectId;
   pane.querySelectorAll('[data-bundle-import-link]').forEach(a=>a.onclick=event=>{
     if(event.metaKey||event.ctrlKey||event.shiftKey||typeof switchView!=='function')return;
     event.preventDefault();
     closeBundleImportWizard({force:true});
+    // A sandbox opens in the destination project, which may not be the
+    // current one, at the ID it was written under (renamed or not).
+    if(a.dataset.bundleImportLink==='sandboxes'&&typeof openProjectSandbox==='function'){
+      openProjectSandbox(projectId,a.dataset.bundleImportId||'');
+      return;
+    }
     switchView(a.dataset.bundleImportLink);
   });
+}
+// The ID an imported asset was written under (a rename changes it).
+function bundleImportResultTargetID(r,type,id){
+  const item=[...(r.created||[]),...(r.overwritten||[])].find(x=>x.type===type&&x.id===id);
+  return item?.targetId||id;
+}
+function bundleImportRequirementLinkHTML(link,req,r){
+  if(link.view==='sandboxes'){
+    const id=bundleImportResultTargetID(r,'sandbox',req.assetId);
+    return `<a class="button small" href="#/sandboxes/${encodeURIComponent(id)}" data-bundle-import-link="sandboxes" data-bundle-import-id="${escapeHTML(id)}">${escapeHTML(link.label)}</a>`;
+  }
+  return `<a class="button small" href="#/${link.view}" data-bundle-import-link="${link.view}">${escapeHTML(link.label)}</a>`;
 }
 function bundleImportResultSummary(r){
   const c=(r.created||[]).length,o=(r.overwritten||[]).length,k=(r.skipped||[]).length;

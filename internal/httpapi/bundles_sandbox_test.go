@@ -217,9 +217,23 @@ func TestBundleSandboxExportSecretAndLimit(t *testing.T) {
 		Dockerfile: &domain.SandboxDockerfile{Content: "FROM alpine\n#" + strings.Repeat("x", domain.BundleSandboxMaxFileBytes)}}); err != nil {
 		t.Fatal(err)
 	}
+	// A sandbox over its size bounds gets its own code naming the sandbox,
+	// the file and the limit, so the page can say it in its language.
 	w = env.export("owner", `{"items":[{"type":"sandbox","id":"sb-huge"}]}`)
-	if w.Code != http.StatusRequestEntityTooLarge || decodeBundleError(t, w).Code != domain.BundleErrLimitExceeded {
+	be = decodeBundleError(t, w)
+	if w.Code != http.StatusRequestEntityTooLarge || be.Code != domain.BundleErrSandboxTooLarge ||
+		be.SandboxLimit == nil || *be.SandboxLimit != (domain.BundleSandboxLimit{SandboxID: "sb-huge", Kind: domain.BundleSandboxLimitDockerfile, Limit: domain.BundleSandboxMaxFileBytes}) {
 		t.Fatalf("huge: %d %s", w.Code, w.Body.String())
+	}
+	if err := env.s.PutSandbox(domain.SandboxProfile{ID: "sb-bigfile", Name: "Big file", ProjectID: "proj-confidential", Driver: domain.SandboxDriverDocker,
+		Dockerfile: &domain.SandboxDockerfile{Content: "FROM alpine\n", Files: map[string]string{"data/big.txt": strings.Repeat("x", domain.BundleSandboxMaxFileBytes+1)}}}); err != nil {
+		t.Fatal(err)
+	}
+	w = env.export("owner", `{"items":[{"type":"sandbox","id":"sb-bigfile"}]}`)
+	be = decodeBundleError(t, w)
+	if w.Code != http.StatusRequestEntityTooLarge || be.Code != domain.BundleErrSandboxTooLarge ||
+		be.SandboxLimit == nil || *be.SandboxLimit != (domain.BundleSandboxLimit{SandboxID: "sb-bigfile", Kind: domain.BundleSandboxLimitFile, Path: "data/big.txt", Limit: domain.BundleSandboxMaxFileBytes}) {
+		t.Fatalf("big file: %d %s", w.Code, w.Body.String())
 	}
 }
 

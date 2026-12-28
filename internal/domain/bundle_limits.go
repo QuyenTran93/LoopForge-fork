@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -365,46 +366,116 @@ const (
 	BundleSandboxMaxFiles = 500
 )
 
+// BundleErrSandboxTooLarge: an export holds a sandbox whose Dockerfile or
+// build-context files are over the sandbox bounds; SandboxLimit names which.
+const BundleErrSandboxTooLarge = "bundle_sandbox_too_large"
+
+// Kinds of BundleSandboxLimit.
+const (
+	BundleSandboxLimitDockerfile = "dockerfile" // the Dockerfile itself
+	BundleSandboxLimitFileCount  = "fileCount"  // number of build-context files
+	BundleSandboxLimitFilePath   = "filePath"   // a build-context file path
+	BundleSandboxLimitFile       = "file"       // one build-context file
+	BundleSandboxLimitTotal      = "total"      // Dockerfile plus build-context files
+	BundleSandboxLimitEnvName    = "envName"    // an environment name
+	BundleSandboxLimitEnvValue   = "envValue"   // an environment value
+	BundleSandboxLimitEnvTotal   = "envTotal"   // the whole environment
+)
+
+// BundleSandboxLimit is the sandbox bound a sandbox is over, so a client can
+// name the sandbox, file and limit in its own language.
+type BundleSandboxLimit struct {
+	SandboxID string `json:"sandboxId"`
+	Kind      string `json:"kind"`
+	// Path is the build-context file (file) or the environment name
+	// (envValue), truncated like other message IDs.
+	Path string `json:"path,omitempty"`
+	// Limit is the bound: bytes, or files for fileCount.
+	Limit int `json:"limit"`
+}
+
 // BundleSandboxSizeError rejects a sandbox whose Dockerfile, build-context
 // files or environment are over the bundle bounds. The environment uses the
 // MCP environment bounds. Export and import both apply it.
 func BundleSandboxSizeError(v SandboxProfile) string {
-	id := bundleQuote(v.ID)
+	l := BundleSandboxSizeLimit(v)
+	if l == nil {
+		return ""
+	}
+	id := bundleQuote(l.SandboxID)
+	switch l.Kind {
+	case BundleSandboxLimitDockerfile:
+		return fmt.Sprintf("the Dockerfile of sandbox %s exceeds %d bytes", id, l.Limit)
+	case BundleSandboxLimitFileCount:
+		return fmt.Sprintf("sandbox %s has more than %d build-context files", id, l.Limit)
+	case BundleSandboxLimitFilePath:
+		return fmt.Sprintf("a build-context file path of sandbox %s exceeds %d bytes", id, l.Limit)
+	case BundleSandboxLimitFile:
+		return fmt.Sprintf("build-context file %s of sandbox %s exceeds %d bytes", bundleQuote(l.Path), id, l.Limit)
+	case BundleSandboxLimitTotal:
+		return fmt.Sprintf("the Dockerfile and build-context files of sandbox %s exceed %d bytes in total", id, l.Limit)
+	case BundleSandboxLimitEnvName:
+		return fmt.Sprintf("an environment name of sandbox %s exceeds %d bytes", id, l.Limit)
+	case BundleSandboxLimitEnvValue:
+		return fmt.Sprintf("environment.%s of sandbox %s exceeds %d bytes", l.Path, id, l.Limit)
+	default:
+		return fmt.Sprintf("the environment of sandbox %s exceeds %d bytes in total", id, l.Limit)
+	}
+}
+
+// BundleSandboxSizeLimit is BundleSandboxSizeError as a structured value
+// (nil: within the bounds).
+func BundleSandboxSizeLimit(v SandboxProfile) *BundleSandboxLimit {
+	over := func(kind, path string, limit int) *BundleSandboxLimit {
+		return &BundleSandboxLimit{SandboxID: bundleTruncateRunes(v.ID, bundleMessageIDRunes), Kind: kind, Path: path, Limit: limit}
+	}
 	if d := v.Dockerfile; d != nil {
 		if len(d.Content) > BundleSandboxMaxFileBytes {
-			return fmt.Sprintf("the Dockerfile of sandbox %s exceeds %d bytes", id, BundleSandboxMaxFileBytes)
+			return over(BundleSandboxLimitDockerfile, "", BundleSandboxMaxFileBytes)
 		}
 		if len(d.Files) > BundleSandboxMaxFiles {
-			return fmt.Sprintf("sandbox %s has more than %d build-context files", id, BundleSandboxMaxFiles)
+			return over(BundleSandboxLimitFileCount, "", BundleSandboxMaxFiles)
 		}
 		total := len(d.Content)
-		for path, content := range d.Files {
+		paths := make([]string, 0, len(d.Files))
+		for path := range d.Files {
+			paths = append(paths, path)
+		}
+		sort.Strings(paths)
+		for _, path := range paths {
+			content := d.Files[path]
 			switch {
 			case len(path) > BundleImportMaxPathBytes:
-				return fmt.Sprintf("a build-context file path of sandbox %s exceeds %d bytes", id, BundleImportMaxPathBytes)
+				return over(BundleSandboxLimitFilePath, "", BundleImportMaxPathBytes)
 			case len(content) > BundleSandboxMaxFileBytes:
-				return fmt.Sprintf("build-context file %s of sandbox %s exceeds %d bytes", bundleQuote(path), id, BundleSandboxMaxFileBytes)
+				return over(BundleSandboxLimitFile, bundleTruncateRunes(path, bundleMessageIDRunes), BundleSandboxMaxFileBytes)
 			}
 			total += len(content)
 		}
 		if total > BundleSandboxMaxBytes {
-			return fmt.Sprintf("the Dockerfile and build-context files of sandbox %s exceed %d bytes in total", id, BundleSandboxMaxBytes)
+			return over(BundleSandboxLimitTotal, "", BundleSandboxMaxBytes)
 		}
 	}
 	total := 0
-	for name, value := range v.Environment {
+	names := make([]string, 0, len(v.Environment))
+	for name := range v.Environment {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		value := v.Environment[name]
 		switch {
 		case len(name) > BundleImportMaxMCPKeyBytes:
-			return fmt.Sprintf("an environment name of sandbox %s exceeds %d bytes", id, BundleImportMaxMCPKeyBytes)
+			return over(BundleSandboxLimitEnvName, "", BundleImportMaxMCPKeyBytes)
 		case len(value) > BundleImportMaxMCPValueBytes:
-			return fmt.Sprintf("environment.%s of sandbox %s exceeds %d bytes", bundleTruncateRunes(name, bundleMessageIDRunes), id, BundleImportMaxMCPValueBytes)
+			return over(BundleSandboxLimitEnvValue, bundleTruncateRunes(name, bundleMessageIDRunes), BundleImportMaxMCPValueBytes)
 		}
 		total += len(name) + len(value)
 	}
 	if total > BundleImportMaxMCPFieldsBytes {
-		return fmt.Sprintf("the environment of sandbox %s exceeds %d bytes in total", id, BundleImportMaxMCPFieldsBytes)
+		return over(BundleSandboxLimitEnvTotal, "", BundleImportMaxMCPFieldsBytes)
 	}
-	return ""
+	return nil
 }
 
 // bundleSandboxExpandedError is BundleSandboxSizeError for the environment

@@ -17,6 +17,10 @@ type DeliveryMR struct {
 	// State is the classified delivery state (merged, integrated, opened, closed, unknown).
 	State        string `json:"state,omitempty"`
 	TargetBranch string `json:"targetBranch,omitempty"`
+	// UnboundRepository marks an MR whose project is none of its
+	// requirement's bound repositories; it never counts as merged into the
+	// requirement's selected MR target branch.
+	UnboundRepository bool `json:"unboundRepository,omitempty"`
 	// GongfengState is the raw Gongfeng state from a live lookup; empty when
 	// the MR was only recovered from artifact text.
 	GongfengState string `json:"-"`

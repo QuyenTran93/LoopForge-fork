@@ -345,7 +345,7 @@ function issueOutcome(i){
   const health=issueRunHealth(i),stage=issueCurrentStage(i);
   if(issueManuallyClosed(i))return{key:'closed',short:'已关闭',title:'需求已关闭',body:'该需求已在 LoopForge 中手动关闭。如需继续修改或执行，请先重新打开。'};
   if(issueTrackerClosed(i)&&!issueMergedDelivery(i))return{key:'closed',short:'已关闭',title:gongfengIssueClosed(i)?'工蜂已关闭':'外部工作项已关闭',body:'请先在外部系统重新打开工作项，等待状态同步后再执行。'};
-  if(deliveryLocked(i)){const label=deliveryLockedLabel(i);const short=label==='MR 已合入'?'已合入':label==='已合入基线'?'已合入基线':label==='关闭'?'关闭':'已交付';return{key:'closed',short,title:label,body:label==='MR 已合入'?'关联 MR 已合入默认分支。如需继续修改，请用重新触发再开一条 LOOP。':label==='已合入基线'?'关联 MR 已合入集成分支，尚未进默认分支。如需继续修改，请用重新触发再开一条 LOOP。':label==='关闭'?'需求已关闭。如需继续修改或执行，请用重新触发再开一条 LOOP。':'LOOP 已全部通过。如需继续修改，请用重新触发再开一条 LOOP。'};}
+  if(deliveryLocked(i)){const label=deliveryLockedLabel(i);const short=label==='MR 已合入'?'已合入':label==='已合入基线'?'已合入基线':label==='关闭'?'关闭':'已交付';return{key:'closed',short,title:label,body:label==='MR 已合入'?(deliveryMergedIntoSelectedTarget(i)?'关联 MR 已合入需求选定的 MR 目标分支。如需继续修改，请用重新触发再开一条 LOOP。':'关联 MR 已合入默认分支。如需继续修改，请用重新触发再开一条 LOOP。'):label==='已合入基线'?'关联 MR 已合入集成分支，尚未进默认分支。如需继续修改，请用重新触发再开一条 LOOP。':label==='关闭'?'需求已关闭。如需继续修改或执行，请用重新触发再开一条 LOOP。':'LOOP 已全部通过。如需继续修改，请用重新触发再开一条 LOOP。'};}
   if((i.status||'')==='done')return{key:'closed',short:stage.label==='交付闭环'?'已交付':'已完成',title:stage.label==='交付闭环'?'交付闭环':'需求已完成',body:stage.label==='交付闭环'?'LOOP 已全部通过。如需继续修改，请先重新打开后再触发新的 LOOP。':'需求已完成。'};
   if(clarificationNeedsConfirm(i)){
     return{key:'confirm',short:'待确认',title:'请确认澄清结论并写回原单',body:'结论已追加到平台说明。确认写回原单（追加评论）后，即可开始触发需求执行 LOOP。'};
@@ -395,13 +395,67 @@ function deliveryMRList(i){
   return url?[withRef({url,state:i?.deliveryMrState||''})]:[];
 }
 const deliveryMRStateText={merged:'已合入',integrated:'已合入基线',opened:'待合入',reopened:'待合入',closed:'已关闭'};
+// The MR target branches the issue selected (targetBranches: repository id ->
+// branch). A merge into a non-default branch is classified "integrated"
+// (baseline); when that branch is the issue's own MR target it is the
+// delivery the issue asked for, so it is labelled as merged into the target.
+function issueSelectedTargetBranches(i){
+  return Object.entries(i?.targetBranches||{}).map(([id,b])=>[String(id).trim(),String(b||'').trim()]).filter(([id,b])=>id&&b);
+}
+// The bound repository an MR without a recorded repositoryId belongs to,
+// resolved from the repository catalog the way the server does for the
+// delivery dashboard (deliveryMRRepository in internal/repo/delivery.go):
+// {id} when exactly one bound repository has the MR's project, {unbound:true}
+// when the project is known, every bound repository has a project and none is
+// the MR's, otherwise {} (unknown).
+function deliveryMRBoundRepository(i,mr){
+  const project=String(mr?.project||'').trim().toLowerCase();
+  if(!project)return {};
+  const bound=[...new Set([...(i?.repositoryIds||[]),i?.repositoryId].map(id=>String(id||'').trim()).filter(Boolean))];
+  if(!bound.length)return {};
+  const catalog=(typeof state!=='undefined'&&state?.data?.repositories)||[];
+  let match='',known=0;
+  for(const id of bound){
+    const repo=catalog.find(r=>r.id===id),repoProject=String(repo?.gongfengProjectId||'').trim().toLowerCase();
+    if(!repoProject)continue;
+    known++;
+    if(repoProject!==project)continue;
+    if(match&&match!==id)return {};
+    match=id;
+  }
+  if(match)return {id:match};
+  return known===bound.length?{unbound:true}:{};
+}
+function deliveryMRIntoSelectedTarget(i,mr){
+  // An MR of a repository the issue is not bound to never counts, even when
+  // its target branch has the selected name. The delivery dashboard flags it
+  // (unboundRepository); the issue's own deliveryMrs are resolved here.
+  if(String(mr?.state||'').toLowerCase()!=='integrated'||mr?.unboundRepository)return false;
+  const targets=issueSelectedTargetBranches(i);
+  if(!targets.length)return false;
+  let repo=String(mr?.repositoryId||'').trim();
+  if(!repo){const resolved=deliveryMRBoundRepository(i,mr);if(resolved.unbound)return false;repo=resolved.id||'';}
+  const branch=String(mr?.targetBranch||'').trim();
+  if(repo){const target=targets.find(([id])=>id===repo)?.[1]||'';return !!target&&(!branch||branch===target);}
+  if(branch)return targets.some(([,b])=>b===branch);
+  // No repository or target recorded on the MR: only a single-repository
+  // issue can tell that its MR went to the selected target.
+  return (i?.repositoryIds||[]).filter(Boolean).length<=1;
+}
+// Closed (abandoned) MRs are ignored: they never delivered anything, so a
+// replaced MR closed next to the one merged into the target does not turn the
+// label back to "merged into baseline".
+function deliveryMergedIntoSelectedTarget(i){
+  const list=deliveryMRList(i).filter(mr=>String(mr.state||'').toLowerCase()!=='closed');
+  return list.length>0&&list.some(mr=>deliveryMRIntoSelectedTarget(i,mr))&&list.every(mr=>String(mr.state||'').toLowerCase()==='merged'||deliveryMRIntoSelectedTarget(i,mr));
+}
 function deliveryMRButtons(issue,{cls='button ghost small'}={}){
   const list=deliveryMRList(issue);
   return list.map(mr=>{
     const iid=mr.iid||String(mr.url).match(/merge_requests\/(\d+)/)?.[1]||'';
     const repo=mr.repository||String(mr.project||'').split('/').pop();
     const label=list.length>1?`打开 MR · ${repo||'仓库'}${iid?` !${iid}`:''}`:'打开 MR';
-    const st=deliveryMRStateText[String(mr.state||'').toLowerCase()];
+    const st=deliveryMRIntoSelectedTarget(issue,mr)?'已合入目标分支':deliveryMRStateText[String(mr.state||'').toLowerCase()];
     return `<a class="${cls}" href="${escapeHTML(safeURL(mr.url))}" target="_blank" rel="noopener noreferrer" title="${escapeHTML([mr.project,st].filter(Boolean).join(' · ')||mr.url)}">${escapeHTML(label)} ↗</a>`;
   }).join('');
 }
@@ -412,7 +466,7 @@ function deliveryLockedLabel(i){
   if(!deliveryMRLinked(i))return state==='closed'?'已关闭':'交付闭环';
   switch(state){
     case 'merged':return 'MR 已合入';
-    case 'integrated':return '已合入基线';
+    case 'integrated':return deliveryMergedIntoSelectedTarget(i)?'MR 已合入':'已合入基线';
     case 'closed':return 'MR 已关闭';
     default:return '交付闭环';
   }
@@ -436,6 +490,7 @@ function conversationIssueStage(i){
   const states=deliveryMRList(i).map(m=>String(m.state||'').toLowerCase());
   if(states.length){
     if(states.every(s=>s==='merged'))return{key:'closed',label:'MR 已合入',short:'已合入',width:100,hint:'对话提交的 MR 已合入默认分支'};
+    if(deliveryMergedIntoSelectedTarget(i))return{key:'closed',label:'MR 已合入',short:'已合入',width:100,hint:'对话提交的 MR 已合入需求选定的 MR 目标分支'};
     if(states.every(s=>s==='merged'||s==='integrated'))return{key:'closed',label:'已合入基线',short:'已合入基线',width:100,hint:'对话提交的 MR 已合入集成分支，尚未进默认分支'};
     if(states.every(s=>s==='closed'))return{key:'closed',ended:true,label:'MR 已关闭',short:'MR 已关闭',width:100,hint:'MR 没有合入就关闭了，需要继续时在对话里重新提交'};
     return{key:'active',label:'MR 待合入',short:'待合入',width:60,hint:'对话已提交 MR，合入默认分支后需求自动完成'};

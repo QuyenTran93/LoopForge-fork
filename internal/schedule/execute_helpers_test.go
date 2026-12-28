@@ -64,6 +64,10 @@ func TestIssueBlocked(t *testing.T) {
 		{domain.Issue{ID: "multi-one-blocked", RepositoryIDs: []string{"a", "b"}}, true},
 		{domain.Issue{ID: "project-default", ProjectID: "p"}, true},
 		{domain.Issue{ID: "no-repo", ProjectID: "missing"}, false},
+		// A repository with an issue-selected MR target branch does not run
+		// on the integration baseline, so its blocker does not apply.
+		{domain.Issue{ID: "multi-blocked-targeted", RepositoryIDs: []string{"a", "b"}, TargetBranches: map[string]string{"b": "release/1.2"}}, false},
+		{domain.Issue{ID: "multi-other-targeted", RepositoryIDs: []string{"a", "b"}, TargetBranches: map[string]string{"a": "release/1.2"}}, true},
 	}
 	for _, tc := range tests {
 		if got := issueBlocked(st, tc.issue, blocked); got != tc.want {

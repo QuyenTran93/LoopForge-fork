@@ -161,6 +161,9 @@ func (h issuesHandlers) applyTAPDImportRepositories(issue *domain.Issue, previou
 		h.inheritIssueRepositoryBranches(issue, previous)
 		h.normalizeLegacyIssueBaseBranch(issue)
 	}
+	// The import form has no MR target branch: keep the stored ones of the
+	// repositories that stay bound.
+	keepIssueTargetBranches(issue, previous, h.issueRepositoryIDsOrDefault(*issue))
 }
 
 func (h issuesHandlers) issues(c *gin.Context) {
@@ -257,6 +260,9 @@ func (h issuesHandlers) issues(c *gin.Context) {
 		v := req.Issue
 		v.Operations = nil
 		branchesProvided := v.RepositoryBranches != nil
+		// An omitted targetBranches keeps the stored MR target branches on
+		// edits; an empty map clears them.
+		targetsProvided := v.TargetBranches != nil
 		existing, found := h.repo.Issue(v.ID)
 		// Only a conversation workspace records which conversation created a
 		// requirement, and deleting that conversation may delete the
@@ -315,6 +321,9 @@ func (h issuesHandlers) issues(c *gin.Context) {
 		if found && req.BaseBranch == nil {
 			h.normalizeLegacyIssueBaseBranch(&v)
 		}
+		if found && !targetsProvided {
+			keepIssueTargetBranches(&v, existing, h.issueRepositoryIDsOrDefault(v))
+		}
 		if !found && v.AssigneeUserID == 0 {
 			if current, ok := h.requestUser(c.Request, true); ok && current != nil && current.ID > 0 {
 				v.AssigneeUserID = current.ID
@@ -350,11 +359,23 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			c.JSON(400, map[string]string{"error": err.Error()})
 			return
 		}
+		targetWarnings, err := h.applyEpicChildTargetBranches(&v, existing, found, targetsProvided)
+		if err != nil {
+			respond(c, err)
+			return
+		}
 		var restoredEpicBranches []string
 		var clearedEpicBranches map[string]string
 		if found {
 			restoredEpicBranches = h.keepRecordedEpicBranches(&v, existing, req.ClearEpicBranches, epicBranchClearHintSave)
 			clearedEpicBranches = h.clearReparentedEpicBranches(&v, existing, req.ClearEpicBranches)
+			if clearedEpicBranches == nil {
+				clearedEpicBranches = h.clearTargetChangedEpicBranches(&v, existing, req.ClearEpicBranches)
+			}
+			if err := h.guardEpicTargetBranchChange(v, existing); err != nil {
+				respond(c, err)
+				return
+			}
 		}
 		if !h.bindIssueRunner(c, &v, req.ExecutionRunnerID, existing, found) {
 			return
@@ -376,6 +397,9 @@ func (h issuesHandlers) issues(c *gin.Context) {
 				return
 			}
 			replacedEpicBranches = h.reparentReplacedBranches(v, existing)
+			if replacedEpicBranches == nil {
+				replacedEpicBranches = h.targetChangeReplacedBranches(v, existing)
+			}
 			reparentWarnings = append(reparentWarnings, h.nestedEpicsBelowWarning(existing, replacedEpicBranches)...)
 			h.reparentEpicBranchSources(&v, existing)
 		}
@@ -387,7 +411,7 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			return
 		}
 		markFreshEpicBranches(&epicPlan, clearedEpicBranches)
-		epicPlan.warnings = append(append(restoredEpicBranches, reparentWarnings...), epicPlan.warnings...)
+		epicPlan.warnings = append(append(append(restoredEpicBranches, reparentWarnings...), targetWarnings...), epicPlan.warnings...)
 		if strings.EqualFold(req.SyncTarget, "tapd") && v.Kind == "" {
 			v.Kind = "requirement"
 		}
@@ -472,7 +496,7 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			}
 			// The reparent guard and the epic branch plan judged the issue
 			// read when the request started; a save that changed its parent,
-			// branches or epic branch sources since would let this one slip
+			// branches, MR target branches or epic branch sources since would let this one slip
 			// past the guard or overwrite what that save recorded.
 			if found && storedFound {
 				if stale = h.epicGuardStale(existing, stored); stale != nil {
@@ -495,9 +519,9 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			respond(c, err)
 			return
 		}
-		// Nested epics cut from an epic branch this move replaced or cleared
-		// no longer count as cut from that name: it may be recut from the new
-		// base under the same name.
+		// Nested epics cut from an epic branch this move (or MR target
+		// change) replaced or cleared no longer count as cut from that name:
+		// it may be recut from the new base under the same name.
 		h.markNestedEpicBranchSourcesRecut(existing, replacedEpicBranches)
 		// Epic branches are recorded before any urgent dispatch, so a
 		// dispatched child already sees its parent's epic branch.
@@ -780,6 +804,20 @@ func issueChangeDetail(before, after domain.Issue) (string, []domain.IssueFieldC
 			change("工作分支（"+repository+"）", branch(before.RepositoryBranches[repository]), branch(after.RepositoryBranches[repository]))
 		}
 	}
+	if !maps.Equal(before.TargetBranches, after.TargetBranches) {
+		target := func(name string) string {
+			if name == "" {
+				return "仓库默认分支"
+			}
+			return name
+		}
+		targets := make(map[string]string)
+		maps.Copy(targets, before.TargetBranches)
+		maps.Copy(targets, after.TargetBranches)
+		for _, repository := range slices.Sorted(maps.Keys(targets)) {
+			change("MR 目标分支（"+repository+"）", target(before.TargetBranches[repository]), target(after.TargetBranches[repository]))
+		}
+	}
 	runner := func(id string) string {
 		if id == "" {
 			return "跟随 LOOP"
@@ -944,6 +982,9 @@ func (h issuesHandlers) bindIssueRepositories(v *domain.Issue) error {
 		repositories = append(repositories, repository)
 	}
 	if err := normalizeIssueRepositoryBranches(v, repositories); err != nil {
+		return err
+	}
+	if err := normalizeIssueTargetBranches(v, repositories); err != nil {
 		return err
 	}
 	if len(ids) > 0 {

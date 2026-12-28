@@ -2517,6 +2517,12 @@ html[data-theme="dark"] #runnersView .runner-runtime-icon:is(.codex,.claude-code
 .repo-picker-select{flex:1;min-width:128px;margin:0;border:0;background:transparent;color:var(--text,#111827);font-size:13px;outline:none;padding:4px 0}
 .repo-picker-select:disabled{color:var(--muted-2,#9ca3af)}
 .repository-branches{display:flex;flex-direction:column;gap:10px}
+/* Long repository names must not widen one column and squeeze the branch fields. */
+.issue-modal-card .form-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media (max-width:560px){.issue-modal-card .form-grid{grid-template-columns:minmax(0,1fr)}}
+#issueForm input[readonly]{background:var(--hui-soft,#f5f6f7);color:var(--hui-muted,#6f6f79);cursor:not-allowed}
+#issueForm input[readonly]:focus-visible{outline:2px solid var(--hui-accent,#6d5cff);outline-offset:1px}
+.repository-branches .repository-branch-row>span,#issueRepoChecks .repo-check{min-width:0;overflow-wrap:anywhere}
 .repository-branches[hidden]{display:none}
 .repository-branches .repository-branch-row{display:flex;flex-direction:column;gap:4px;margin:0;font-size:12px}
 .repository-branch-row>span{color:var(--muted);overflow-wrap:anywhere}

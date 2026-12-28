@@ -535,6 +535,11 @@ func (h *scheduleHandlers) guardScheduledBaseline(job domain.ScheduleJob, issues
 		if !ok || seen[repo.ID] {
 			continue
 		}
+		// An issue that selected its own MR target branch for this
+		// repository runs on that branch, never on the integration baseline.
+		if issue.TargetBranchForRepository(repo.ID) != "" {
+			continue
+		}
 		seen[repo.ID] = true
 		ctx := scheduledRepositoryContext(repo)
 		responsible, responsibleErr := h.repo.ResponsibleUser(issue)

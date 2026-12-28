@@ -1391,6 +1391,15 @@ func checkoutInvocationRepositories(ctx context.Context, workspace string, inv *
 		}
 		refresh := len(refreshClean) > 0 && refreshClean[0]
 		if err := checkoutRepositoryForPreparation(ctx, target, &repo, refresh); err != nil {
+			// A missing non-default base branch (an epic or MR target branch)
+			// names the repository, as the platform checkout does.
+			if gitwork.IsBaseBranchMissing(err) {
+				name := strings.TrimSpace(repo.Name)
+				if name == "" {
+					name = repo.RepositoryID
+				}
+				return fmt.Errorf("repository %s: %w", name, err)
+			}
 			return err
 		}
 		if err := gitwork.RecordBaselineContext(ctx, target, repo.Ref); err != nil {

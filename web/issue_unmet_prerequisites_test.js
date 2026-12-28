@@ -34,7 +34,7 @@ const ctx = {
   toast: () => {}, issueManuallyClosed: () => false, projectDisplayName: p => p.key, issueWithoutSOP: () => false,
   runnableWorkflowOptions: () => [], workflowDisplayName: w => w.id, storedIssueWorkBranch: () => '',
   fillIssueRepositories() {}, fillIssueAssignees() {}, fillIssueRunners() {}, fillIssueRelations() {},
-  defaultSOPForIssue: () => '', renderIssueRepositoryBranchInputs() {}, selectedIssueRepositoryIds: () => [],
+  defaultSOPForIssue: () => '', renderIssueRepositoryBranchInputs() {}, renderIssueTargetBranchInputs() {}, selectedIssueRepositoryIds: () => [],
   refreshIssueBaseBranchInput() {}, issueKeyFor: i => `AF-${i.number}`, taskStatusLabel: s => s,
   deliveryLockedLabel: () => '', safeURL: u => u, deliveryLocked: () => false, issueExecutionBlocked: () => '',
   setupIssueEditRichInput() {}, reopenDeliveredIssue() {}, returnFromIssueEdit() {},

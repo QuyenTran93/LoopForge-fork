@@ -730,6 +730,7 @@ func (h *assistantHandlers) executeBotDraft(ctx context.Context, user domain.Use
 				body := setDraftBodyField(drafts[choice.Index].Body, "repositoryIds", nil)
 				body = setDraftBodyField(body, "repositoryId", nil)
 				body = setDraftBodyField(body, "repositoryBranches", nil)
+				body = setDraftBodyField(body, "targetBranches", nil)
 				if repository != "" {
 					body = setDraftBodyField(body, "repositoryIds", []string{repository})
 					body = setDraftBodyField(body, "repositoryId", repository)

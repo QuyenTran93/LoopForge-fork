@@ -1276,6 +1276,8 @@ func (r *DeliveryRepo) buildDeliveries(filter domain.AnalyticsFilter, now time.T
 			acc.item.Title = issue.Title
 			acc.item.ProjectID = issue.ProjectID
 			acc.item.IssueNumber = issue.Number
+			acc.item.TargetBranches = issue.TargetBranches
+			acc.item.RepositoryIDs = issue.EffectiveRepositoryIDs()
 			acc.item.Source = issue.Source
 			if acc.item.Source == "" {
 				acc.item.Source = "local"
@@ -1330,6 +1332,63 @@ func overlayIssueMRState(state, url string, own []domain.DeliveryMR) string {
 		return domain.EffectiveAnalyticsMRState(state, mr.State)
 	}
 	return state
+}
+
+// deliveryMRRepositoryID returns the bound repository an MR of issue belongs
+// to: the repository the issue's own MR record names, or else the issue's
+// bound repository whose project is the MR's. An MR's target branch is only
+// compared with the MR target branch selected for its own repository (see
+// domain.DeliveryMRIntoSelectedTarget), so an MR in one repository is never
+// counted against the target selected for another. "" when unknown.
+func deliveryMRRepositoryID(ref mrRef, own []domain.DeliveryMR, issue domain.Issue, repositories []domain.Repository) string {
+	id, _ := deliveryMRRepository(ref, own, issue, repositories)
+	return id
+}
+
+// deliveryMRRepository is deliveryMRRepositoryID that also reports whether
+// the MR certainly belongs to none of the issue's bound repositories: its
+// project is known, every bound repository is known with a project, and none
+// of them is the MR's. Such an MR must not count for a selected MR target
+// branch only because its target branch has the same name.
+func deliveryMRRepository(ref mrRef, own []domain.DeliveryMR, issue domain.Issue, repositories []domain.Repository) (id string, unbound bool) {
+	for _, mr := range own {
+		if id := strings.TrimSpace(mr.RepositoryID); id != "" && domain.SameGongfengMR(mr.URL, ref.url) {
+			return id, false
+		}
+	}
+	project := strings.TrimSpace(ref.project)
+	if project == "" {
+		return "", false
+	}
+	bound := map[string]bool{}
+	for _, id := range issue.EffectiveRepositoryIDs() {
+		if id = strings.TrimSpace(id); id != "" {
+			bound[id] = true
+		}
+	}
+	match := ""
+	known := map[string]bool{}
+	for _, repository := range repositories {
+		if !bound[repository.ID] {
+			continue
+		}
+		repoProject := strings.TrimSpace(repository.GongfengProjectID)
+		if repoProject != "" {
+			known[repository.ID] = true
+		}
+		if !strings.EqualFold(repoProject, project) {
+			continue
+		}
+		if match != "" && match != repository.ID {
+			// Two bound repositories share the project: leave it unknown.
+			return "", false
+		}
+		match = repository.ID
+	}
+	if match != "" {
+		return match, false
+	}
+	return "", len(bound) > 0 && len(known) == len(bound)
 }
 
 func (r *DeliveryRepo) applyMRDeliveryStates(items []domain.AnalyticsDelivery, mrsByIssue map[string][]mrRef, issues map[string]domain.Issue) {
@@ -1403,7 +1462,8 @@ func (r *DeliveryRepo) applyMRDeliveryStates(items []domain.AnalyticsDelivery, m
 				continue
 			}
 			st, ok := states[domain.MRDeliveryKey{Project: ref.project, IID: ref.iid}]
-			mr := domain.DeliveryMR{Project: ref.project, IID: ref.iid, URL: ref.url, State: "unknown", TargetBranch: st.TargetBranch}
+			repositoryID, unbound := deliveryMRRepository(ref, own, issues[items[i].IssueID], repositories)
+			mr := domain.DeliveryMR{RepositoryID: repositoryID, UnboundRepository: unbound, Project: ref.project, IID: ref.iid, URL: ref.url, State: "unknown", TargetBranch: st.TargetBranch}
 			if ok {
 				mr.State = classify(st)
 			}

@@ -477,10 +477,11 @@ func (s *Service) dispatchMatched(job domain.ScheduleJob, matched []domain.Issue
 			}
 			continue
 		}
-		if exempt[item.issue.ID] {
-			// The baseline guard skips epic children, so it no longer turns a
-			// missing responsible user into a blocker for them; skip such a
-			// child here instead of letting its dispatch error fail the job.
+		if exempt[item.issue.ID] || issueSelectsTargetBranch(s.repo, item.issue) {
+			// The baseline guard skips epic children and repositories the
+			// issue selected an MR target branch for, so it no longer turns a
+			// missing responsible user into a blocker for them; skip such an
+			// issue here instead of letting its dispatch error fail the job.
 			if _, responsibleErr := s.repo.ResponsibleUser(item.issue); responsibleErr != nil {
 				if item.promoted() {
 					plan.markStuck(item, responsibleErr.Error())
@@ -497,6 +498,10 @@ func (s *Service) dispatchMatched(job domain.ScheduleJob, matched []domain.Issue
 				}
 				if epicDispatchRefusal(dispatchErr) {
 					plan.markEpicSkipped(s.epicSkippedBlocker(item.issue, dispatchErr))
+				} else if targetBranchDispatchRefusal(dispatchErr) {
+					// Only this issue waits for its MR target branch or
+					// work branch to change: report why it did not run.
+					plan.markEpicSkipped(issueSkippedBlocker(item.issue, dispatchErr))
 				}
 				continue
 			}
@@ -757,7 +762,25 @@ func skippableDispatchError(err error) bool {
 			return true
 		}
 	}
-	return epicDispatchRefusal(err)
+	return epicDispatchRefusal(err) || targetBranchDispatchRefusal(err)
+}
+
+// targetBranchWorkConflictMarker identifies the dispatch refusal of an issue
+// whose work branch (selected, or pushed by a deferred run) is its MR target
+// branch (internal/httpapi issueTargetBranchWorkConflict): only that issue
+// waits for a fix, and the job reports it as skipped.
+const targetBranchWorkConflictMarker = "is the issue's MR target branch"
+
+// IsTargetBranchDispatchRefusal reports whether err is the dispatch refusal
+// of an issue whose work branch is its MR target branch, which a scheduled job
+// skips and reports instead of failing. The dispatcher's tests check its
+// refusal against it.
+func IsTargetBranchDispatchRefusal(err error) bool { return targetBranchDispatchRefusal(err) }
+
+// targetBranchDispatchRefusal reports a dispatch refused because the issue's
+// work branch is its own MR target branch.
+func targetBranchDispatchRefusal(err error) bool {
+	return err != nil && strings.Contains(err.Error(), targetBranchWorkConflictMarker)
 }
 
 // epicDispatchMarkers identify the refusals of an epic child
@@ -827,10 +850,27 @@ func (s *Service) baselineExemptIDs(issues []domain.Issue) map[string]bool {
 	return s.baselineExempt(issues)
 }
 
+// issueSelectsTargetBranch reports whether the issue selected an MR target
+// branch for one of its repositories; the baseline guard skips those
+// repositories, so it does not check the issue's responsible user there.
+func issueSelectsTargetBranch(st *repo.Store, issue domain.Issue) bool {
+	for _, repoID := range issueRepositoryIDs(st, issue) {
+		if issue.TargetBranchForRepository(repoID) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // issueBlocked reports whether the issue must wait: a multi-repository issue
 // waits when any of its repositories has an integration blocker.
 func issueBlocked(st *repo.Store, issue domain.Issue, blocked map[string]domain.ScheduleJobBlocker) bool {
 	for _, repoID := range issueRepositoryIDs(st, issue) {
+		// A repository the issue selected an MR target branch for does not
+		// run on its integration baseline, so that baseline cannot block it.
+		if issue.TargetBranchForRepository(repoID) != "" {
+			continue
+		}
 		if _, ok := blocked[repoID]; ok {
 			return true
 		}

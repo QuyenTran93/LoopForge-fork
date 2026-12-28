@@ -188,6 +188,7 @@ func (item AnalyticsDelivery) DeliveryMRList() []DeliveryMR {
 func SummarizeDeliveries(items []AnalyticsDelivery) AnalyticsDeliverySummary {
 	out := AnalyticsDeliverySummary{Issues: len(items)}
 	mrs := map[string]string{}
+	targetMerged := map[string]bool{}
 	var durationSum, durationN int64
 	var execSum, execN int64
 	execValues := make([]int64, 0, len(items))
@@ -224,7 +225,7 @@ func SummarizeDeliveries(items []AnalyticsDelivery) AnalyticsDeliverySummary {
 				out.DirectDelivered++
 			}
 		}
-		if recordDeliveryMRs(mrs, list) {
+		if recordDeliveryMRs(mrs, targetMerged, item.withSelectedTargetMerges(list)) {
 			out.IssuesWithMergedMR++
 		}
 		if item.Delivered {
@@ -239,6 +240,11 @@ func SummarizeDeliveries(items []AnalyticsDelivery) AnalyticsDeliverySummary {
 	}
 	out.TotalMRs = len(mrs)
 	out.MRMerged, out.MRIntegrated = countDeliveryMRStates(mrs)
+	for key := range targetMerged {
+		if mrs[key] == deliveryMRMergedIntoTarget {
+			out.MRMergedTarget++
+		}
+	}
 	if durationN > 0 {
 		out.AverageDurationMs = durationSum / durationN
 	}
@@ -254,27 +260,108 @@ func SummarizeDeliveries(items []AnalyticsDelivery) AnalyticsDeliverySummary {
 // identity→best-state table, keeping the higher-ranked state for each MR. MRs
 // without a recognizable identity are skipped. It reports whether any
 // recorded MR of this issue is merged.
-func recordDeliveryMRs(mrs map[string]string, list []DeliveryMR) bool {
+// targetMerged records the identities of MRs merged into their requirement's
+// selected MR target branch (see withSelectedTargetMerges).
+func recordDeliveryMRs(mrs map[string]string, targetMerged map[string]bool, list []DeliveryMR) bool {
 	merged := false
 	for _, mr := range list {
 		key := analyticsMRKey(mr)
 		if key == "" {
 			continue
 		}
-		if state, ok := mrs[key]; !ok || AnalyticsMRRank(mr.State) > AnalyticsMRRank(state) {
-			mrs[key] = mr.State
+		state := mr.State
+		if state == deliveryMRMergedIntoTarget {
+			targetMerged[key] = true
 		}
-		merged = merged || mr.State == "merged"
+		if prev, ok := mrs[key]; !ok || analyticsSummaryRank(state) > analyticsSummaryRank(prev) {
+			mrs[key] = state
+		}
+		merged = merged || state == "merged" || state == deliveryMRMergedIntoTarget
 	}
 	return merged
 }
 
+// deliveryMRMergedIntoTarget is the summary-only state of an "integrated" MR
+// merged into the MR target branch its requirement selected. It never leaves
+// SummarizeDeliveries.
+const deliveryMRMergedIntoTarget = "merged-target"
+
+// analyticsSummaryRank ranks deliveryMRMergedIntoTarget like "merged".
+func analyticsSummaryRank(state string) int {
+	if state == deliveryMRMergedIntoTarget {
+		return AnalyticsMRRank("merged")
+	}
+	return AnalyticsMRRank(state)
+}
+
+// withSelectedTargetMerges returns list with the "integrated" MRs merged into
+// the requirement's selected MR target branch (see
+// DeliveryMRIntoSelectedTarget) set to deliveryMRMergedIntoTarget.
+func (item AnalyticsDelivery) withSelectedTargetMerges(list []DeliveryMR) []DeliveryMR {
+	if len(item.TargetBranches) == 0 {
+		return list
+	}
+	out := make([]DeliveryMR, len(list))
+	for i, mr := range list {
+		if DeliveryMRIntoSelectedTarget(item.TargetBranches, item.RepositoryIDs, mr) {
+			mr.State = deliveryMRMergedIntoTarget
+		}
+		out[i] = mr
+	}
+	return out
+}
+
+// DeliveryMRIntoSelectedTarget reports whether an "integrated" MR (merged
+// into a non-default branch) went into the MR target branch its requirement
+// selected (targets: repository ID → branch; repositoryIDs: the requirement's
+// bound repositories). It mirrors deliveryMRIntoSelectedTarget in
+// web/app/issue-model.js: an MR naming its repository must match that
+// repository's target (its target branch, when recorded, must be it); an MR
+// naming only its target branch must match one of the targets; an MR naming
+// neither only counts for a requirement bound to at most one repository; an
+// MR of a repository the requirement is not bound to never counts.
+func DeliveryMRIntoSelectedTarget(targets map[string]string, repositoryIDs []string, mr DeliveryMR) bool {
+	if strings.ToLower(strings.TrimSpace(mr.State)) != "integrated" || mr.UnboundRepository {
+		return false
+	}
+	selected := map[string]string{}
+	for id, branch := range targets {
+		if id, branch = strings.TrimSpace(id), strings.TrimSpace(branch); id != "" && branch != "" {
+			selected[id] = branch
+		}
+	}
+	if len(selected) == 0 {
+		return false
+	}
+	branch, repo := strings.TrimSpace(mr.TargetBranch), strings.TrimSpace(mr.RepositoryID)
+	if repo != "" {
+		target := selected[repo]
+		return target != "" && (branch == "" || branch == target)
+	}
+	if branch != "" {
+		for _, target := range selected {
+			if target == branch {
+				return true
+			}
+		}
+		return false
+	}
+	bound := 0
+	for _, id := range repositoryIDs {
+		if strings.TrimSpace(id) != "" {
+			bound++
+		}
+	}
+	return bound <= 1
+}
+
 // countDeliveryMRStates counts the merged and integrated MRs in the
-// deduplicated identity→state table built by recordDeliveryMRs.
+// deduplicated identity→state table built by recordDeliveryMRs; MRs merged
+// into their requirement's selected target count as merged.
 func countDeliveryMRStates(mrs map[string]string) (merged, integrated int) {
 	for _, state := range mrs {
 		switch state {
-		case "merged":
+		case "merged", deliveryMRMergedIntoTarget:
 			merged++
 		case "integrated":
 			integrated++

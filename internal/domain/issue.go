@@ -42,6 +42,14 @@ type Issue struct {
 	// RepositoryBranches selects existing work branches by repository ID. When
 	// provided, it replaces BaseBranch; an unlisted repository creates a new branch.
 	RepositoryBranches map[string]string `json:"repositoryBranches,omitempty"`
+	// TargetBranches selects, by bound repository ID, the branch that receives
+	// this issue's MR: a new work branch is cut from it and the MR targets it.
+	// It is the issue's own choice, never a repository setting; an empty or
+	// unlisted repository uses that repository's default branch (or, for a
+	// scheduled run, its integration branch). It never names the work branch
+	// (see RepositoryBranches), and a child of an epic always uses its
+	// parent's epic branch instead.
+	TargetBranches map[string]string `json:"targetBranches,omitempty"`
 	// EpicBranchSources records, by repository ID, the branch each epic
 	// branch the platform created for this issue was cut from. It is managed
 	// by the server only (clients cannot set it) and an entry only applies
@@ -89,8 +97,9 @@ type Issue struct {
 }
 
 // EpicBranchSource is the branch an epic branch was cut from: From is the
-// parent's epic branch for a middle epic, or "" for the repository's default
-// branch.
+// parent's epic branch for a middle epic, the MR target branch a top-level
+// epic selected (see TargetBranches) when it is not the default branch, or ""
+// for the repository's default branch.
 //
 // Pending marks a source stored before the platform pushes the branch, once
 // it checked that the branch did not exist yet: a save that pushes the branch
@@ -252,6 +261,12 @@ func (i Issue) WorkBranchForRepository(repositoryID string) string {
 		return strings.TrimSpace(i.BaseBranch)
 	}
 	return ""
+}
+
+// TargetBranchForRepository returns the MR target branch the issue selected
+// for repositoryID, or "" to use the repository's default branch.
+func (i Issue) TargetBranchForRepository(repositoryID string) string {
+	return strings.TrimSpace(i.TargetBranches[strings.TrimSpace(repositoryID)])
 }
 
 type ClarificationAssessment struct {

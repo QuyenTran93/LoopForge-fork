@@ -304,6 +304,12 @@ type AnalyticsDelivery struct {
 	// MRs retains every associated MR; the singular fields are compatibility / primary-link fields.
 	MRs       []DeliveryMR `json:"mrs,omitempty"`
 	Delivered bool         `json:"delivered"`
+	// TargetBranches and RepositoryIDs copy the requirement's selected MR
+	// target branches and bound repositories, so the dashboard labels an MR
+	// merged into the selected target as delivered instead of "integrated"
+	// (merged into the baseline).
+	TargetBranches map[string]string `json:"targetBranches,omitempty"`
+	RepositoryIDs  []string          `json:"repositoryIds,omitempty"`
 
 	// Aggregated result of all runs linked to this requirement (including failures and rework).
 	RunCount   int `json:"runCount"`
@@ -363,13 +369,19 @@ type AnalyticsDeliverySummary struct {
 	SOPSucceeded int `json:"sopSucceeded"`
 	// DirectIssues were worked on only in conversations, without a LOOP run;
 	// DirectWithMR of them have submitted an MR, DirectDelivered are delivered.
-	DirectIssues       int     `json:"directIssues"`
-	DirectWithMR       int     `json:"directWithMr"`
-	DirectDelivered    int     `json:"directDelivered"`
-	WithMR             int     `json:"withMr"`
-	TotalMRs           int     `json:"totalMrs"`
-	MRMerged           int     `json:"mrMerged"`
-	MRIntegrated       int     `json:"mrIntegrated,omitempty"`
+	DirectIssues    int `json:"directIssues"`
+	DirectWithMR    int `json:"directWithMr"`
+	DirectDelivered int `json:"directDelivered"`
+	WithMR          int `json:"withMr"`
+	TotalMRs        int `json:"totalMrs"`
+	MRMerged        int `json:"mrMerged"`
+	MRIntegrated    int `json:"mrIntegrated,omitempty"`
+	// MRMergedTarget counts the MRs merged into the MR target branch their
+	// requirement selected (targetBranches). They are the delivery the
+	// requirement asked for, so they are part of MRMerged (and of
+	// IssuesWithMergedMR), not of MRIntegrated, matching the dashboard's
+	// "merged into target branch" label and its merged/baseline filters.
+	MRMergedTarget     int     `json:"mrMergedTarget,omitempty"`
 	IssuesWithMergedMR int     `json:"issuesWithMergedMr"`
 	Delivered          int     `json:"delivered"`
 	AverageDurationMs  int64   `json:"averageDurationMs"`

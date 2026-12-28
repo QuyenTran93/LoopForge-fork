@@ -110,6 +110,15 @@ type EpicBranchSource struct {
 // branch name, so it never matches a real source).
 const EpicBranchFromFormerParent = "a deleted former parent's epic branch"
 
+// EpicBranchFromRecutParent is the EpicBranchSource.From recorded for a
+// nested epic branch cut from a parent's epic branch that a move of that
+// parent (or an epic above it) replaced or cleared, so the parent may recut it
+// under the same name from a new base: the nested branch holds the old base's
+// work. Like EpicBranchFromFormerParent it never matches a real source, so the
+// nested epic never claims that branch as cut from the recut one, or as a
+// top-level branch cut from the default branch once it is detached.
+const EpicBranchFromRecutParent = "a parent epic branch that was recut since"
+
 // EpicBranchFromContested is the pending EpicBranchSource.From stored when two
 // saves tried to create the same epic branch from different sources: either
 // may have pushed it, so its source is unknown. Like EpicBranchFromFormerParent

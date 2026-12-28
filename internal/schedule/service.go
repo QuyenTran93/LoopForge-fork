@@ -769,6 +769,8 @@ var epicDispatchMarkers = []string{
 	// A nested (middle) epic whose parent is finished, or whose parent was
 	// deleted while it keeps an epic branch cut from that parent's branch.
 	"no longer receives merge requests from this nested epic", "cut from the former parent's epic branch",
+	// A nested epic without an epic branch of its own: a save records it.
+	"records no epic branch of its own for repository",
 	// An issue that gained children while its LOOP was deferred: the rerun
 	// would leave its epic branch for the deferred work branch.
 	"its deferred rerun would leave out the children's merged work",

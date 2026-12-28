@@ -1184,6 +1184,19 @@ function trackerRefOf(issue){
   if(ref&&(ref.externalId||ref.externalIid))return ref;
   return undefined;
 }
+// confirmEpicBranchRecut asks whether to resend an epic move refused because
+// the epic keeps a branch cut from its old parent with clearEpicBranches, so
+// the save cuts a new epic branch from the new base.
+function confirmEpicBranchRecut(message){
+  const hint=lfT('确认后将清除该 Epic 分支并从新的基线重新创建。旧分支仍在远端时保存会再次被拒绝，请先按需合并并删除它。','Confirm to clear this epic branch and cut a new one from the new base. If the old branch still exists on the remote, the save is refused again; merge it if needed and delete it first.','Xác nhận để xóa nhánh epic này và tạo nhánh mới từ base mới. Nếu nhánh cũ vẫn còn trên remote, lần lưu sẽ lại bị từ chối; hãy merge nếu cần và xóa nó trước.');
+  return afConfirm({
+    title:lfT('清除并重新创建 Epic 分支？','Clear and recut the epic branch?','Xóa và tạo lại nhánh epic?'),
+    message:`${message}\n\n${hint}`,
+    messageData:true,
+    confirmText:lfT('清除并重新创建','Clear and recut','Xóa và tạo lại'),
+    danger:true
+  });
+}
 async function persistIssue(issue){
   const id=String(issue.id||'').trim();
   const prior=canonicalIssue(id);
@@ -1209,7 +1222,14 @@ async function persistIssue(issue){
     pending.forEach(item=>form.append('attachments',item.file,item.name||item.file.name||'attachment'));
     reqBody=form;
   }
-  const saved=await api('/api/issues',{method:isNew?'POST':'PUT',body:reqBody});
+  let saved;
+  try{saved=await api('/api/issues',{method:isNew?'POST':'PUT',body:reqBody})}
+  catch(err){
+    // Moving an epic that keeps an epic branch cut from its old parent is
+    // refused; offer to clear that branch and cut a new one from the new base.
+    if(isNew||err?.code!=='epic_branch_reparent'||payload.clearEpicBranches||!await confirmEpicBranchRecut(err.message))throw err;
+    saved=await api('/api/issues',{method:'PUT',body:JSON.stringify({...payload,clearEpicBranches:true})});
+  }
   if(pending.length&&edit===issueEditAttachmentsState){
     pending.forEach(item=>{if(item.url)URL.revokeObjectURL(item.url)});
     edit.items=edit.items.filter(item=>!pending.includes(item));

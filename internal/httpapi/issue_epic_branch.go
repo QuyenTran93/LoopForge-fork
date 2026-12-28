@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"agentflow/internal/apperr"
 	"agentflow/internal/domain"
 	"agentflow/internal/gitwork"
 )
@@ -626,13 +628,16 @@ func (h issuesHandlers) nestedEpicsBelowWarning(issue domain.Issue, cleared map[
 	return []string{fmt.Sprintf("Nested epics below issue #%d still record epic branches cut from its old epic branch %s, which this move replaces: %s. They may hold the old parent's work and now merge into issue #%d's new epic branch; merge them if needed, delete them on the remote and save each with its branch blank and clearEpicBranches: true to cut them from the new branch", issue.Number, epicBranchList(cleared), strings.Join(nested, ", "), issue.Number)}
 }
 
-// dropNestedEpicBranchSources removes, from the epics below issue, the
-// recorded sources naming an epic branch of issue that a move replaced or
-// cleared (replaced, by repository): the branch may be recut from the new
-// base under the same name, and a nested epic branch cut from the old one
-// must not count as cut from the new one (see existingBranchUsable). Storage
-// failures are only logged; the nested epics then keep the old entry.
-func (h issuesHandlers) dropNestedEpicBranchSources(issue domain.Issue, replaced map[string]string) {
+// markNestedEpicBranchSourcesRecut marks, on the epics below issue, the recorded
+// sources naming an epic branch of issue that a move replaced or cleared
+// (replaced, by repository) as domain.EpicBranchFromRecutParent: the branch
+// may be recut from the new base under the same name, and a nested epic
+// branch cut from the old one must not count as cut from the new one, nor,
+// once the nested epic is detached, as a top-level branch of unknown source
+// cut from the default branch (see existingBranchUsable). The entry is kept
+// rather than deleted so its source stays known. Storage failures are only
+// logged; the nested epics then keep the old entry.
+func (h issuesHandlers) markNestedEpicBranchSourcesRecut(issue domain.Issue, replaced map[string]string) {
 	if len(replaced) == 0 || strings.TrimSpace(issue.ID) == "" {
 		return
 	}
@@ -671,7 +676,7 @@ func (h issuesHandlers) dropNestedEpicBranchSources(issue domain.Issue, replaced
 				sources := make(map[string]domain.EpicBranchSource, len(nested.EpicBranchSources))
 				for key, source := range nested.EpicBranchSources {
 					if from := strings.TrimSpace(source.From); from != "" && from == strings.TrimSpace(replaced[key]) {
-						continue
+						source.From = domain.EpicBranchFromRecutParent
 					}
 					sources[key] = source
 				}
@@ -754,6 +759,22 @@ func (h issuesHandlers) guardEpicReparent(v, existing domain.Issue) ([]string, e
 	return nil, HTTPError{http.StatusConflict, fmt.Sprintf("Issue #%d already records the epic branch %s, cut from the epic branch of parent issue #%d; changing its parent would merge that parent's work into the new target. Merge the epic branch into parent issue #%d's epic branch if needed and delete it on the remote, then save with clearEpicBranches: true to cut a new one from the new base (or pick a different branch) to change the parent", existing.Number, branches, old.Number, old.Number)}
 }
 
+// epicReparentRefusedCode is the error code of a 409 from guardEpicReparent:
+// the save moves an epic that keeps an epic branch cut from its old base. A
+// client (the web issue form) may offer to resend the save with
+// clearEpicBranches: true to cut a new branch from the new base.
+const epicReparentRefusedCode = "epic_branch_reparent"
+
+// epicReparentRefusal adds epicReparentRefusedCode to a 409 from
+// guardEpicReparent; other errors are returned as is.
+func epicReparentRefusal(err error) error {
+	var he HTTPError
+	if errors.As(err, &he) && he.Status == http.StatusConflict {
+		return apperr.New(apperr.Conflict, he.Message).With("code", epicReparentRefusedCode)
+	}
+	return err
+}
+
 // guardTopLevelEpicMove refuses with 409 moving the top-level epic existing
 // under a parent while it keeps an epic branch (kept) whose recorded source is
 // another epic's branch: it was cut from a former parent (e.g. one deleted
@@ -782,6 +803,26 @@ func (h issuesHandlers) guardTopLevelEpicMove(v, existing domain.Issue, kept map
 	}
 	slices.Sort(list)
 	return HTTPError{http.StatusConflict, fmt.Sprintf("Issue #%d keeps the epic branch %s, cut from the epic branch of a former parent; moving it under another epic would merge that work into the new epic's branch. Merge it if needed, delete it on the remote and save with the new parent and clearEpicBranches: true to cut a new one from the new base (or pick a different branch)", existing.Number, strings.Join(list, ", "))}
+}
+
+// epicGuardStale refuses with 409 a save whose stored issue (stored, read
+// when the save is written) no longer has the parent, branches or epic branch
+// sources of the copy the reparent guard and the epic branch plan checked
+// (existing, read when the request started): another save changed them
+// meanwhile, e.g. moved the issue or recorded its epic branch, and an omitted
+// parentId would be taken from the new row while the branches still come
+// from the old one.
+func (h issuesHandlers) epicGuardStale(existing, stored domain.Issue) error {
+	if !h.epicBranchesEnabled {
+		return nil
+	}
+	if strings.TrimSpace(existing.ParentID) == strings.TrimSpace(stored.ParentID) &&
+		strings.TrimSpace(existing.BaseBranch) == strings.TrimSpace(stored.BaseBranch) &&
+		maps.Equal(existing.RepositoryBranches, stored.RepositoryBranches) &&
+		maps.Equal(existing.EpicBranchSources, stored.EpicBranchSources) {
+		return nil
+	}
+	return HTTPError{http.StatusConflict, fmt.Sprintf("Issue #%d was changed by another save meanwhile (its parent, branches or epic branch sources); reload it and save again", existing.Number)}
 }
 
 // reparentEpicBranchSources updates v's recorded epic branch sources for a
@@ -997,7 +1038,13 @@ func (h issuesHandlers) ensureEpicBranchTargets(ctx context.Context, userID int6
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			replaced := h.storePendingEpicBranchSource(ctx, userID, target)
+			replaced, moved := h.storePendingEpicBranchSource(ctx, userID, target)
+			if moved != "" {
+				// The branch would be cut from the old base and recorded
+				// on no issue; a later save could find it on the remote.
+				results[i] = epicBranchResult{warnings: []string{fmt.Sprintf("Repository %s: epic branch %s was not created because %s since the save started; save the issue again to cut it from the new base", repository.Name, target.branch, moved)}}
+				return
+			}
 			created, err := h.ensureRemoteBranch(ctx, userID, repository, target.branch, target.source())
 			if err != nil {
 				log.Printf("ensure epic branch %s on repository %s: %v", target.branch, repository.ID, err)
@@ -1100,27 +1147,35 @@ func (h issuesHandlers) epicBranchAlreadyOwn(target epicBranchTarget) epicBranch
 // claim the branch when it finds it on the remote. The replaced entry then
 // stores domain.EpicBranchFromContested instead of this save's source, so a
 // later save (a retry included) does not claim the branch either.
-func (h issuesHandlers) storePendingEpicBranchSource(ctx context.Context, userID int64, target epicBranchTarget) bool {
+//
+// moved is set (see epicBranchBaseChanged) when the issue recording target
+// was moved, or its parent's epic branch changed, since the save was planned:
+// the caller must not push the branch, which would be cut from the old base
+// and recorded on no issue, so a later save could find it on the remote.
+func (h issuesHandlers) storePendingEpicBranchSource(ctx context.Context, userID int64, target epicBranchTarget) (replaced bool, moved string) {
 	if h.remoteBranchExists == nil || strings.TrimSpace(target.issueID) == "" || target.fresh || target.existingBranchUsable() {
-		return false
+		return false, ""
 	}
 	exists, err := h.remoteBranchExists(ctx, userID, target.repository, target.branch)
 	if err != nil || exists {
 		if err != nil {
 			log.Printf("check epic branch %s on repository %s: %v", target.branch, target.repository.ID, err)
 		}
-		return false
+		return false, ""
 	}
-	replaced := false
 	from := strings.TrimSpace(target.from)
 	id := target.repository.ID
 	_, err = h.repo.PatchIssue(target.issueID, func(issue *domain.Issue) error {
-		recorded := *issue
-		h.normalizeLegacyIssueBaseBranch(&recorded)
-		if recorded.WorkBranchForRepository(id) != "" || strings.TrimSpace(issue.ParentID) != target.parentID {
+		replaced, moved = false, ""
+		if changed := h.epicBranchBaseChanged(*issue, target); changed != "" {
+			moved = changed
 			return errEpicBranchesUnchanged
 		}
-		replaced = false
+		recorded := *issue
+		h.normalizeLegacyIssueBaseBranch(&recorded)
+		if recorded.WorkBranchForRepository(id) != "" {
+			return errEpicBranchesUnchanged
+		}
 		stored := domain.EpicBranchSource{Branch: target.branch, From: from, Pending: true}
 		if current, known := issue.EpicBranchIntentFor(id, target.branch); known {
 			if current == from {
@@ -1148,9 +1203,9 @@ func (h issuesHandlers) storePendingEpicBranchSource(ctx context.Context, userID
 	})
 	if err != nil && !errors.Is(err, errEpicBranchesUnchanged) {
 		log.Printf("store pending epic branch source %s on issue %s: %v", target.branch, target.issueID, err)
-		return false
+		return false, ""
 	}
-	return replaced && (err == nil || errors.Is(err, errEpicBranchesUnchanged))
+	return replaced, moved
 }
 
 func epicTargetList(added map[string]epicBranchTarget) string {

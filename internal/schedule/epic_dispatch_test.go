@@ -20,6 +20,7 @@ func TestRunJobSkipsEpicDispatchRefusals(t *testing.T) {
 		"finished":        "Parent issue #7 is done; its epic branch no longer receives child merge requests. Reopen the parent issue or detach this issue from it",
 		"on-epic":         "Repository app: work branch feature/epic-7 is the parent's epic branch, which is shared by its child issues; choose another work branch",
 		"middle-finished": "Parent issue #7 is done; its epic branch no longer receives merge requests from this nested epic. Reopen parent issue #7. To detach or move this epic instead, merge its epic branch into parent issue #7's epic branch if needed and delete it on the remote, then save it with the new parent and clearEpicBranches: true to cut a new one from the new base",
+		"middle-no-epic":  "Nested epic issue #96 records no epic branch of its own for repository app (parent epic branch feature/epic-7); a run would start a new branch from parent issue #7's epic branch instead of the nested epic branch its children merge into. Save issue #96 to create its epic branch (if the save warns that an old branch still exists on the remote, merge it if needed and delete it first), then dispatch again",
 		"middle-orphan":   "The parent issue of #95 no longer exists, but #95 keeps the epic branch feature/epic-95 (repository app), cut from the former parent's epic branch; a run would target the default branch with the former parent's work. Save the issue without a parent to keep that branch, or merge it if needed, delete it on the remote and save without a parent and with clearEpicBranches: true to cut a new one from the default branch",
 	}
 	for id, message := range refusals {
@@ -35,7 +36,7 @@ func TestRunJobSkipsEpicDispatchRefusals(t *testing.T) {
 	if err := st.PutIssue(domain.Issue{ID: "epic", ProjectID: "platform", Status: "done", Number: 7}); err != nil {
 		t.Fatal(err)
 	}
-	for i, id := range []string{"no-epic", "shared", "finished", "on-epic", "middle-finished", "middle-orphan", "plain"} {
+	for i, id := range []string{"no-epic", "shared", "finished", "on-epic", "middle-finished", "middle-orphan", "middle-no-epic", "plain"} {
 		parentID := "epic"
 		if id == "plain" {
 			parentID = ""

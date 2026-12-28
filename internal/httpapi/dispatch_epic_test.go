@@ -560,6 +560,28 @@ func TestEpicMiddleDispatchNeedsGrandparentEpicBranch(t *testing.T) {
 	wantHTTPError(t, err, http.StatusBadRequest, "is the parent's epic branch")
 }
 
+// Review F2: a middle epic without an epic branch of its own (e.g. a save
+// skipped it because an old branch was still on the remote) is refused, not
+// run on a fresh branch from the parent's epic branch, and scheduled jobs
+// skip it.
+func TestEpicMiddleDispatchNeedsOwnEpicBranch(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	middle := env.child("middle", func(i *domain.Issue) { i.Number = 8 })
+	env.child("leaf", func(i *domain.Issue) { i.ParentID = middle.ID; i.Status = "done" })
+	middle, _ = env.st.Issue(middle.ID)
+	for _, scheduled := range []bool{false, true} {
+		req := dispatchRequest{}
+		if scheduled {
+			req.ScheduleJobID = "job-1"
+		}
+		_, err := env.plan(middle, req)
+		wantHTTPError(t, err, http.StatusConflict, "Nested epic issue #8 records no epic branch of its own for repository app (parent epic branch "+epicTestBranch+")")
+		if !schedule.IsEpicDispatchRefusal(err) {
+			t.Fatalf("scheduled job must skip the refusal: %v", err)
+		}
+	}
+}
+
 // The scheduled baseline guard never aligns or blocks a repository for an epic
 // child: the child runs on its parent's epic branch, not the integration branch.
 func TestScheduledBaselineGuardSkipsEpicChildren(t *testing.T) {

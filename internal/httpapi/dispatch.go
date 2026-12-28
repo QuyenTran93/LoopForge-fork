@@ -212,6 +212,11 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 		if err != nil {
 			return issueDispatchPlan{}, err
 		}
+		if role == epicRoleMiddle {
+			if err := middleEpicBranchMissing(branchSelection, parent, boundRepositories, branches); err != nil {
+				return issueDispatchPlan{}, err
+			}
+		}
 		epicParent, epicBranches = &parent, branches
 	}
 	// An issue deferred before it gained children is an epic now: its

@@ -191,3 +191,39 @@ test('rerun-from-node dialog returns the selected node and human context', async
   await app.evaluate(`reopenDeliveredIssueSilent('issue-1')`);
   assert.equal(app.router.calls.find(c => c.path.endsWith('/reopen')).method, 'POST');
 });
+
+// Review F5: an epic move refused because the epic keeps a branch cut from its
+// old parent offers to resend the save with clearEpicBranches.
+test('persistIssue offers clearEpicBranches when an epic move is refused', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  const saved = { id: 'epic-1', projectId: 'project-1', title: 'Epic', status: 'todo', source: 'local', parentId: 'top' };
+  const refusal = 'Issue #5 already records the epic branch feature/epic-5 (repository web), cut from the epic branch of parent issue #3';
+  app.router.put('/api/issues', (call) => call.body.clearEpicBranches
+    ? saved
+    : { status: 409, body: { error: call.body.title === 'other' ? 'busy' : refusal, code: call.body.title === 'other' ? '' : 'epic_branch_reparent' } });
+  const result = structuredClone(await app.evaluate(`(async () => {
+    state.data.issues=[{id:'epic-1',projectId:'project-1',number:5,title:'Epic',status:'todo',source:'local',parentId:'mid'}];
+    const asked=[];
+    const run=async (answer,title='Epic')=>{
+      window.afConfirm=async (opt)=>{asked.push(opt.message);return answer};
+      try{return {saved:await persistIssue({id:'epic-1',title,parentId:'top'})}}
+      catch(err){return {error:err.message}}
+    };
+    const declined=await run(false);
+    const other=await run(true,'other');
+    const accepted=await run(true);
+    return {declined,other,accepted,asked};
+  })()`));
+  assert.equal(result.declined.error, refusal);
+  assert.equal(result.other.error, 'busy');
+  assert.equal(result.accepted.saved.parentId, 'top');
+  // Only the coded refusal asks, once per attempt, quoting the server message.
+  assert.equal(result.asked.length, 2);
+  assert.match(result.asked[0], /feature\/epic-5/);
+  const puts = app.router.calls.filter(c => c.method === 'PUT' && c.path === '/api/issues');
+  assert.equal(puts.length, 4);
+  assert.equal(puts.at(-1).body.clearEpicBranches, true);
+  assert.equal(puts.at(-1).body.parentId, 'top');
+  assert.equal(puts.filter(c => c.body.clearEpicBranches).length, 1);
+});

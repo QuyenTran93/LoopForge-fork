@@ -367,7 +367,7 @@ func (h issuesHandlers) issues(c *gin.Context) {
 		if found {
 			warnings, err := h.guardEpicReparent(v, existing)
 			if err != nil {
-				respond(c, err)
+				respond(c, epicReparentRefusal(err))
 				return
 			}
 			reparentWarnings = warnings
@@ -461,19 +461,32 @@ func (h issuesHandlers) issues(c *gin.Context) {
 				return
 			}
 		}
-		var invalid error
+		var invalid, stale error
 		err = h.repo.PutIssueWithRelations(v, images, attachments, func(v *domain.Issue, projectIssues []domain.Issue) error {
-			stored, found := domain.Issue{}, false
+			stored, storedFound := domain.Issue{}, false
 			for _, other := range projectIssues {
 				if other.ID == v.ID {
-					stored, found = other, true
+					stored, storedFound = other, true
 					break
 				}
 			}
-			applyIssueRelationEdit(v, req, stored, found)
+			// The reparent guard and the epic branch plan judged the issue
+			// read when the request started; a save that changed its parent,
+			// branches or epic branch sources since would let this one slip
+			// past the guard or overwrite what that save recorded.
+			if found && storedFound {
+				if stale = h.epicGuardStale(existing, stored); stale != nil {
+					return stale
+				}
+			}
+			applyIssueRelationEdit(v, req, stored, storedFound)
 			invalid = domain.ValidateIssueRelations(*v, projectIssues, locale.Request(c.Request))
 			return invalid
 		})
+		if stale != nil {
+			respond(c, stale)
+			return
+		}
 		if invalid != nil {
 			c.JSON(400, map[string]string{"error": invalid.Error()})
 			return
@@ -485,7 +498,7 @@ func (h issuesHandlers) issues(c *gin.Context) {
 		// Nested epics cut from an epic branch this move replaced or cleared
 		// no longer count as cut from that name: it may be recut from the new
 		// base under the same name.
-		h.dropNestedEpicBranchSources(existing, replacedEpicBranches)
+		h.markNestedEpicBranchSourcesRecut(existing, replacedEpicBranches)
 		// Epic branches are recorded before any urgent dispatch, so a
 		// dispatched child already sees its parent's epic branch.
 		saveWarnings := h.applyEpicBranches(c, epicPlan, v.ID)

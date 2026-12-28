@@ -269,6 +269,27 @@ func orphanedMiddleEpic(d *deps, issue domain.Issue, repositories []domain.Repos
 	return HTTPError{http.StatusConflict, fmt.Sprintf("The parent issue of #%d no longer exists, but #%d keeps the epic branch %s, cut from the former parent's epic branch; a run would target the default branch with the former parent's work. Save the issue without a parent to keep that branch, or merge it if needed, delete it on the remote and save without a parent and with clearEpicBranches: true to cut a new one from the default branch", issue.Number, issue.Number, strings.Join(kept, ", "))}
 }
 
+// middleEpicBranchMissing refuses with 409 the dispatch of a middle epic
+// (issue, a child of parent with children of its own) that records no epic
+// branch of its own for a bound repository: its run would start a new work
+// branch from the parent's epic branch (epics, by repository) instead of
+// continuing its epic branch, which its children merge into. A save records
+// the branch (it may be skipped with a warning, e.g. when an old branch still
+// exists on the remote after clearEpicBranches).
+func middleEpicBranchMissing(issue, parent domain.Issue, repositories []domain.Repository, epics map[string]string) error {
+	var missing []string
+	for _, repository := range repositories {
+		if issue.WorkBranchForRepository(repository.ID) != "" {
+			continue
+		}
+		missing = append(missing, fmt.Sprintf("%s (parent epic branch %s)", epicRepositoryName(repository), epics[repository.ID]))
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return HTTPError{http.StatusConflict, fmt.Sprintf("Nested epic issue #%d records no epic branch of its own for repository %s; a run would start a new branch from parent issue #%d's epic branch instead of the nested epic branch its children merge into. Save issue #%d to create its epic branch (if the save warns that an old branch still exists on the remote, merge it if needed and delete it first), then dispatch again", issue.Number, strings.Join(missing, ", "), parent.Number, issue.Number)}
+}
+
 // childWorkBranchOnEpic rejects a child work branch (manual or from a deferred
 // run) equal to its parent's epic branch: the epic branch is shared by every
 // child and only receives their merge requests.

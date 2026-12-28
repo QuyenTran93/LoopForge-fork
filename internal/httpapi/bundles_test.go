@@ -214,7 +214,7 @@ func TestBundleExportErrors(t *testing.T) {
 	if w.Code != http.StatusNotFound || decodeBundleError(t, w).Code != domain.BundleErrItemNotFound {
 		t.Fatalf("missing: %d %s", w.Code, w.Body.String())
 	}
-	for _, body := range []string{`{"items":[]}`, `{"items":[{"type":"sandbox","id":"x"}]}`, `{"items":[{"type":"agent","id":" "}]}`} {
+	for _, body := range []string{`{"items":[]}`, `{"items":[{"type":"schedule","id":"x"}]}`, `{"items":[{"type":"agent","id":" "}]}`} {
 		if w = env.export("owner", body); w.Code != http.StatusBadRequest {
 			t.Fatalf("%s: %d %s", body, w.Code, w.Body.String())
 		}

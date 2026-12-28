@@ -35,6 +35,9 @@ type bundleExportRequest struct {
 	Items               []domain.BundleItemRef `json:"items"`
 	IncludeDependencies *bool                  `json:"includeDependencies"`
 	ProjectID           string                 `json:"projectId"`
+	// IncludeSandbox pulls each exported LOOP's fixed sandbox into the
+	// bundle when the LOOP's project and the caller see it (default false).
+	IncludeSandbox bool `json:"includeSandbox"`
 }
 
 // export answers POST /api/bundles/export. It is read-only: callers need read
@@ -58,7 +61,8 @@ func (h *bundleHandlers) export(c *gin.Context) {
 		return
 	}
 	mcpVisible := h.bundleMCPVisible(c)
-	src, err := h.repo.BundleClosure(items, repo.BundleClosureOptions{IncludeDependencies: includeDeps, ProjectID: projectID, UserID: h.bundleCallerID(c), MCPVisible: mcpVisible})
+	src, err := h.repo.BundleClosure(items, repo.BundleClosureOptions{IncludeDependencies: includeDeps, ProjectID: projectID, UserID: h.bundleCallerID(c), MCPVisible: mcpVisible,
+		IncludeSandbox: req.IncludeSandbox, SandboxVisible: func(v domain.SandboxProfile) bool { return h.catalogItemReadable(c, v.ProjectID, v.Shared, false) }})
 	if err != nil {
 		h.respondBundleError(c, err)
 		return
@@ -84,14 +88,28 @@ func (h *bundleHandlers) export(c *gin.Context) {
 		bundleError(c, http.StatusForbidden, mcpFilesForbidden(denied, src.Roots))
 		return
 	}
-	// Refuse oversized exports before reading any file content. The size
-	// comes from the stored file rows, not the client-writable fileRefs.
+	// Refuse oversized exports before reading any file content or
+	// sanitizing and secret-scanning the sandboxes. The size comes from the
+	// stored file rows, not the client-writable fileRefs, plus the
+	// Dockerfiles and build-context files of the sandboxes.
+	var sandboxBytes int64
+	for _, v := range src.Sandboxes {
+		if l := domain.BundleSandboxSourceLimit(v); l != nil {
+			bundleSandboxTooLarge(c, l)
+			return
+		}
+		sandboxBytes += domain.BundleSandboxSourceBytes(v)
+	}
+	if sandboxBytes > domain.BundleMaxBytes {
+		bundleError(c, http.StatusRequestEntityTooLarge, bundleTooLarge())
+		return
+	}
 	fileBytes, err := h.repo.BundleFileBytes(src)
 	if err != nil {
 		h.respondBundleError(c, err)
 		return
 	}
-	if fileBytes > domain.BundleMaxBytes {
+	if fileBytes+sandboxBytes > domain.BundleMaxBytes {
 		bundleError(c, http.StatusRequestEntityTooLarge, bundleTooLarge())
 		return
 	}
@@ -103,6 +121,14 @@ func (h *bundleHandlers) export(c *gin.Context) {
 	if err != nil {
 		h.respondBundleError(c, err)
 		return
+	}
+	// The sanitized environment (placeholders) is checked here; the
+	// Dockerfile bounds were checked before building.
+	for _, v := range bundle.Assets.Sandboxes {
+		if l := domain.BundleSandboxSizeLimit(v); l != nil {
+			bundleSandboxTooLarge(c, l)
+			return
+		}
 	}
 	// Every bundle check of an import applies here too, so an export is
 	// always importable.
@@ -155,7 +181,7 @@ func normalizeBundleItems(in []domain.BundleItemRef) ([]domain.BundleItemRef, st
 	for _, item := range in {
 		ref := domain.BundleItemRef{Type: strings.TrimSpace(item.Type), ID: strings.TrimSpace(item.ID)}
 		if !domain.ValidBundleAssetType(ref.Type) {
-			return nil, "unsupported item type " + strings.TrimSpace(item.Type) + " (use agent, workflow, rule, skill or mcp)"
+			return nil, "unsupported item type " + strings.TrimSpace(item.Type) + " (use agent, workflow, rule, skill, mcp or sandbox)"
 		}
 		if ref.ID == "" {
 			return nil, "item id is required"
@@ -215,6 +241,11 @@ func (h *bundleHandlers) unreadableBundleAssets(c *gin.Context, src domain.Bundl
 	for _, v := range src.Skills {
 		if !h.catalogItemReadable(c, v.ProjectID, v.Shared, false) {
 			out = append(out, domain.BundleItemRef{Type: domain.BundleAssetSkill, ID: v.ID})
+		}
+	}
+	for _, v := range src.Sandboxes {
+		if !h.catalogItemReadable(c, v.ProjectID, v.Shared, false) {
+			out = append(out, domain.BundleItemRef{Type: domain.BundleAssetSandbox, ID: v.ID})
 		}
 	}
 	for _, v := range src.MCPServers {
@@ -291,7 +322,7 @@ func (h *bundleHandlers) respondBundleError(c *gin.Context, err error) {
 		status = http.StatusForbidden
 	case domain.BundleErrSecretDetected, domain.BundleErrImportInvalid:
 		status = http.StatusUnprocessableEntity
-	case domain.BundleErrTooLarge, domain.BundleErrLimitExceeded:
+	case domain.BundleErrTooLarge, domain.BundleErrLimitExceeded, domain.BundleErrSandboxTooLarge:
 		status = http.StatusRequestEntityTooLarge
 	case domain.BundleErrConflict:
 		status = http.StatusConflict
@@ -342,4 +373,12 @@ func bundleFileName(b domain.Bundle) string {
 		name = "loopforge"
 	}
 	return name + domain.BundleFileSuffix
+}
+
+// bundleSandboxTooLarge answers an export whose sandbox is over its size
+// bounds with its own code, so the client can name the sandbox, file and
+// limit in the page language.
+func bundleSandboxTooLarge(c *gin.Context, l *domain.BundleSandboxLimit) {
+	bundleError(c, http.StatusRequestEntityTooLarge, &domain.BundleError{Code: domain.BundleErrSandboxTooLarge,
+		Message: domain.BundleSandboxLimitMessage(*l) + "; reduce it, then export again", SandboxLimit: l})
 }

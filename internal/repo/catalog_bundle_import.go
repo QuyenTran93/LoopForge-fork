@@ -122,6 +122,10 @@ func (r *CatalogRepo) BundleTargetState(refs []domain.BundleItemRef, opts Bundle
 			if id := templates[ref]; id != "" {
 				state.Reserved[ref], state.TemplateIDs[ref] = true, id
 			}
+		case domain.BundleAssetSandbox:
+			if err := r.bundleTargetSandbox(&state, ref); err != nil {
+				return domain.BundleTargetState{}, err
+			}
 		case domain.BundleAssetMCP:
 			if !serversRead {
 				if servers, err = payloadListErr[domain.MCPServerDefinition](r.DB, "mcp_servers"); err != nil {
@@ -200,6 +204,31 @@ func (r *CatalogRepo) bundleGenericTemplateExists(id string) (bool, error) {
 	}
 	_, err = decodeGenericTemplate(row.Payload)
 	return err == nil, nil
+}
+
+// bundleTargetSandbox records the stored sandbox with the ID (the raw row, so
+// an overwrite can compare it with the locked row) and whether the target
+// project sees it. The platform default ID is reserved: it can be skipped to
+// (every project sees it) but never created or overwritten.
+func (r *CatalogRepo) bundleTargetSandbox(state *domain.BundleTargetState, ref domain.BundleItemRef) error {
+	reserved, err := r.IsReservedSandboxID(ref.ID)
+	if err != nil {
+		return fmt.Errorf("sandbox read: %w", err)
+	}
+	if reserved {
+		state.Reserved[ref], state.Available[ref] = true, true
+		state.TemplateIDs[ref] = DefaultSandboxProfileID
+		return nil
+	}
+	v, ok, err := payloadOneErr[domain.SandboxProfile](r.DB, "sandboxes", ref.ID)
+	if err != nil {
+		return err
+	}
+	if ok {
+		state.Existing[ref] = domain.BundleTargetAsset{ID: v.ID, ProjectID: v.ProjectID, Shared: v.Shared, Definition: v}
+		state.Available[ref] = domain.CatalogVisible(v.ProjectID, v.Shared, state.ProjectID)
+	}
+	return nil
 }
 
 // bundleTargetMCP finds the server with the key in the target MCP scope
@@ -376,6 +405,20 @@ func (r *CatalogRepo) importBundleTx(w domain.BundleImportWrites, resultOut *dom
 				return err
 			}
 		}
+		// Sandboxes before LOOPs: an imported LOOP's save checks see the
+		// sandbox it points at inside this transaction.
+		for _, item := range w.Sandboxes {
+			if err := catalog.importBundleSandbox(item); err != nil {
+				return err
+			}
+			// Sandboxes keep no revisions: an overwrite has no revisionId.
+			written := domain.BundleImportResultItem{Type: item.Ref.Type, ID: item.Ref.ID, TargetID: item.Def.ID}
+			if item.Overwrite {
+				result.Overwritten = append(result.Overwritten, written)
+			} else {
+				result.Created = append(result.Created, written)
+			}
+		}
 		for _, item := range w.Rules {
 			if strings.TrimSpace(item.Def.Name) == "" {
 				return bundleInvalidWrite(item.Ref, errBundleNameRequired)
@@ -468,6 +511,11 @@ func bundleImportProjectError(w domain.BundleImportWrites) error {
 		}
 		return nil
 	}
+	for _, item := range w.Sandboxes {
+		if err := check(item.Ref, item.Def.ProjectID); err != nil {
+			return err
+		}
+	}
 	for _, item := range w.Rules {
 		if err := check(item.Ref, item.Def.ProjectID); err != nil {
 			return err
@@ -511,6 +559,49 @@ func lockBundleTarget[T any](r *CatalogRepo, ref domain.BundleItemRef, table, id
 		return zero, bundleTargetChanged(ref)
 	}
 	return stored, nil
+}
+
+// importBundleSandbox writes one sandbox profile: it locks the target row,
+// checks it is still what the plan saw, applies the checks of a sandbox save
+// (reserved ID, environment, driver and recipe) and inserts it (create) or
+// replaces it (overwrite, no revision: sandboxes have none).
+func (r *CatalogRepo) importBundleSandbox(item domain.BundleImportWrite[domain.SandboxProfile]) error {
+	def := item.Def
+	if strings.TrimSpace(def.ID) == "" || strings.TrimSpace(def.Name) == "" {
+		return bundleInvalidWrite(item.Ref, errors.New("sandbox id and name are required"))
+	}
+	reserved, err := r.IsReservedSandboxID(def.ID)
+	if err != nil {
+		return err
+	}
+	if reserved {
+		return bundleInvalidWrite(item.Ref, fmt.Errorf("sandbox id %s is reserved for the platform default sandbox", DefaultSandboxProfileID))
+	}
+	if _, err := lockBundleTarget(r, item.Ref, "sandboxes", def.ID, item.Overwrite, item.Previous); err != nil {
+		return err
+	}
+	if err := domain.ValidateEnvironmentVariables(def.Environment); err != nil {
+		return bundleInvalidWrite(item.Ref, fmt.Errorf("sandbox environment: %w", err))
+	}
+	if strings.TrimSpace(def.Driver) == domain.SandboxDriverLocal {
+		return bundleInvalidWrite(item.Ref, errors.New("local sandbox was removed; use a native sandbox instead"))
+	}
+	stored := normalizeSandboxProfile(def)
+	if err := domain.ValidateSandboxAssets(stored); err != nil {
+		return bundleInvalidWrite(item.Ref, err)
+	}
+	if item.Overwrite {
+		if err := r.PutSandbox(stored); err != nil {
+			return bundleImportError(item.Ref, err)
+		}
+		return nil
+	}
+	if err := insertCatalogRow(r.DB, "sandboxes", map[string]any{
+		"id": stored.ID, "name": stored.Name, "payload": mustJSON(stored),
+	}); err != nil {
+		return bundleImportError(item.Ref, err)
+	}
+	return nil
 }
 
 // insertRule creates a rule with a plain insert (see insertCatalogRow).

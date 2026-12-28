@@ -51,6 +51,9 @@ test('LOOP card menu and asset pages offer export', async (t) => {
   assert.ok(items.includes('export'), JSON.stringify(items));
   const head = app.evaluate(`state.assetType='rules';assetDetailHeadHTML({id:'r',name:'R',projectId:'other',shared:true},{})`);
   assert.match(head, /data-asset-export/);
+  // Plan D4: sandboxes export too, except the platform default sandbox.
   const sandboxHead = app.evaluate(`state.assetType='sandboxes';assetDetailHeadHTML({id:'s',name:'S',projectId:'other',shared:true},{})`);
-  assert.doesNotMatch(sandboxHead, /data-asset-export/);
+  assert.match(sandboxHead, /data-asset-export/);
+  const defaultHead = app.evaluate(`state.assetType='sandboxes';assetDetailHeadHTML({id:'generic-docker',name:'Docker',projectId:'platform',shared:true},{})`);
+  assert.doesNotMatch(defaultHead, /data-asset-export/);
 });

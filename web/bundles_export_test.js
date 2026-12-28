@@ -13,19 +13,26 @@ function element(tag) {
     setAttribute(k, v) { this.attrs[k] = v; },
     remove() { this.removed = true; },
     querySelector(sel) {
-      if (sel === 'input') return this.input || (this.input = { checked: /\bchecked\b/.test(this.innerHTML) });
-      return null;
+      const m = /^input(?:\[name="([^"]+)"\])?$/.exec(sel);
+      if (!m) return null;
+      const name = m[1] || 'bundleIncludeDependencies';
+      this.inputs = this.inputs || {};
+      if (!(name in this.inputs)) {
+        const hit = new RegExp(`<input type="checkbox" name="${name}"( checked)?`).exec(this.innerHTML);
+        this.inputs[name] = hit ? { checked: !!hit[1] } : null;
+      }
+      return this.inputs[name];
     },
   };
 }
 
-function setup({ apiResult, dialogAnswer = true, uncheck = false, lang = 'zh', apiGate = null } = {}) {
+function setup({ apiResult, dialogAnswer = true, uncheck = false, lang = 'zh', apiGate = null, workflows = [], checkSandbox = false } = {}) {
   const calls = { api: [], toasts: [], downloads: [], inserted: [], dialogs: [] };
   const nodes = { '#confirmTitle': element('h3'), '#confirmMessage': element('p'), '#confirmOkBtn': element('button'), '#confirmCancelBtn': element('button') };
   const footer = { before(el) { calls.inserted.push(el); } };
   const modal = { querySelector: sel => (sel === '.confirm-modal-footer' ? footer : null) };
   const context = {
-    state: { projectFilter: 'p1' },
+    state: { projectFilter: 'p1', data: { workflows } },
     $: sel => nodes[sel],
     lfT: (zh, en, vi) => (lang === 'vi' ? vi || zh : lang === 'en' ? en || zh : zh),
     escapeHTML: v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
@@ -35,6 +42,8 @@ function setup({ apiResult, dialogAnswer = true, uncheck = false, lang = 'zh', a
       const opened = fn(modal);
       calls.dialogs.push({ title: nodes['#confirmTitle'].textContent, html: calls.inserted.at(-1)?.innerHTML || '', cancelHidden: nodes['#confirmCancelBtn'].hidden });
       if (uncheck) opened.focus.checked = false;
+      const sandboxBox = calls.inserted.at(-1)?.querySelector?.('input[name="bundleIncludeSandbox"]');
+      if (checkSandbox && sandboxBox) sandboxBox.checked = true;
       return opened.value ? opened.value(dialogAnswer) : dialogAnswer;
     },
     api: async (url, opts) => {
@@ -104,6 +113,43 @@ const bundle = { formatVersion: 1, kind: 'loopforge.bundle', manifest: { assets:
   assert.equal(env.calls.toasts.length, 1, 'only the busy toast, no error toast');
   assert.equal(env.calls.toastEntries[0].dismissed, true);
   assert.equal(env.calls.downloads.length, 0);
+
+  // A secret in a sandbox Dockerfile or build file: readable locations and
+  // advice that works (Dockerfiles do not resolve ${secret:NAME}).
+  const sandboxSecret = Object.assign(new Error('secret'), { code: 'bundle_secret_detected', status: 422, body: { findings: [
+    { assetType: 'sandbox', assetId: 'sb', field: 'dockerfile.content', line: 2, kind: 'api-key' },
+    { assetType: 'sandbox', assetId: 'sb', field: 'dockerfile.files.scripts/x.sh', line: 4, kind: 'api-key' },
+  ] } });
+  env = setup({ lang: 'en', apiResult: sandboxSecret });
+  await env.context.openBundleExportDialog([{ type: 'sandbox', id: 'sb' }]);
+  assert.match(env.calls.dialogs[1].html, /<code>sb<\/code> · Dockerfile line 2/);
+  assert.match(env.calls.dialogs[1].html, /<code>sb<\/code> · Build file <code>scripts\/x.sh<\/code> line 4/);
+  assert.doesNotMatch(env.calls.dialogs[1].html, /dockerfile\./);
+  assert.match(env.context.$('#confirmMessage').textContent, /do not resolve \$\{secret:NAME\}.*sandbox environment or project credentials/);
+  assert.doesNotMatch(env.context.$('#confirmMessage').textContent, /Replace them with/);
+  // A sandbox environment value keeps the ${secret:NAME} advice.
+  env = setup({ lang: 'vi', apiResult: Object.assign(new Error('secret'), { code: 'bundle_secret_detected', status: 422, body: { findings: [
+    { assetType: 'sandbox', assetId: 'sb', field: 'environment.TOKEN', kind: 'api-key' },
+  ] } }) });
+  await env.context.openBundleExportDialog([{ type: 'sandbox', id: 'sb' }]);
+  assert.match(env.context.$('#confirmMessage').textContent, /Hãy thay bằng tham chiếu/);
+  assert.doesNotMatch(env.context.$('#confirmMessage').textContent, /tệp kèm theo/);
+
+  // A sandbox over its size bounds: sandbox, file and limit in MiB, worded
+  // for an export, never the server's English sentence.
+  for (const [lang, expected] of [
+    ['vi', 'Tệp kèm theo data/big.txt của sandbox sb-big lớn hơn 1 MiB (tối đa 8 MiB cho mỗi sandbox). Hãy giảm kích thước tệp rồi xuất lại.'],
+    ['en', 'Build file data/big.txt of sandbox sb-big is larger than 1 MiB (at most 8 MiB per sandbox). Make the file smaller, then export again.'],
+  ]) {
+    env = setup({ lang, apiResult: Object.assign(new Error('build-context file "data/big.txt" of sandbox "sb-big" exceeds 1048576 bytes'), { code: 'bundle_sandbox_too_large', status: 413,
+      body: { sandboxLimit: { sandboxId: 'sb-big', kind: 'file', path: 'data/big.txt', limit: 1048576 } } }) });
+    await env.context.openBundleExportDialog([{ type: 'sandbox', id: 'sb-big' }]);
+    assert.equal(env.calls.toasts[1][0], expected);
+  }
+  env = setup({ lang: 'vi', apiResult: Object.assign(new Error('x'), { code: 'bundle_sandbox_too_large', status: 413, body: { sandboxLimit: { sandboxId: 'sb', kind: 'total', limit: 8 << 20 } } }) });
+  await env.context.openBundleExportDialog([{ type: 'sandbox', id: 'sb' }]);
+  assert.equal(env.calls.toasts[1][0], 'Dockerfile và các tệp kèm theo của sandbox sb lớn hơn 8 MiB tổng cộng. Hãy giảm kích thước hoặc bớt tệp rồi xuất lại.');
+  assert.doesNotMatch(env.calls.toasts[1][0], /nhập|bytes|1048576/);
 
   // Other errors surface as a toast.
   env = setup({ apiResult: Object.assign(new Error('boom'), { code: 'other', status: 400 }) });
@@ -197,6 +243,49 @@ const bundle = { formatVersion: 1, kind: 'loopforge.bundle', manifest: { assets:
   env = setup({ apiResult: bundle });
   await env.context.openBundleExportDialog(many.slice(0, 200));
   assert.equal(env.calls.api[0][1].items.length, 200);
+
+  // Plan D4: "include sandbox" only for a LOOP with a fixed, non-default
+  // sandbox; unchecked by default, sent as includeSandbox when checked.
+  const loops = [
+    { id: 'wf-sb', name: 'SB', sandboxProfileId: 'sb-docker' },
+    { id: 'wf-auto', name: 'Auto', sandboxProfileId: 'sb-docker', autoSelectSandbox: true },
+    { id: 'wf-default', name: 'Default', sandboxProfileId: 'generic-docker' },
+  ];
+  env = setup({ lang: 'vi', apiResult: bundle, workflows: loops });
+  await env.context.openBundleExportDialog([{ type: 'workflow', id: 'wf-sb' }]);
+  assert.match(env.calls.dialogs[0].html, /<input type="checkbox" name="bundleIncludeSandbox"> <span>Kèm sandbox<\/span>/);
+  assert.equal(env.calls.api[0][1].includeSandbox, undefined, 'unchecked by default');
+  env = setup({ apiResult: bundle, workflows: loops, checkSandbox: true });
+  await env.context.openBundleExportDialog([{ type: 'workflow', id: 'wf-sb' }]);
+  assert.equal(env.calls.api[0][1].includeSandbox, true);
+  for (const id of ['wf-auto', 'wf-default', 'missing']) {
+    env = setup({ apiResult: bundle, workflows: loops, checkSandbox: true });
+    await env.context.openBundleExportDialog([{ type: 'workflow', id }]);
+    assert.doesNotMatch(env.calls.dialogs[0].html, /bundleIncludeSandbox/, id);
+    assert.equal(env.calls.api[0][1].includeSandbox, undefined, id);
+  }
+  // Review 4d816afc F16: a sandbox only on a nested LOOP (any depth) still
+  // offers "include sandbox", with a note that it needs dependencies.
+  const nested = [
+    { id: 'parent', name: 'Parent', nodes: [{ id: 'n1', type: 'sop', sopWorkflowId: 'mid' }] },
+    { id: 'mid', name: 'Mid', nodes: [{ id: 'n2', type: 'sop', sopWorkflowId: 'child' }, { id: 'n3', type: 'sop', sopWorkflowId: 'parent' }] },
+    { id: 'child', name: 'Child', sandboxProfileId: 'sb-docker' },
+    { id: 'plain', name: 'Plain', nodes: [{ id: 'n4', type: 'sop', sopWorkflowId: 'wf-default' }, { id: 'n5', type: 'agent', agentId: 'a' }] },
+  ].concat(loops);
+  env = setup({ lang: 'en', apiResult: bundle, workflows: nested, checkSandbox: true });
+  await env.context.openBundleExportDialog([{ type: 'workflow', id: 'parent' }]);
+  assert.match(env.calls.dialogs[0].html, /name="bundleIncludeSandbox"/);
+  assert.match(env.calls.dialogs[0].html, /Sandboxes of nested LOOPs also need Include dependencies\./);
+  assert.equal(env.calls.api[0][1].includeSandbox, true);
+  env = setup({ lang: 'en', apiResult: bundle, workflows: nested });
+  await env.context.openBundleExportDialog([{ type: 'workflow', id: 'wf-sb' }]);
+  assert.doesNotMatch(env.calls.dialogs[0].html, /nested LOOPs/, 'own sandbox only: no nested note');
+  env = setup({ apiResult: bundle, workflows: nested, checkSandbox: true });
+  await env.context.openBundleExportDialog([{ type: 'workflow', id: 'plain' }]);
+  assert.doesNotMatch(env.calls.dialogs[0].html, /bundleIncludeSandbox/, 'nested default sandbox only');
+  assert.equal(env.calls.api[0][1].includeSandbox, undefined);
+  assert.equal(env.context.bundleTypeLabel('sandbox'), '沙箱');
+  assert.equal(env.context.bundleIsDefaultSandbox(' Generic-Docker '), true);
 
   assert.equal(env.context.bundleFileName([{ id: 'x', name: '  ../a b  ' }]), 'a-b.loopforge-bundle.json');
   console.log('bundles export ok');

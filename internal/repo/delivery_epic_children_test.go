@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -65,5 +66,43 @@ func TestRunSummaryMRRecoverySkipsEpicChildMRs(t *testing.T) {
 	}
 	if got := mrs["child-only"]; len(got) != 0 {
 		t.Fatalf("businessDeliveryMRs child-only = %+v", got)
+	}
+}
+
+// F1: the analytics delivery list must not fall back to resolving a run
+// summary without its prompt; a child MR the epic only quotes (here in
+// telemetry) must not become one of the epic's MRs.
+func TestBuildDeliveriesSkipsEpicChildMRsOnSummaryFallback(t *testing.T) {
+	s := cvEStore(t)
+	insertEpicChildrenTestRun(t, s, "child-only", "epic", epicChildrenTestPrompt,
+		"Child https://git.example.com/team/app/-/merge_requests/4")
+	summary := domain.Run{ID: "child-only", Status: "succeeded", CreatedAt: time.Now().UTC(),
+		ExecutionContext: domain.TelemetryContext{IssueID: "epic"},
+		Telemetry:        []domain.TelemetryEvent{{Attributes: map[string]any{"url": "https://git.example.com/team/app/-/merge_requests/4"}}}}
+	issues := map[string]domain.Issue{"epic": {ID: "epic", Title: "Epic"}}
+	out := s.DeliveryRepo.buildDeliveries(domain.AnalyticsFilter{}, time.Now().UTC(), []domain.Run{summary}, nil, issues)
+	for _, item := range out {
+		if item.MRURL != "" {
+			t.Fatalf("epic delivery took child MR %q", item.MRURL)
+		}
+	}
+	// A run mrTextsByRun did not cover still loads its prompt before recovery.
+	if got := runMRText(s.DeliveryRepo.withEpicChildPrompt(domain.Run{ID: "child-only", Telemetry: summary.Telemetry})); got != "" {
+		t.Fatalf("runMRText with loaded prompt = %q, want none", got)
+	}
+}
+
+// F3: the "LOOP completed" message of an epic run lists only its own MRs.
+func TestShortRunDeliveryLinksSkipsEpicChildMRs(t *testing.T) {
+	run := domain.Run{Input: epicChildrenTestPrompt, Nodes: map[string]*domain.NodeRun{
+		"mr":       {Output: "Epic MR https://git.example.com/team/app/-/merge_requests/20 includes https://git.example.com/team/app/-/merge_requests/4"},
+		"closeout": {Output: "child https://git.example.com/team/app/-/merge_requests/4"},
+	}}
+	if got := shortRunDeliveryLinks(run); got == "" || strings.Contains(got, "merge_requests/4") || !strings.Contains(got, "merge_requests/20") {
+		t.Fatalf("shortRunDeliveryLinks = %q", got)
+	}
+	run.Input = "plain prompt"
+	if got := shortRunDeliveryLinks(run); !strings.Contains(got, "merge_requests/4") {
+		t.Fatalf("non-epic run must keep every MR, got %q", got)
 	}
 }

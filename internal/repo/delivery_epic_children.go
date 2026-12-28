@@ -30,3 +30,15 @@ func epicChildPromptInputs(db *gorm.DB, runIDs []string) map[string]string {
 	}
 	return out
 }
+
+// withEpicChildPrompt fills a run summary's missing prompt when it carries an
+// epic-children block, so MR recovery can skip the child MRs it lists.
+func (r *DeliveryRepo) withEpicChildPrompt(run domain.Run) domain.Run {
+	if run.Input != "" || run.ID == "" {
+		return run
+	}
+	if input, ok := epicChildPromptInputs(r.DB, []string{run.ID})[run.ID]; ok {
+		run.Input = input
+	}
+	return run
+}

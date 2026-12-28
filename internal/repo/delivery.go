@@ -1195,9 +1195,12 @@ func (r *DeliveryRepo) buildDeliveries(filter domain.AnalyticsFilter, now time.T
 			acc.item.IssueID = issueID
 		}
 		acc.runs = append(acc.runs, run)
-		text := mrText[run.ID]
-		if text == "" {
-			text = runMRText(run)
+		// mrTextsByRun already resolved this run with its artifacts and prompt
+		// (epic child MRs skipped); an empty result is final. Recompute only for
+		// runs it did not cover, and never without the prompt.
+		text, resolved := mrText[run.ID]
+		if !resolved {
+			text = runMRText(r.withEpicChildPrompt(run))
 		}
 		acc.addMRsFromText(text, run.CreatedAt, 40)
 	}

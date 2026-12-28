@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1296,11 +1297,13 @@ func TestEpicBranchReparentClearsManualEpicBranch(t *testing.T) {
 	if !strings.Contains(out["error"], "feature/payments") {
 		t.Fatalf("409 must name the manual branch: %q", out["error"])
 	}
+	// Review-auto F4: a manually named branch is never planned again, so
+	// clearing it does not require deleting it on the remote; only the new
+	// epic branch is checked before it is pushed (review F22).
+	stub.existing = map[string]bool{"epic-web/feature/payments": true}
 	saveEpicIssue(t, h, map[string]any{"id": middle.ID, "title": "moved", "parentId": "epic-other", "clearEpicBranches": true}, http.StatusOK)
-	// The cleared manual branch is checked first; the new epic branch is
-	// checked before it is pushed, to store its pending source (review F22).
-	if len(stub.checked) == 0 || stub.checked[0] != "epic-web/feature/payments" {
-		t.Fatalf("manual branch must be checked on the remote: %v", stub.checked)
+	if slices.Contains(stub.checked, "epic-web/feature/payments") {
+		t.Fatalf("manual branch must not be checked on the remote: %v", stub.checked)
 	}
 	want := fmt.Sprintf("feature/epic-%d", middle.Number)
 	if stored, _ := st.Issue(middle.ID); stored.ParentID != "epic-other" || stored.RepositoryBranches["epic-web"] != want {
@@ -1963,5 +1966,45 @@ func TestEpicBranchReplacedPendingSourceNotClaimed(t *testing.T) {
 	results = h.ensureEpicBranchTargets(context.Background(), 0, []epicBranchTarget{target})
 	if len(results) != 1 || results[0].ok || results[0].ownSource {
 		t.Fatalf("retry claimed a branch whose pending source was contested: %+v", results)
+	}
+}
+
+// Review-auto F3: the remote check of a cleared epic branch may take a while;
+// an update stored meanwhile is not overwritten by the move's stale copy.
+func TestEpicBranchClearRefusedWhenIssueChangesDuringRemoteCheck(t *testing.T) {
+	st, h, stub, d := newEpicBranchTestHandlerDeps(t)
+	_, middle, middleBranch := putMovableMiddleEpic(t, st)
+	d.remoteBranchExists = func(ctx context.Context, userID int64, repository domain.Repository, branch string) (bool, error) {
+		if branch == middleBranch {
+			current, _ := st.Issue(middle.ID)
+			current.Description = "edited concurrently"
+			if err := st.PutIssue(current); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return stub.exists(ctx, userID, repository, branch)
+	}
+	out := requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", map[string]any{"id": middle.ID, "title": "moved", "parentId": "epic-other", "clearEpicBranches": true}, http.StatusConflict)
+	if !strings.Contains(out["error"], "changed while its epic branches were checked on the remote") || len(stub.created) != 0 {
+		t.Fatalf("concurrent update during the remote check = %q created=%+v", out["error"], stub.created)
+	}
+	if stored, _ := st.Issue(middle.ID); stored.Description != "edited concurrently" || stored.ParentID == "epic-other" {
+		t.Fatalf("concurrent update was overwritten: %+v", stored)
+	}
+}
+
+// Review-auto F1: a parent moved to another project counts as lost in the
+// reparent guard too, so its former middle epic cannot move under another
+// epic with the branch cut from that parent's epic branch.
+func TestEpicBranchReparentGuardsParentMovedToAnotherProject(t *testing.T) {
+	st, h, _ := newEpicBranchTestHandler(t)
+	grand, middle, middleBranch := putMovableMiddleEpic(t, st)
+	grand.ProjectID = "elsewhere"
+	if err := st.PutIssue(grand); err != nil {
+		t.Fatal(err)
+	}
+	out := requestJSON[map[string]string](t, h, http.MethodPut, "/api/issues", map[string]any{"id": middle.ID, "title": "moved", "parentId": "epic-other"}, http.StatusConflict)
+	if !strings.Contains(out["error"], fmt.Sprintf("no longer exists, but #%d keeps the epic branch %s", middle.Number, middleBranch)) {
+		t.Fatalf("move away from a parent in another project = %q", out["error"])
 	}
 }

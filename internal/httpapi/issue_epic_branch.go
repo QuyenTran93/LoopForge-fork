@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -246,6 +247,19 @@ func (h issuesHandlers) epicParentOf(issue domain.Issue) (domain.Issue, bool) {
 	return parent, true
 }
 
+// epicParentLost reports an issue whose recorded parent no longer exists in
+// its project: deleted, or moved to another project, which epicRoleWith and
+// epicParentOf treat as no parent. Its kept epic branch may still hold the
+// former parent's work.
+func (h issuesHandlers) epicParentLost(issue domain.Issue) bool {
+	parentID := strings.TrimSpace(issue.ParentID)
+	if parentID == "" || parentID == issue.ID {
+		return false
+	}
+	parent, ok := h.repo.Issue(parentID)
+	return !ok || parent.ProjectID != issue.ProjectID
+}
+
 // setEpicBranchSources cuts every target (the epic branches of the middle
 // epic numbered number) from parent's epic branch for the same repository.
 // planned holds the epic branches of parent this save creates; a target using
@@ -476,47 +490,62 @@ func (h issuesHandlers) clearReparentedEpicBranches(v *domain.Issue, existing do
 
 // refuseClearedEpicBranchesOnRemote refuses with 409 a move that clears epic
 // branches (clearEpicBranches) while one of them still exists on its remote:
-// the epic branch name does not change, so any later save of the epic or of
-// one of its children would find that branch and record it again under the
-// new parent, with the old parent's work. Without a remote check (tests) the
-// save goes on, and only this save refuses to record them.
-func (h issuesHandlers) refuseClearedEpicBranchesOnRemote(c *gin.Context, issue domain.Issue, cleared map[string]string) error {
-	if len(cleared) == 0 || h.remoteBranchExists == nil {
+// a branch named like the epic's own epic branch does not change name, so any
+// later save of the epic or of one of its children would find that branch and
+// record it again under the new parent, with the old parent's work. A manually
+// named branch is never planned again, so clearing it does not require
+// deleting it. Without a remote check (tests) the save goes on, and only this
+// save refuses to record them.
+//
+// existing is the issue as read before the check: the remote calls may take
+// up to epicBranchSaveBudget, so the issue is read again afterwards and the
+// save is refused when another write changed it meanwhile, instead of
+// overwriting that update with the stale copy.
+func (h issuesHandlers) refuseClearedEpicBranchesOnRemote(c *gin.Context, existing domain.Issue, cleared map[string]string) error {
+	if h.remoteBranchExists == nil {
 		return nil
 	}
+	ids := make([]string, 0, len(cleared))
+	for id, branch := range cleared {
+		if recordedEpicBranchName(existing.Number, branch) {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	slices.Sort(ids)
 	var userID int64
 	if user, ok := h.requestUser(c.Request, true); ok && user != nil {
 		userID = user.ID
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), epicBranchSaveBudget)
 	defer cancel()
-	ids := make([]string, 0, len(cleared))
-	for id := range cleared {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	var existing, unknown []string
+	var found, unknown []string
 	for _, id := range ids {
 		repository, ok := h.repo.Repository(id)
 		if !ok {
 			continue
 		}
 		entry := fmt.Sprintf("%s (repository %s)", cleared[id], epicRepositoryName(repository))
-		found, err := h.remoteBranchExists(ctx, userID, repository, cleared[id])
+		exists, err := h.remoteBranchExists(ctx, userID, repository, cleared[id])
 		if err != nil {
 			log.Printf("check epic branch %s on repository %s: %v", cleared[id], id, err)
 			unknown = append(unknown, entry)
 			continue
 		}
-		if found {
-			existing = append(existing, entry)
+		if exists {
+			found = append(found, entry)
 		}
 	}
-	if len(existing) > 0 {
-		return HTTPError{http.StatusConflict, fmt.Sprintf("Issue #%d cannot clear the epic branch %s while it still exists on the remote: it was cut from the old base and the next save would record it again. Merge it if needed and delete it on the remote, then save again with clearEpicBranches: true", issue.Number, strings.Join(existing, ", "))}
+	if len(found) > 0 {
+		return HTTPError{http.StatusConflict, fmt.Sprintf("Issue #%d cannot clear the epic branch %s while it still exists on the remote: it was cut from the old base and the next save would record it again. Merge it if needed and delete it on the remote, then save again with clearEpicBranches: true", existing.Number, strings.Join(found, ", "))}
 	}
 	if len(unknown) > 0 {
-		return HTTPError{http.StatusConflict, fmt.Sprintf("Issue #%d cannot clear the epic branch %s: the remote could not be checked (remote unreachable, credentials missing or timed out). Make sure the branch is deleted on the remote and the remote is reachable, then save again", issue.Number, strings.Join(unknown, ", "))}
+		return HTTPError{http.StatusConflict, fmt.Sprintf("Issue #%d cannot clear the epic branch %s: the remote could not be checked (remote unreachable, credentials missing or timed out). Make sure the branch is deleted on the remote and the remote is reachable, then save again", existing.Number, strings.Join(unknown, ", "))}
+	}
+	if current, ok := h.repo.Issue(existing.ID); !ok || !reflect.DeepEqual(current, existing) {
+		return HTTPError{http.StatusConflict, fmt.Sprintf("Issue #%d changed while its epic branches were checked on the remote; reload it and save again", existing.Number)}
 	}
 	return nil
 }
@@ -708,7 +737,7 @@ func (h issuesHandlers) guardEpicReparent(v, existing domain.Issue) ([]string, e
 	}
 	slices.Sort(list)
 	branches := strings.Join(list, ", ")
-	if _, ok := h.repo.Issue(oldID); !ok {
+	if h.epicParentLost(existing) {
 		if strings.TrimSpace(v.ParentID) != "" {
 			return nil, HTTPError{http.StatusConflict, fmt.Sprintf("The parent issue of #%d no longer exists, but #%d keeps the epic branch %s, cut from the former parent's epic branch; moving it under another epic would merge the former parent's work into that epic's branch. Save it without a parent to keep that branch, or merge it if needed, delete it on the remote and save with the new parent and clearEpicBranches: true to cut a new one from the new base", existing.Number, existing.Number, branches)}
 		}
@@ -792,7 +821,7 @@ func (h issuesHandlers) reparentEpicBranchSources(v *domain.Issue, existing doma
 				reset[id] = branch
 			}
 		}
-	} else if _, exists := h.repo.Issue(oldID); !exists {
+	} else if h.epicParentLost(existing) {
 		if strings.TrimSpace(v.ParentID) != "" {
 			return
 		}
@@ -1434,6 +1463,9 @@ func (h issuesHandlers) epicBranchBaseChanged(issue domain.Issue, target epicBra
 	parent, ok := h.repo.Issue(target.parentID)
 	if !ok {
 		return fmt.Sprintf("the parent issue of #%d was deleted", issue.Number)
+	}
+	if parent.ProjectID != issue.ProjectID {
+		return fmt.Sprintf("the parent issue of #%d was moved to another project", issue.Number)
 	}
 	h.normalizeLegacyIssueBaseBranch(&parent)
 	current := parent.WorkBranchForRepository(target.repository.ID)

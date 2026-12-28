@@ -225,35 +225,40 @@ func middleEpicParentFinished(d *deps, issue, parent domain.Issue, repositories 
 	return HTTPError{http.StatusConflict, fmt.Sprintf("Parent issue #%d is %s; its epic branch no longer receives merge requests from this nested epic. %s", parent.Number, state, advice)}
 }
 
-// orphanedMiddleEpic refuses with 409 the dispatch of an epic (an issue with
-// children) whose parent was deleted while it keeps a recorded epic branch:
-// that branch was cut from the deleted parent's epic branch, so a run would
-// silently target the default branch with the former parent's work. Saving
-// the issue without the parent (the save warns about the kept branch), or
-// after deleting the branch with clearEpicBranches: true, lets it dispatch.
+// orphanedMiddleEpic refuses with 409 the dispatch of an epic whose parent is
+// lost (deleted, or moved to another project, which epicRoleWith treats as no
+// parent) while it keeps a recorded epic branch: that branch may have been cut
+// from the former parent's epic branch, so a run would silently target the
+// default branch with the former parent's work. An issue with children counts
+// any recorded work branch (an epic branch or a manually named one); an issue
+// whose children were all removed only counts a branch it recorded as its epic
+// branch (named like its epic branch, or with a known source other than the
+// default branch), so its plain run work branches still dispatch. Saving the
+// issue without the parent (the save warns about the kept branch), or after
+// deleting the branch with clearEpicBranches: true, lets it dispatch.
 func orphanedMiddleEpic(d *deps, issue domain.Issue, repositories []domain.Repository) error {
 	parentID := strings.TrimSpace(issue.ParentID)
 	if !d.epicBranchesEnabled || parentID == "" || parentID == issue.ID {
 		return nil
 	}
-	if _, ok := d.repo.Issue(parentID); ok {
+	if parent, ok := d.repo.Issue(parentID); ok && parent.ProjectID == issue.ProjectID {
 		return nil
 	}
-	if !projectParentIDs(d.repo.ProjectIssues(issue.ProjectID))[issue.ID] {
-		return nil
-	}
+	hasChildren := projectParentIDs(d.repo.ProjectIssues(issue.ProjectID))[issue.ID]
 	var kept []string
 	for _, repository := range repositories {
-		// The issue has children, so any recorded work branch (an epic
-		// branch or a manually named one) is its epic branch, except the
-		// repository default (a legacy BaseBranch), which is no epic branch.
+		// The repository default (a legacy BaseBranch) is no epic branch.
 		branch := issue.WorkBranchForRepository(repository.ID)
 		if branch == "" || issueSharedBranch(branch, repository) {
 			continue
 		}
 		// A branch the platform cut from the default branch holds no work
 		// of the former parent.
-		if from, known := issue.EpicBranchSourceFor(repository.ID, branch); known && from == "" {
+		from, known := issue.EpicBranchSourceFor(repository.ID, branch)
+		if known && from == "" {
+			continue
+		}
+		if !hasChildren && !known && !recordedEpicBranchName(issue.Number, branch) {
 			continue
 		}
 		kept = append(kept, fmt.Sprintf("%s (repository %s)", branch, epicRepositoryName(repository)))

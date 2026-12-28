@@ -758,3 +758,57 @@ func TestEpicMiddleFinishedParentAdviceSkipsBranchCutFromDefault(t *testing.T) {
 		}
 	}
 }
+
+// Review-auto F1: a parent moved to another project counts as lost, like a
+// deleted one: the middle epic's branch was cut from that parent's epic
+// branch, so it is refused instead of targeting main.
+func TestEpicMiddleDispatchRefusedWhenParentMovedToAnotherProject(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	middle := env.putMiddleEpic()
+	parent, _ := env.st.Issue("epic")
+	parent.ProjectID = "elsewhere"
+	if err := env.st.PutIssue(parent); err != nil {
+		t.Fatal(err)
+	}
+	middle, _ = env.st.Issue(middle.ID)
+	_, err := env.plan(middle, dispatchRequest{})
+	wantHTTPError(t, err, http.StatusConflict, "The parent issue of #8 no longer exists, but #8 keeps the epic branch feature/epic-8 (repository app)")
+}
+
+// Review-auto F2: an epic whose children were all removed still keeps the
+// epic branch cut from its deleted parent's; it is refused too, while a plain
+// work branch of a childless issue still dispatches.
+func TestEpicOrphanWithoutChildrenDispatchRefused(t *testing.T) {
+	env := newEpicDispatchEnv(t)
+	middle := env.putMiddleEpic()
+	leaf, _ := env.st.Issue("leaf")
+	leaf.ParentID = ""
+	env.put(leaf)
+	if err := env.st.DeleteIssue("epic"); err != nil {
+		t.Fatal(err)
+	}
+	middle, _ = env.st.Issue(middle.ID)
+	if middle.ParentID != "epic" {
+		t.Skipf("issue deletion cleared the child's parent: %+v", middle)
+	}
+	_, err := env.plan(middle, dispatchRequest{})
+	wantHTTPError(t, err, http.StatusConflict, "keeps the epic branch feature/epic-8 (repository app)")
+
+	// A source recorded as another epic's branch is refused whatever its name.
+	manual := middle
+	manual.RepositoryBranches = map[string]string{epicTestRepo: "feature/payments"}
+	manual.BaseBranch = "feature/payments"
+	manual.EpicBranchSources = map[string]domain.EpicBranchSource{epicTestRepo: {Branch: "feature/payments", From: epicTestBranch}}
+	manual = env.put(manual)
+	_, err = env.plan(manual, dispatchRequest{})
+	wantHTTPError(t, err, http.StatusConflict, "keeps the epic branch feature/payments (repository app)")
+
+	// A plain work branch of a childless issue is no epic branch.
+	plain := manual
+	plain.RepositoryBranches = map[string]string{epicTestRepo: "feature/plain"}
+	plain.BaseBranch = "feature/plain"
+	plain = env.put(plain)
+	if _, err := env.plan(plain, dispatchRequest{}); err != nil {
+		t.Fatalf("childless issue with a plain work branch: %v", err)
+	}
+}

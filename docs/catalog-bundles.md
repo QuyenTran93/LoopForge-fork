@@ -1,7 +1,7 @@
 # Catalog bundles: export and import
 
 A catalog bundle is one `<name>.loopforge-bundle.json` file that carries roles,
-LOOPs, rules, skills and MCP servers from one project to another, or from one
+LOOPs, rules, skills, MCP servers and sandboxes from one project to another, or from one
 LoopForge installation to another. Export it from the asset pages. Import it
 with the import wizard on the same pages.
 
@@ -15,11 +15,11 @@ Design and API background: [plan](plans/2026-12-20-catalog-bundle-import-export.
 | `formatVersion` | Always `1`. Other versions are refused (`bundle_format_unsupported`). |
 | `kind` | Always `loopforge.bundle`. |
 | `exportedAt`, `source` | When and where it was exported. Informational only. |
-| `manifest.assets[]` | One entry per asset: `type` (`workflow` = LOOP, `agent` = role, `rule`, `skill`, `mcp`), `id`, `name`, `sha256`, `root` (selected by the user), `dependsOn[]` (`external: true` = not in the bundle). |
+| `manifest.assets[]` | One entry per asset: `type` (`workflow` = LOOP, `agent` = role, `rule`, `skill`, `mcp`, `sandbox`), `id`, `name`, `sha256`, `root` (selected by the user), `dependsOn[]` (`external: true` = not in the bundle). |
 | `manifest.files[]` | Binary files of skills and uploaded MCP programs: path, size, `sha256`, mode. |
-| `manifest.secrets[]` | Credentials removed from MCP headers and environment variables: `ref`, asset, field, name. |
+| `manifest.secrets[]` | Credentials removed from MCP headers and environment variables, and every sandbox environment value: `ref`, asset, field, name. |
 | `manifest.requirements[]` | Things the assets need that are never exported (sandbox, executor, project credentials, approvers, knowledge base, notifications). |
-| `assets` | The definitions, by type. |
+| `assets` | The definitions, by type. `assets.sandboxes` is only present when the bundle has sandboxes, so bundles from older versions keep their checksum. |
 | `files` | File contents, base64. |
 | `checksum` | sha256 over the canonical JSON of `formatVersion`, `kind`, `manifest`, `assets` and `files`. |
 
@@ -36,6 +36,9 @@ The whole bundle is limited to 64 MiB, and one export to 200 selected assets.
   environment variable is replaced by `${bundle-secret:<ref>}` and listed in
   `manifest.secrets`. References to platform secrets (`${secret:NAME}`) stay
   as they are.
+- **Sandbox environment values are never exported**, secret or not (`PATH`
+  too): each becomes `${bundle-secret:<sandboxId>.environment.<NAME>}`.
+  `${secret:NAME}` references stay. Enter the values again on import.
 - **Literal secrets in free text block the export.** If a prompt, rule,
   skill file or script contains something that looks like a token or key, the
   export fails and the dialog lists where (asset, field, line). Replace it
@@ -51,6 +54,30 @@ The whole bundle is limited to 64 MiB, and one export to 200 selected assets.
 - Secrets typed into the import wizard are sent only with the final import
   request. They are not kept in the browser and are cleared when the wizard
   closes.
+
+## Sandboxes
+
+A sandbox profile travels in a bundle in two ways:
+
+- **Selected directly** from the Sandboxes page (Export in the page header or
+  in the sandbox detail).
+- **With a LOOP**: tick *Include sandbox* in the export dialog (off by
+  default; shown only for a LOOP with a fixed sandbox). The LOOP's sandbox is
+  added when the LOOP's project and you can see it. Otherwise the LOOP keeps a
+  `sandbox` requirement.
+
+A Docker sandbox carries its Dockerfile and build-context files (inline text,
+at most 1 MiB per file and 8 MiB per sandbox, scanned for literal secrets like
+other text). A native sandbox carries no Dockerfile; its environment travels
+as placeholders (see Security). Privileged mode and CPU / memory / storage
+limits are listed as `sandbox` requirements: the destination runner must
+support them. The platform default sandbox (`generic-docker`) exists on every
+installation and is never exported.
+
+On import the sandbox is written into the destination project (create,
+rename, skip or overwrite like other assets; an overwrite replaces the sandbox
+and keeps no revision). It is written in the same transaction as the LOOPs,
+before them: if a LOOP fails, the sandbox is not written either.
 
 ## Export
 
@@ -82,7 +109,11 @@ page opens the same wizard:
    - *MCP scope* (only when the bundle has MCP servers): this project, or
      personal (only you).
    - *LOOP sandbox* (only when the bundle has LOOPs): let the Agent choose, or
-     a sandbox of the destination project. Bundles never carry sandboxes.
+     a sandbox of the destination project. When the bundle carries the LOOP's
+     sandbox, *Use the sandbox in the bundle* is selected: the sandbox is
+     imported into the destination project and the LOOP uses it. Choosing
+     another sandbox makes the LOOPs use that one (the bundled sandbox is
+     still imported).
 3. **Preview** — the server checks every asset against the destination and
    answers with a status:
 

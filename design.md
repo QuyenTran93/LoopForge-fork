@@ -520,30 +520,30 @@ AI 助手页（`#assistantView`，路由 `#/assistant`）在设置导航「管�
 
 ## 资产包：导出 / 导入
 
-角色、LOOP、规则、技能和 MCP 可以导出为一个 `<名称>.loopforge-bundle.json` 文件（`POST /api/bundles/export`，格式见 `docs/plans/2026-12-20-catalog-bundle-import-export.md`）。导出只需读权限；导入走同一页面上的导入向导（`POST /api/bundles/import/preview`、`POST /api/bundles/import`）。用户文档见 `docs/catalog-bundles.md`。
+角色、LOOP、规则、技能、MCP 和沙箱可以导出为一个 `<名称>.loopforge-bundle.json` 文件（`POST /api/bundles/export`，格式见 `docs/plans/2026-12-20-catalog-bundle-import-export.md`）。导出只需读权限；导入走同一页面上的导入向导（`POST /api/bundles/import/preview`、`POST /api/bundles/import`）。用户文档见 `docs/catalog-bundles.md`。
 
 | 页面 | 列表入口 | 详情入口 |
 | --- | --- | --- |
 | 角色（`agents.js`） | 行「⋯」菜单「导出」（项目与共享角色都有） | 角色弹窗底部 ghost 按钮「导出」（`#agentExport`，创建中隐藏） |
 | LOOP（`sops.js`、`flows.js`） | 项目 LOOP 与通用模板卡片「⋯」菜单「导出」；共享卡和只读通用卡仍不渲染「⋯」，从设计器导出 | 设计器顶栏 `fd-tools` 的「导出」（`#flowExportBundle`，已保存的 LOOP 才显示；导出的是已保存版本） |
-| 规则 / 技能（`assets.js`） | 页头「导出」（`#exportAssets`）导出当前筛选出的全部卡片；沙箱不显示 | 详情页头「导出」（`data-asset-export`），只读详情也有 |
+| 规则 / 技能 / 沙箱（`assets.js`） | 页头「导出」（`#exportAssets`）导出当前筛选出的全部卡片（平台默认沙箱 `generic-docker` 不导出：从批量导出中去掉） | 详情页头「导出」（`data-asset-export`），只读详情也有；平台默认沙箱不显示 |
 | MCP（`mcp.js`） | 已添加卡片操作区「导出」（`data-mcp-export`） | MCP 没有独立详情页 |
 
-导出对话框（`openBundleExportDialog(items)`，`web/app/bundles.js`）复用 `afOpenDialog`：标题「导出资产包」，说明列出前 3 项资产并提示密钥不会导出；`fieldset.bundle-export-options` 内一个默认勾选的「包含依赖」复选框（LOOP 的子 LOOP、节点角色及其规则 / 技能 / MCP）；主按钮「导出」。成功后浏览器下载文件，toast 显示资产数和需重新配置的密钥数。服务端返回 422 `bundle_secret_detected` 时，改为打开一个只有「知道了」的 danger 对话框，按 `类型 ID · 字段（第 N 行）` 列出位置（`.bundle-secret-findings`），不回显密钥本身；其他错误走 toast。与 MCP 文件接口一致，MCP 上传的程序文件只给能编辑该 MCP 的人：闭包里有调用者无法编辑的 MCP 程序文件时返回 403 `bundle_mcp_files_forbidden`，toast 列出这些 MCP：若它们都只是依赖，提示不含依赖导出或请有写权限的成员导出；若其中有用户自己选中的 MCP（错误体 `selectedItems` 非空），不含依赖也无济于事，只提示请能编辑该 MCP 的成员导出。
+导出对话框（`openBundleExportDialog(items)`，`web/app/bundles.js`）复用 `afOpenDialog`：标题「导出资产包」，说明列出前 3 项资产并提示密钥不会导出；`fieldset.bundle-export-options` 内一个默认勾选的「包含依赖」复选框（LOOP 的子 LOOP、节点角色及其规则 / 技能 / MCP）；选中的 LOOP 有固定且非平台默认的沙箱时，再加一个默认不勾选的「包含沙箱」复选框（同款 label + small 说明，勾选后请求带 `includeSandbox: true`）；主按钮「导出」。成功后浏览器下载文件，toast 显示资产数和需重新配置的密钥数。服务端返回 422 `bundle_secret_detected` 时，改为打开一个只有「知道了」的 danger 对话框，按 `类型 ID · 字段（第 N 行）` 列出位置（`.bundle-secret-findings`），不回显密钥本身；其他错误走 toast。与 MCP 文件接口一致，MCP 上传的程序文件只给能编辑该 MCP 的人：闭包里有调用者无法编辑的 MCP 程序文件时返回 403 `bundle_mcp_files_forbidden`，toast 列出这些 MCP：若它们都只是依赖，提示不含依赖导出或请有写权限的成员导出；若其中有用户自己选中的 MCP（错误体 `selectedItems` 非空），不含依赖也无济于事，只提示请能编辑该 MCP 的成员导出。
 
-导入入口：角色（`#importAgentBundle`，「新建角色」左侧）、LOOP（`#importSOPBundle`，页头「刷新」右侧）、规则 / 技能（`#importAssetBundle`，页头「导出」左侧，沙箱页隐藏）、MCP（`#importMcpBundle`，「导入 mcp.json」左侧）。四个都是页头次要按钮「导入资产包」（`input` 图标），文字由 `bindBundleImportButton()` 按语言写入；当前项目只读时隐藏。点击都调用 `openBundleImportWizard({defaultType})`，`defaultType` 为 `agent` / `workflow` / `rule` / `skill` / `mcp`（MCP 页个人范围时，向导的 MCP 范围默认「个人」）。
+导入入口：角色（`#importAgentBundle`，「新建角色」左侧）、LOOP（`#importSOPBundle`，页头「刷新」右侧）、规则 / 技能 / 沙箱（`#importAssetBundle`，页头「导出」左侧）、MCP（`#importMcpBundle`，「导入 mcp.json」左侧）。四个都是页头次要按钮「导入资产包」（`input` 图标），文字由 `bindBundleImportButton()` 按语言写入；当前项目只读时隐藏。点击都调用 `openBundleImportWizard({defaultType})`，`defaultType` 为 `agent` / `workflow` / `rule` / `skill` / `mcp` / `sandbox`（MCP 页个人范围时，向导的 MCP 范围默认「个人」）。
 
 导入向导是 `#bundleImportModal`（`form#bundleImportForm.bundle-import-card`），布局沿用新建需求向导：720–860px 宽、16px 圆角、头部标题 + 说明 + 右上 ✕，下方编号步骤条，底部操作栏（左侧「第 N 步，共 M 步」/「正在检查…」，右侧 取消、上一步、下一步 / 导入）。样式在 `web/app/bundles.css`，规则都限定在 `#bundleImportModal`；按钮映射登记在 `harness-ui.css` 的弹窗列表里。外部点击不关闭；✕、取消、Esc 关闭，已选文件时先用 `afConfirm` 确认放弃。焦点：打开时落在「选择文件」按钮；向导打开期间弹窗外的页面（从弹窗逐层向上的兄弟节点，不含其他弹窗、toast 与挂在 `<body>` 的 Harness 面板）设为 `inert`，另有 `focusin` 兜底把跑到弹窗外的焦点拉回；Tab / Shift+Tab 在弹窗内循环。每次换步、文件被拒、409 退回预览、重试之后，焦点移到该步第一个控件（文件步为选择按钮，确认步为「导入」，结果页为「关闭」）；选择处理方式后焦点回到同一行的处理控件（选「改 ID 导入」时进入新 ID 输入框）；预览响应只就地更新状态 / 目标 ID / 原因单元格，不重建正在编辑的输入框，输入法组字期间不发预览。文本输入聚焦时为强调色边框 + `--hui-accent-soft` 外圈，无效时红色边框。关闭后焦点回到触发按钮。
 
 | 步骤 | 内容 |
 | --- | --- |
 | 选择文件 | `input[type=file][accept=".json,application/json"]`，由 `hui-upload.js` 画成拖放区；浏览器内读取并 `JSON.parse` 校验，原文（去掉 BOM）作为请求体里的 `bundle` 原样发送。非 JSON、超过 64 MiB，以及服务端返回的格式 / 校验和 / 413 / 限制类错误，都回到这一步，在选择区下方红字说明并要求重新选文件。选好后文件名由 `hui-upload` 列出，下方只显示各类资产数量 |
-| 导入位置 | 目标项目（Harness Selector，只列出 `issueProjectWritable` 的项目，默认当前项目）、「共享」开关（`.hui-switch`）、MCP 范围（仅含 MCP 时）、LOOP 运行沙箱（仅含 LOOP 时；「由 Agent 选择」= `autoSelectSandbox`，或目标项目可见的沙箱）。进入这一步时先请求一次预览 |
+| 导入位置 | 目标项目（Harness Selector，只列出 `issueProjectWritable` 的项目，默认当前项目）、「共享」开关（`.hui-switch`）、MCP 范围（仅含 MCP 时）、LOOP 运行沙箱（仅含 LOOP 时；「由 Agent 选择」= `autoSelectSandbox`，或目标项目可见的沙箱；资产包带有 LOOP 引用的沙箱时，第一项「使用资产包中的沙箱」并默认选中，此时不发送目标沙箱，提示文字说明该沙箱会一起导入，另选沙箱则 LOOP 改用所选沙箱）。进入这一步时先请求一次预览 |
 | 预览 | 表格列：类型、ID（若目标 ID 不同，下方弱化色 `→ 新 ID`）、名称、状态、处理；ID 与名称完整换行显示、不截断，窄于 900px 时每项改为一块（名称占整行）。状态为 Status Badge（`data-size="sm"`）：新建 success `plus`、覆盖 warn `swap`、改 ID info `edit`、跳过 neutral `skip`、ID 已存在 warn `warning`、ID 被内置占用 warn `lock`、缺少依赖 / 无权限 / 无效 error（`alert` / `lock` / `alert`），原因列在徽标下方（错误类为红字）。出现过「ID 已存在」或「被内置占用」的行在处理列有 Selector：选择处理方式 / 跳过 / 改 ID 导入 / 覆盖现有（内置占用没有覆盖）；改 ID 时下方出现输入框，默认 `<id>-copy`，为空时红字提示且不发请求。表上方一行说明能否导入或还剩几项需处理（正文色文字 + 绿色 `check` / 琥珀色 `warning` 图标，语气只靠图标表达以保证对比度）；服务端提示（warnings）放在表下方的琥珀色边框框内，文字为正文色。每次修改位置或决定都 300ms 防抖后重新预览，过期的响应丢弃；请求中旧表格保留并降低不透明度。`plan.ok` 为假时「下一步」禁用 |
 | 密钥 | 仅当 `secrets[]` 非空时出现（否则步骤条中该步变淡、编号显示「–」，其余步骤按实际显示的步骤重新编号）。每项一个标签「类型 资产ID · 字段 · 名称」+ 提示 + 密码框（`autocomplete="new-password"`）；为空时下方说明「留空：导入后需重新配置」。空值不发送 |
 | 确认 | 文件、目标项目、共享、MCP 范围（含 MCP 时）、LOOP 运行沙箱（含 LOOP 时）、密钥填写情况，以及新建 / 覆盖 / 改 ID / 跳过数量（同款徽标 + 数字）；有覆盖时琥珀色提示旧内容进入版本历史。主按钮「导入」，提交中显示「正在导入…」并禁用，防止重复提交 |
 
-提交成功后 toast（ok，8 秒）显示「导入完成：新建 N 项，覆盖 N 项，跳过 N 项」，并重新加载写入类型的列表（`/api/agents`、`/api/workflows`、`/api/rules`、`/api/skills`、`/api/mcp-servers`）后重绘对应页面。结果里有 `requirements` 时向导不关闭，改为结果页：成功徽标 + 摘要，下方列表每行为 warn 徽标（沙箱、执行器、项目凭据、MCP 凭据、审批人、知识库、通知、密钥）+「类型 ID · 说明」；MCP 凭据和 MCP 密钥带「打开 MCP」，项目凭据带「打开凭据管理」，点击关闭向导并切换页面；底部按钮变为「关闭」。409 `bundle_import_blocked` 用响应里的 plan 刷新预览并回到预览步；其他错误（无权限、服务器忙、5xx）在底部操作栏上方显示红色错误条和「重试」，5xx 不显示服务器原文；预览失败的文案是「无法检查资产包」，此时「下一步」禁用；导入失败后的「重试」重新提交导入，而不是重新预览。结果页的待办行在窄于 640px 时换行：徽标 + 说明一行，跳转按钮另起一行。
+提交成功后 toast（ok，8 秒）显示「导入完成：新建 N 项，覆盖 N 项，跳过 N 项」，并重新加载写入类型的列表（`/api/agents`、`/api/workflows`、`/api/rules`、`/api/skills`、`/api/mcp-servers`、`/api/sandboxes`）后重绘对应页面。结果里有 `requirements` 时向导不关闭，改为结果页：成功徽标 + 摘要，下方列表每行为 warn 徽标（沙箱、执行器、项目凭据、MCP 凭据、审批人、知识库、通知、密钥）+「类型 ID · 说明」；MCP 凭据和 MCP 密钥带「打开 MCP」，沙箱的待办（权限 / 资源限制、未填写的环境变量）带「打开沙箱」，项目凭据带「打开凭据管理」，点击关闭向导并切换页面；底部按钮变为「关闭」。409 `bundle_import_blocked` 用响应里的 plan 刷新预览并回到预览步；其他错误（无权限、服务器忙、5xx）在底部操作栏上方显示红色错误条和「重试」，5xx 不显示服务器原文；预览失败的文案是「无法检查资产包」，此时「下一步」禁用；导入失败后的「重试」重新提交导入，而不是重新预览。结果页的待办行在窄于 640px 时换行：徽标 + 说明一行，跳转按钮另起一行。
 
 ## 实现位置
 

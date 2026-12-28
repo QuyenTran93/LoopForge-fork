@@ -1,5 +1,5 @@
-// Catalog bundle export: one dialog for roles, LOOPs, rules, skills and MCP
-// servers. The server builds the bundle (POST /api/bundles/export); this file
+// Catalog bundle export: one dialog for roles, LOOPs, rules, skills, MCP
+// servers and sandboxes. The server builds the bundle (POST /api/bundles/export); this file
 // only asks for the dependency option, downloads the JSON and lists secret
 // locations when the server refuses with bundle_secret_detected.
 const BUNDLE_FILE_SUFFIX='.loopforge-bundle.json';
@@ -11,7 +11,19 @@ const BUNDLE_EXPORT_MAX_ITEMS=200;
 // long server-reason toasts in assets.js.
 const BUNDLE_ERROR_TOAST_MS=8000;
 function bundleTypeLabel(type){
-  return ({agent:lfT('角色','Role','Vai trò'),workflow:'LOOP',rule:lfT('规则','Rule','Quy tắc'),skill:lfT('技能','Skill','Skill'),mcp:'MCP'})[type]||type;
+  return ({agent:lfT('角色','Role','Vai trò'),workflow:'LOOP',rule:lfT('规则','Rule','Quy tắc'),skill:lfT('技能','Skill','Skill'),mcp:'MCP',sandbox:lfT('沙箱','Sandbox','Sandbox')})[type]||type;
+}
+// The platform default sandbox exists on every instance and never travels
+// in a bundle (repo.DefaultSandboxProfileID).
+const BUNDLE_DEFAULT_SANDBOX_ID='generic-docker';
+function bundleIsDefaultSandbox(id){return String(id||'').trim().toLowerCase()===BUNDLE_DEFAULT_SANDBOX_ID}
+// bundleExportLoopSandbox reports whether an exported LOOP has a fixed
+// sandbox that "include sandbox" could bring along.
+function bundleExportLoopSandbox(item){
+  if(item?.type!=='workflow')return false;
+  const wf=(state.data?.workflows||[]).find(w=>w.id===item.id)||(state.workflow?.id===item.id?state.workflow:null);
+  const id=String(wf?.sandboxProfileId||'').trim();
+  return !!(wf&&!wf.autoSelectSandbox&&id&&!bundleIsDefaultSandbox(id));
 }
 function bundleFileName(items,bundle){
   const root=(bundle?.manifest?.assets||[]).find(a=>a.root);
@@ -41,16 +53,18 @@ async function openBundleExportDialog(items,opts={}){
     setConfirmIcon('info','download');
     const fields=document.createElement('fieldset');
     fields.className='bundle-export-options';
-    fields.innerHTML=`<label><input type="checkbox" name="bundleIncludeDependencies" checked> <span>${escapeHTML(lfT('包含依赖','Include dependencies','Kèm phụ thuộc'))}</span></label><small>${escapeHTML(lfT('LOOP 的子 LOOP、节点角色，以及角色引用的规则、技能和 MCP','Nested LOOPs, node roles, and the rules, skills and MCP servers they use','LOOP con, vai trò của các bước, cùng quy tắc, skill và MCP mà vai trò dùng'))}</small>`;
+    fields.innerHTML=`<label><input type="checkbox" name="bundleIncludeDependencies" checked> <span>${escapeHTML(lfT('包含依赖','Include dependencies','Kèm phụ thuộc'))}</span></label><small>${escapeHTML(lfT('LOOP 的子 LOOP、节点角色，以及角色引用的规则、技能和 MCP','Nested LOOPs, node roles, and the rules, skills and MCP servers they use','LOOP con, vai trò của các bước, cùng quy tắc, skill và MCP mà vai trò dùng'))}</small>`
+      +(list.some(bundleExportLoopSandbox)?`<label><input type="checkbox" name="bundleIncludeSandbox"> <span>${escapeHTML(lfT('包含沙箱','Include sandbox','Kèm sandbox'))}</span></label><small>${escapeHTML(lfT('LOOP 固定使用的沙箱：Dockerfile 与构建文件，或环境变量（值不导出，导入时重新填写）','The fixed sandbox of the LOOP: its Dockerfile and build files, or its environment (values are not exported; enter them again on import)','Sandbox cố định của LOOP: Dockerfile và tệp build, hoặc biến môi trường (giá trị không được xuất; nhập lại khi nhập gói)'))}</small>`:'');
     modal.querySelector('.confirm-modal-footer').before(fields);
-    const box=fields.querySelector('input');
+    const box=fields.querySelector('input[name="bundleIncludeDependencies"]');
+    const sandboxBox=fields.querySelector('input[name="bundleIncludeSandbox"]');
     return {focus:box,value:accepted=>{
       fields.remove();
-      return accepted?{includeDependencies:!!box.checked}:null;
+      return accepted?{includeDependencies:!!box.checked,includeSandbox:!!sandboxBox?.checked}:null;
     }};
   });
   if(!choice)return null;
-  return exportBundle(list,choice.includeDependencies,opts);
+  return exportBundle(list,choice.includeDependencies,{...opts,includeSandbox:choice.includeSandbox});
 }
 // One export at a time: a large bundle can take a while, so a persistent
 // "exporting" toast shows progress and a second click does not start another.
@@ -61,6 +75,7 @@ async function exportBundle(items,includeDependencies,opts={}){
     return null;
   }
   const body={items:items.map(({type,id})=>({type,id})),includeDependencies:includeDependencies!==false};
+  if(opts.includeSandbox)body.includeSandbox=true;
   const projectId=opts.projectId??state?.projectFilter;
   if(projectId)body.projectId=projectId;
   bundleExportInFlight=true;
@@ -176,6 +191,9 @@ function bundleImportIsFileError(err){
   return !(err.code==='bundle_invalid_request'&&BUNDLE_IMPORT_REQUEST_REASON.test(String(err.message||'')));
 }
 const BUNDLE_AUTO_SANDBOX='__auto__';
+// The LOOPs use the sandbox that travels in the bundle (plan D4): nothing is
+// sent for the target sandbox.
+const BUNDLE_FROM_BUNDLE_SANDBOX='__bundle__';
 let bundleImport=null;
 
 function bundleImportKey(item){return `${item.type}/${item.id}`}
@@ -236,6 +254,13 @@ function bundleImportServerErrorMessage(preview=false){
 function bundleImportProjects(){
   return (state.data?.projects||[]).filter(p=>p?.id&&issueProjectWritable(p.id));
 }
+// bundleImportHasLoopSandbox: the file carries a sandbox that one of its
+// LOOPs points at, so the LOOPs need no target sandbox.
+function bundleImportHasLoopSandbox(){
+  const assets=bundleImport?.parsed?.assets||{},ids=new Set((Array.isArray(assets.sandboxes)?assets.sandboxes:[]).map(x=>x?.id).filter(Boolean));
+  return (Array.isArray(assets.workflows)?assets.workflows:[]).some(w=>w&&!w.autoSelectSandbox&&ids.has(w.sandboxProfileId));
+}
+function bundleImportDefaultSandbox(){return bundleImportHasLoopSandbox()?BUNDLE_FROM_BUNDLE_SANDBOX:BUNDLE_AUTO_SANDBOX}
 function bundleImportSandboxes(projectId){
   return (state.data?.sandboxes||[]).filter(s=>s?.id&&(s.projectId===projectId||s.shared||!s.projectId));
 }
@@ -350,7 +375,7 @@ function bundleImportQueueFocus(){setTimeout(bundleImportRestoreFocus,0)}
 function bundleImportShellHTML(){
   const steps=BUNDLE_IMPORT_STEPS.map((step,i)=>`<li data-bundle-step-tab="${step}"><i>${i+1}</i><span>${escapeHTML(bundleImportStepLabel(step))}</span></li>`).join('');
   const tx1=lfT('导入资产包','Import bundle','Nhập gói tài sản');
-  const tx2=lfT('导入从 LoopForge 导出的 .loopforge-bundle.json 文件：角色、LOOP、规则、技能和 MCP。','Import a .loopforge-bundle.json file exported from LoopForge: roles, LOOPs, rules, skills and MCP servers.','Nhập tệp .loopforge-bundle.json đã xuất từ LoopForge: vai trò, LOOP, quy tắc, skill và MCP.');
+  const tx2=lfT('导入从 LoopForge 导出的 .loopforge-bundle.json 文件：角色、LOOP、规则、技能、MCP 和沙箱。','Import a .loopforge-bundle.json file exported from LoopForge: roles, LOOPs, rules, skills, MCP servers and sandboxes.','Nhập tệp .loopforge-bundle.json đã xuất từ LoopForge: vai trò, LOOP, quy tắc, skill, MCP và sandbox.');
   const tx3=lfT('关闭','Close','Đóng');
   const tx4=lfT('导入步骤','Import steps','Các bước nhập');
   const tx5=lfT('资产包文件','Bundle file','Tệp gói');
@@ -437,7 +462,7 @@ async function bundleImportReadFile(file){
     s.focusStep=true;
     return renderBundleImport();
   }
-  s.text=text;s.parsed=parsed;
+  s.text=text;s.parsed=parsed;s.target.sandbox=bundleImportDefaultSandbox();
   renderBundleImport();
 }
 function bundleImportTypes(){
@@ -449,7 +474,7 @@ function bundleImportRequestTarget(){
   if(types.has('mcp'))target.mcpScope=t.mcpScope==='personal'?'personal':'project';
   if(types.has('workflow')){
     if(t.sandbox===BUNDLE_AUTO_SANDBOX)target.autoSelectSandbox=true;
-    else if(t.sandbox)target.sandboxProfileId=t.sandbox;
+    else if(t.sandbox&&t.sandbox!==BUNDLE_FROM_BUNDLE_SANDBOX)target.sandboxProfileId=t.sandbox;
   }
   return target;
 }
@@ -559,7 +584,7 @@ async function bundleImportGo(delta){
 function bundleImportSetProject(projectId){
   const s=bundleImport;
   if(projectId!==s.target.projectId){s.decisions={};s.decidable={};s.focusKey=null;s.plan=null}
-  s.target.projectId=projectId;s.target.sandbox=BUNDLE_AUTO_SANDBOX;
+  s.target.projectId=projectId;s.target.sandbox=bundleImportDefaultSandbox();
 }
 // MCP conflicts depend on the MCP scope too (project vs personal servers):
 // switching scope drops the MCP decisions so overwrite/rename chosen for one
@@ -705,7 +730,8 @@ function renderBundleImportTarget(form){
   }
   const projectOptions=projects.map(p=>`<option value="${escapeHTML(p.id)}" data-i18n-skip${p.id===s.target.projectId?' selected':''}>${escapeHTML(p.name||p.id)}</option>`).join('');
   const sandboxes=bundleImportSandboxes(s.target.projectId);
-  const sandboxOptions=[`<option value="${BUNDLE_AUTO_SANDBOX}"${s.target.sandbox===BUNDLE_AUTO_SANDBOX?' selected':''}>${escapeHTML(lfT('由 Agent 选择','Let Agent choose','Để Agent tự chọn'))}</option>`,...sandboxes.map(x=>`<option value="${escapeHTML(x.id)}" data-i18n-skip${x.id===s.target.sandbox?' selected':''}>${escapeHTML(typeof sopSandboxLabel==='function'?sopSandboxLabel(x):(x.name||x.id))}</option>`)].join('');
+  const fromBundle=bundleImportHasLoopSandbox();
+  const sandboxOptions=[...(fromBundle?[`<option value="${BUNDLE_FROM_BUNDLE_SANDBOX}"${s.target.sandbox===BUNDLE_FROM_BUNDLE_SANDBOX?' selected':''}>${escapeHTML(lfT('使用资产包中的沙箱','Use the sandbox in the bundle','Dùng sandbox trong gói'))}</option>`]:[]),`<option value="${BUNDLE_AUTO_SANDBOX}"${s.target.sandbox===BUNDLE_AUTO_SANDBOX?' selected':''}>${escapeHTML(lfT('由 Agent 选择','Let Agent choose','Để Agent tự chọn'))}</option>`,...sandboxes.map(x=>`<option value="${escapeHTML(x.id)}" data-i18n-skip${x.id===s.target.sandbox?' selected':''}>${escapeHTML(typeof sopSandboxLabel==='function'?sopSandboxLabel(x):(x.name||x.id))}</option>`)].join('');
   const tx8=lfT('目标项目','Destination project','Dự án đích');
   const tx9=lfT('只列出你有写权限的项目。','Only projects you can write to are listed.','Chỉ liệt kê dự án bạn có quyền ghi.');
   const tx10=lfT('你没有可写入的项目。','You have no project you can write to.','Bạn không có dự án nào có quyền ghi.');
@@ -715,7 +741,9 @@ function renderBundleImportTarget(form){
   const tx14=lfT('本项目','This project','Dự án này');
   const tx15=lfT('个人（仅自己可见）','Personal (only you)','Cá nhân (chỉ mình bạn)');
   const tx16=lfT('LOOP 运行沙箱','LOOP sandbox','Sandbox chạy LOOP');
-  const tx17=lfT('资产包不含沙箱，导入的 LOOP 使用这里选择的沙箱。','Bundles carry no sandbox; imported LOOPs use the one chosen here.','Gói không chứa sandbox; LOOP được nhập dùng sandbox chọn ở đây.');
+  const tx17=fromBundle
+    ?lfT('资产包带有 LOOP 的沙箱，会一起导入到目标项目。选择其他沙箱时，导入的 LOOP 改用所选沙箱。','The bundle carries the LOOP sandbox; it is imported into the destination project too. Choose another sandbox to make the imported LOOPs use it instead.','Gói có kèm sandbox của LOOP; sandbox đó cũng được nhập vào dự án đích. Chọn sandbox khác nếu muốn LOOP được nhập dùng sandbox đó.')
+    :lfT('资产包不含 LOOP 的沙箱，导入的 LOOP 使用这里选择的沙箱。','The bundle carries no sandbox for its LOOPs; imported LOOPs use the one chosen here.','Gói không kèm sandbox cho LOOP; LOOP được nhập dùng sandbox chọn ở đây.');
   pane.innerHTML=`<div class="bundle-import-field"><label class="bundle-import-label" for="bundleImportProject">${escapeHTML(tx8)} <span aria-hidden="true">*</span></label>${projects.length?`<select id="bundleImportProject" name="bundleProject" class="select" aria-describedby="bundleImportProjectHint">${projectOptions}</select><p id="bundleImportProjectHint" class="bundle-import-help">${escapeHTML(tx9)}</p>`:`<p class="bundle-import-field-error">${escapeHTML(tx10)}</p>`}</div>
 <div class="bundle-import-field bundle-import-switch"><input id="bundleImportShared" name="bundleShared" type="checkbox" class="hui-switch" role="switch"${s.target.shared?' checked':''} aria-describedby="bundleImportSharedHint"><div><label for="bundleImportShared" class="bundle-import-label">${escapeHTML(tx11)}</label><p id="bundleImportSharedHint" class="bundle-import-help">${escapeHTML(tx12)}</p></div></div>
 ${types.has('mcp')?`<div class="bundle-import-field"><label class="bundle-import-label" for="bundleImportMcpScope">${escapeHTML(tx13)}</label><select id="bundleImportMcpScope" name="bundleMcpScope" class="select"><option value="project"${s.target.mcpScope!=='personal'?' selected':''}>${escapeHTML(tx14)}</option><option value="personal"${s.target.mcpScope==='personal'?' selected':''}>${escapeHTML(tx15)}</option></select></div>`:''}
@@ -842,13 +870,15 @@ function bundleImportConfirmTargetHTML(){
   if(types.has('mcp'))html+=`<dt>${escapeHTML(tx42)}</dt><dd>${escapeHTML(s.target.mcpScope==='personal'?tx43:tx44)}</dd>`;
   if(types.has('workflow')){
     const sb=s.target.sandbox===BUNDLE_AUTO_SANDBOX?null:(state.data?.sandboxes||[]).find(x=>x.id===s.target.sandbox);
-    const label=sb?(typeof sopSandboxLabel==='function'?sopSandboxLabel(sb):(sb.name||sb.id)):s.target.sandbox===BUNDLE_AUTO_SANDBOX?tx45:s.target.sandbox;
+    const label=sb?(typeof sopSandboxLabel==='function'?sopSandboxLabel(sb):(sb.name||sb.id)):s.target.sandbox===BUNDLE_AUTO_SANDBOX?tx45
+      :s.target.sandbox===BUNDLE_FROM_BUNDLE_SANDBOX?lfT('使用资产包中的沙箱','Use the sandbox in the bundle','Dùng sandbox trong gói'):s.target.sandbox;
     html+=`<dt>${escapeHTML(tx46)}</dt><dd${sb?' data-i18n-data':''}>${escapeHTML(label)}</dd>`;
   }
   return html;
 }
 function bundleImportRequirementLink(req){
   if(req.kind==='mcpCredential'||(req.assetType==='mcp'&&req.kind==='secret'))return {view:'mcp',label:lfT('打开 MCP','Open MCP','Mở MCP')};
+  if(req.assetType==='sandbox')return {view:'sandboxes',label:lfT('打开沙箱','Open sandboxes','Mở sandbox')};
   if(req.kind==='projectCredential'||req.kind==='credentialEnv')return {view:'projectCredentials',label:lfT('打开凭据管理','Open credentials','Mở quản lý thông tin xác thực')};
   return null;
 }
@@ -910,6 +940,7 @@ async function refreshAfterBundleImport(result){
     ['rule','/api/rules','rules',()=>typeof renderAssets==='function'&&renderAssets()],
     ['skill','/api/skills','skills',()=>typeof renderAssets==='function'&&renderAssets()],
     ['mcp','/api/mcp-servers','mcpServers',()=>typeof renderMCPManagement==='function'&&renderMCPManagement()],
+    ['sandbox','/api/sandboxes','sandboxes',()=>typeof renderAssets==='function'&&renderAssets()],
   ].filter(([type])=>types.has(type));
   await Promise.all(loads.map(async([,url,key,render])=>{
     try{state.data[key]=await api(url,{silent:true});render()}catch{}

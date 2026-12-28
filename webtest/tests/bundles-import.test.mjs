@@ -26,7 +26,7 @@ test('every list page offers the import wizard', async (t) => {
     assert.equal(button.hidden, false, id);
   }
   app.evaluate(`state.assetType='sandboxes';renderAssetGrid()`);
-  assert.equal(app.document.getElementById('importAssetBundle').hidden, true, 'no bundle import for sandboxes');
+  assert.equal(app.document.getElementById('importAssetBundle').hidden, false, 'sandboxes import bundles too (plan D4)');
   app.document.getElementById('importSOPBundle').click();
   assert.ok(app.document.querySelector('#bundleImportModal').classList.contains('open'));
   assert.equal(app.evaluate('bundleImport.defaultType'), 'workflow');

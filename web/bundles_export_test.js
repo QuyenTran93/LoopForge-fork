@@ -13,19 +13,26 @@ function element(tag) {
     setAttribute(k, v) { this.attrs[k] = v; },
     remove() { this.removed = true; },
     querySelector(sel) {
-      if (sel === 'input') return this.input || (this.input = { checked: /\bchecked\b/.test(this.innerHTML) });
-      return null;
+      const m = /^input(?:\[name="([^"]+)"\])?$/.exec(sel);
+      if (!m) return null;
+      const name = m[1] || 'bundleIncludeDependencies';
+      this.inputs = this.inputs || {};
+      if (!(name in this.inputs)) {
+        const hit = new RegExp(`<input type="checkbox" name="${name}"( checked)?`).exec(this.innerHTML);
+        this.inputs[name] = hit ? { checked: !!hit[1] } : null;
+      }
+      return this.inputs[name];
     },
   };
 }
 
-function setup({ apiResult, dialogAnswer = true, uncheck = false, lang = 'zh', apiGate = null } = {}) {
+function setup({ apiResult, dialogAnswer = true, uncheck = false, lang = 'zh', apiGate = null, workflows = [], checkSandbox = false } = {}) {
   const calls = { api: [], toasts: [], downloads: [], inserted: [], dialogs: [] };
   const nodes = { '#confirmTitle': element('h3'), '#confirmMessage': element('p'), '#confirmOkBtn': element('button'), '#confirmCancelBtn': element('button') };
   const footer = { before(el) { calls.inserted.push(el); } };
   const modal = { querySelector: sel => (sel === '.confirm-modal-footer' ? footer : null) };
   const context = {
-    state: { projectFilter: 'p1' },
+    state: { projectFilter: 'p1', data: { workflows } },
     $: sel => nodes[sel],
     lfT: (zh, en, vi) => (lang === 'vi' ? vi || zh : lang === 'en' ? en || zh : zh),
     escapeHTML: v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
@@ -35,6 +42,8 @@ function setup({ apiResult, dialogAnswer = true, uncheck = false, lang = 'zh', a
       const opened = fn(modal);
       calls.dialogs.push({ title: nodes['#confirmTitle'].textContent, html: calls.inserted.at(-1)?.innerHTML || '', cancelHidden: nodes['#confirmCancelBtn'].hidden });
       if (uncheck) opened.focus.checked = false;
+      const sandboxBox = calls.inserted.at(-1)?.querySelector?.('input[name="bundleIncludeSandbox"]');
+      if (checkSandbox && sandboxBox) sandboxBox.checked = true;
       return opened.value ? opened.value(dialogAnswer) : dialogAnswer;
     },
     api: async (url, opts) => {
@@ -197,6 +206,29 @@ const bundle = { formatVersion: 1, kind: 'loopforge.bundle', manifest: { assets:
   env = setup({ apiResult: bundle });
   await env.context.openBundleExportDialog(many.slice(0, 200));
   assert.equal(env.calls.api[0][1].items.length, 200);
+
+  // Plan D4: "include sandbox" only for a LOOP with a fixed, non-default
+  // sandbox; unchecked by default, sent as includeSandbox when checked.
+  const loops = [
+    { id: 'wf-sb', name: 'SB', sandboxProfileId: 'sb-docker' },
+    { id: 'wf-auto', name: 'Auto', sandboxProfileId: 'sb-docker', autoSelectSandbox: true },
+    { id: 'wf-default', name: 'Default', sandboxProfileId: 'generic-docker' },
+  ];
+  env = setup({ lang: 'vi', apiResult: bundle, workflows: loops });
+  await env.context.openBundleExportDialog([{ type: 'workflow', id: 'wf-sb' }]);
+  assert.match(env.calls.dialogs[0].html, /<input type="checkbox" name="bundleIncludeSandbox"> <span>Kèm sandbox<\/span>/);
+  assert.equal(env.calls.api[0][1].includeSandbox, undefined, 'unchecked by default');
+  env = setup({ apiResult: bundle, workflows: loops, checkSandbox: true });
+  await env.context.openBundleExportDialog([{ type: 'workflow', id: 'wf-sb' }]);
+  assert.equal(env.calls.api[0][1].includeSandbox, true);
+  for (const id of ['wf-auto', 'wf-default', 'missing']) {
+    env = setup({ apiResult: bundle, workflows: loops, checkSandbox: true });
+    await env.context.openBundleExportDialog([{ type: 'workflow', id }]);
+    assert.doesNotMatch(env.calls.dialogs[0].html, /bundleIncludeSandbox/, id);
+    assert.equal(env.calls.api[0][1].includeSandbox, undefined, id);
+  }
+  assert.equal(env.context.bundleTypeLabel('sandbox'), '沙箱');
+  assert.equal(env.context.bundleIsDefaultSandbox(' Generic-Docker '), true);
 
   assert.equal(env.context.bundleFileName([{ id: 'x', name: '  ../a b  ' }]), 'a-b.loopforge-bundle.json');
   console.log('bundles export ok');

@@ -585,5 +585,49 @@ const conflictPlan = {
   assert.equal(t.s().step, 'file');
   assert.equal(t.q('#bundleImportFileError').textContent, 'main.loopforge-bundle.json — The bundle is not valid: invalid bundle: unexpected end of JSON input');
 
+  // ---- Plan D4: a bundle that carries its LOOP's sandbox ----
+  const SB_RAW = JSON.stringify({ formatVersion: 1, kind: 'loopforge.bundle',
+    manifest: { assets: [{ type: 'workflow', id: 'wf', name: 'Main LOOP', root: true }, { type: 'sandbox', id: 'sb-docker', name: 'Docker build' }],
+      secrets: [{ ref: 'sb-docker.environment.PATH_EXTRA', assetType: 'sandbox', assetId: 'sb-docker', field: 'environment', name: 'PATH_EXTRA' }] },
+    assets: { workflows: [{ id: 'wf', name: 'Main LOOP', sandboxProfileId: 'sb-docker' }], sandboxes: [{ id: 'sb-docker', name: 'Docker build', driver: 'docker' }] },
+    checksum: 'x' });
+  t = setup({ lang: 'en' });
+  t.w.openBundleImportWizard({ defaultType: 'sandbox' });
+  await t.w.bundleImportReadFile(t.file(SB_RAW));
+  assert.equal(t.q('#bundleImportFileSummary').textContent, 'LOOP 1 · Sandbox 1');
+  t.queue.push({ items: [
+    { type: 'workflow', id: 'wf', name: 'Main LOOP', targetId: 'wf', status: 'create', reasons: [] },
+    { type: 'sandbox', id: 'sb-docker', name: 'Docker build', targetId: 'sb-docker', status: 'create', reasons: [] },
+  ], secrets: [{ ref: 'sb-docker.environment.PATH_EXTRA', assetType: 'sandbox', assetId: 'sb-docker', field: 'environment', name: 'PATH_EXTRA', provided: false }], requirements: [], warnings: [], ok: true });
+  t.q('[data-bundle-import-next]').click();
+  // The bundled sandbox is the default choice; nothing is sent for it.
+  assert.deepEqual(t.qa('#bundleImportSandbox option').map(o => o.value), ['__bundle__', '__auto__', 'sb1']);
+  assert.equal(t.q('#bundleImportSandbox').value, '__bundle__');
+  assert.match(t.q('#bundleImportSandboxHint').textContent, /carries the LOOP sandbox/);
+  await t.flush(0);
+  assert.deepEqual(t.lastBody().json.target, { projectId: 'p1' });
+  // Choosing a target sandbox sends it (it wins over the bundled one).
+  t.queue.push(t.s().plan);
+  t.change(t.q('#bundleImportSandbox'), 'sb1');
+  await t.flush(300);
+  assert.deepEqual(t.lastBody().json.target, { projectId: 'p1', sandboxProfileId: 'sb1' });
+  t.queue.push(t.s().plan);
+  t.change(t.q('#bundleImportSandbox'), '__bundle__');
+  await t.flush(300);
+  assert.deepEqual(t.lastBody().json.target, { projectId: 'p1' });
+  // Changing project keeps the bundled sandbox as the default.
+  t.w.bundleImportSetProject('p2');
+  assert.equal(t.s().target.sandbox, '__bundle__');
+  assert.equal(t.w.bundleImportRequirementLink({ kind: 'secret', assetType: 'sandbox', assetId: 'sb-docker' }).view, 'sandboxes');
+  // The sandbox list refreshes after an import that wrote one.
+  await t.w.refreshAfterBundleImport({ created: [{ type: 'sandbox', id: 'sb-docker' }], overwritten: [] });
+  assert.ok(t.calls.api.some(c => c.url === '/api/sandboxes'));
+  assert.ok(t.calls.renders.includes('assets'));
+  // A bundle whose LOOP has no bundled sandbox keeps "Let Agent choose".
+  t = setup({ lang: 'en' });
+  t.w.openBundleImportWizard({});
+  await t.w.bundleImportReadFile(t.file(RAW));
+  assert.equal(t.s().target.sandbox, '__auto__');
+
   console.log('bundles import ok');
 })().catch(err => { console.error(err); process.exit(1); });

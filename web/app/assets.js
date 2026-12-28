@@ -54,11 +54,15 @@ function assetDisplayName(a,type=state.assetType){
   }
   return name;
 }
-// Rules and skills travel in catalog bundles; sandboxes do not (plan D4).
-function assetBundleType(type=state.assetType){return ({rules:'rule',skills:'skill'})[type]||''}
+// Rules, skills and sandboxes travel in catalog bundles (sandboxes: plan D4).
+function assetBundleType(type=state.assetType){return ({rules:'rule',skills:'skill',sandboxes:'sandbox'})[type]||''}
+// The platform default sandbox exists on every instance: the server refuses
+// to export it, so it is left out of bulk exports and has no export button.
+function assetBundleExportable(a,type=state.assetType){return !(type==='sandboxes'&&typeof bundleIsDefaultSandbox==='function'&&bundleIsDefaultSandbox(a?.id))}
 function exportAssetsBundle(items){
   const type=assetBundleType();
-  if(type&&items.length)openBundleExportDialog(items.map(a=>({type,id:a.id,name:assetDisplayName(a)})));
+  const list=(items||[]).filter(a=>assetBundleExportable(a));
+  if(type&&list.length)openBundleExportDialog(list.map(a=>({type,id:a.id,name:assetDisplayName(a)})));
 }
 function assetCardHTML(a){
   const readonly=!catalogOwned(a.projectId);const go=readonly?'查看':'编辑';
@@ -78,7 +82,7 @@ function renderAssetGrid(){
   const count=$('#assetCount');if(count)count.innerHTML=`${escapeHTML(lfT(`${scope==='shared'?'共享':'本项目'}${assetKindLabel()}`,scope==='shared'?`Shared ${assetKindLabelEn(true)}`:`${assetKindLabelEn(true).replace(/^./,c=>c.toUpperCase())} in this project`))}<b>${items.length}</b>`;
   list.innerHTML=items.map(assetCardHTML).join('')||assetGridEmptyHTML();
   const exportAll=$('#exportAssets');
-  if(exportAll){exportAll.hidden=!assetBundleType()||!items.length;exportAll.onclick=()=>exportAssetsBundle(assetFilteredItems())}
+  if(exportAll){exportAll.hidden=!assetBundleType()||!items.some(a=>assetBundleExportable(a));exportAll.onclick=()=>exportAssetsBundle(assetFilteredItems())}
   bindBundleImportButton($('#importAssetBundle'),assetBundleType(),!!assetBundleType());
   const emptyAction=list.querySelector('[data-empty-new]');
   if($('#newAsset'))$('#newAsset').hidden=scope!=='project'||!!emptyAction;
@@ -132,10 +136,10 @@ function assetDetailHeadHTML(a,{creating=false,dirty=false}={}){
     :'填写标识和名称后创建。'):(a.description||'暂无说明');
   let actions;
   if(creating)actions=`<button type="button" class="button" data-asset-cancel>取消</button><button type="submit" form="assetForm" class="button primary" data-asset-save>${huiIcon('plus')}创建${escapeHTML(kind)}</button>`;
-  else if(readonly)actions=`<span class="asset-badge is-ro">${huiIcon('lock')}只读 · 可直接在本项目使用</span>`+assetExportButtonHTML();
+  else if(readonly)actions=`<span class="asset-badge is-ro">${huiIcon('lock')}只读 · 可直接在本项目使用</span>`+assetExportButtonHTML(a);
   else{
     const blocked=assetDeleteBlocked(a);
-    actions=`<span class="asset-dirty" data-asset-dirty ${dirty?'':'hidden'}><i></i>未保存</span>`+assetExportButtonHTML()+
+    actions=`<span class="asset-dirty" data-asset-dirty ${dirty?'':'hidden'}><i></i>未保存</span>`+assetExportButtonHTML(a)+
       `<button type="button" class="button" data-asset-share>${huiIcon(a.shared?'close':'arrow-up')}${a.shared?'取消共享':'共享给其他项目'}</button>`+
       `<div class="asset-more"><button type="button" class="button hui-icon-button" id="assetMoreBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="assetMoreMenu" aria-label="更多操作" title="更多操作">${huiIcon('more-horizontal')}</button>`+
       `<div id="assetMoreMenu" class="hui-menu asset-menu" role="menu" inert><button type="button" role="menuitem" class="hui-menu-item is-danger" data-asset-delete ${blocked?'disabled aria-disabled="true"':''}>${huiIcon('trash')}<span class="hui-menu-label">删除${escapeHTML(kind)}</span></button>${blocked?`<p class="asset-menu-reason" data-asset-delete-reason data-i18n-data>${escapeHTML(blocked)}</p>`:''}</div></div>`+
@@ -144,8 +148,8 @@ function assetDetailHeadHTML(a,{creating=false,dirty=false}={}){
   const backLabel=lfT(`返回${copy.page}`,`Back to ${copy.page}`);
   return `<div class="asset-dtitle"><button type="button" class="button hui-icon-button asset-back" data-asset-back aria-label="${escapeHTML(backLabel)}" title="${escapeHTML(backLabel)}">${huiIcon('arrow-left')}</button><div class="asset-dtitle-text"><h1><span class="asset-dname"${creating?'':' data-i18n-skip'}>${escapeHTML(title)}</span>${badge}</h1><p${creating?'':assetUserDataAttr(a.description)}>${escapeHTML(desc)}</p></div></div><div class="asset-acts">${actions}</div>`;
 }
-function assetExportButtonHTML(){
-  return assetBundleType()?`<button type="button" class="button" data-asset-export>${huiIcon('download')}<span>导出</span></button>`:'';
+function assetExportButtonHTML(a){
+  return assetBundleType()&&assetBundleExportable(a)?`<button type="button" class="button" data-asset-export>${huiIcon('download')}<span>导出</span></button>`:'';
 }
 function renderAssetDetailHead(a){
   const creating=state.selectedAsset==='__new__',copy=assetPageCopy();

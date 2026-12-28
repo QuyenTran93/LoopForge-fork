@@ -328,12 +328,22 @@ var bundleSecretPatterns = []bundleSecretPattern{
 	// A password in URL userinfo: scheme://user:password@host.
 	{"url-credentials", regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.\-]*://[^\s/:@]*:([^\s/@]{3,})@`)},
 	// Keys may carry a prefix: access_token=, --client_secret=, auth_token:,
-	// "apiKey": "...".
-	{"credential-assignment", regexp.MustCompile(`(?i)(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key)["']?\s*[=:]\s*["']?([^\s"'$<{}\[\]()&,;]{8,})`)},
-	// Docker's legacy space-separated form, ENV API_TOKEN value, in a
-	// Dockerfile. A $ reference (ENV TOKEN $TOKEN) is not a literal.
-	{"credential-assignment", regexp.MustCompile(`(?i)^\s*ENV\s+[A-Za-z0-9_.\-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key)[A-Za-z0-9_.\-]*\s+["']?([^\s"'$<{}\[\]()&,;]{8,})`)},
+	// "apiKey": "...", and a _KEY/_TOKEN suffix: SECRET_KEY=, PASSWORD_TOKEN=.
+	{"credential-assignment", regexp.MustCompile(`(?i)` + bundleCredentialName + `["']?\s*[=:]\s*["']?([^\s"'$<{}\[\]()&,;]{8,})`)},
 }
+
+// bundleCredentialName matches the credential word of a key name and an
+// optional key/token suffix (SECRET_KEY, client_secret, PASSWORD).
+const bundleCredentialName = `(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key)(?:[_.\-]?(?:key|token))?`
+
+// bundleDockerfileEnvSecret matches Docker's legacy space-separated form,
+// ENV API_TOKEN value, on one logical Dockerfile instruction (continuation
+// lines joined). The variable name must end with a credential word, so
+// ENV PASSWORD_MIN_LENGTH 12 is not a secret, and a $ reference
+// (ENV TOKEN $TOKEN) is not a literal. It only runs on Dockerfiles: in other
+// text the same words are prose or code, not a Docker instruction.
+var bundleDockerfileEnvSecret = bundleSecretPattern{"credential-assignment",
+	regexp.MustCompile(`(?i)^\s*ENV\s+[A-Za-z0-9_.\-]*` + bundleCredentialName + `\s+["']?([^\s"'$<{}\[\]()&,;]{8,})`)}
 
 // ScanBundleSecrets looks for literal credentials in every string of the
 // sanitized assets and in the text files. Generated ${bundle-secret:...}
@@ -369,6 +379,9 @@ func scanBundleSecrets(ctx context.Context, b Bundle, files map[BundleItemRef]ma
 		walkBundleStrings(tree, "", func(field, value string) {
 			if !full() && ctx.Err() == nil {
 				out = append(out, scanBundleTextLimit(ctx, ref, field, value, bundleScanRoom(limit, len(out)))...)
+			}
+			if !full() && ctx.Err() == nil && bundleDockerfileField(ref, field) {
+				out = append(out, scanBundleDockerfileEnv(ctx, ref, field, value, out, bundleScanRoom(limit, len(out)))...)
 			}
 		})
 	}
@@ -431,6 +444,85 @@ func bundleScanRoom(limit, found int) int {
 // reads between two checks of ctx, so the time between checks stays bounded
 // whatever the line lengths are.
 const bundleScanCheckBytes = 256 << 10
+
+// bundleDockerfileField reports whether field of the asset ref holds a
+// Dockerfile: a sandbox's dockerfile.content, or a build-context file named
+// Dockerfile*, *.dockerfile or Containerfile*.
+func bundleDockerfileField(ref BundleItemRef, field string) bool {
+	if ref.Type != BundleAssetSandbox {
+		return false
+	}
+	if field == "dockerfile.content" {
+		return true
+	}
+	name, ok := strings.CutPrefix(field, "dockerfile.files.")
+	if !ok {
+		return false
+	}
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	name = strings.ToLower(name)
+	return strings.HasPrefix(name, "dockerfile") || strings.HasPrefix(name, "containerfile") || strings.HasSuffix(name, ".dockerfile")
+}
+
+// scanBundleDockerfileEnv looks for ENV NAME value credentials in a
+// Dockerfile, reading each instruction with its backslash continuation lines
+// joined, so ENV \ on one line and API_TOKEN value on the next is found. A
+// finding carries the instruction's first line; one already in found (same
+// asset, field and line) is not repeated. It returns at most limit findings
+// (0: no limit) and stops when ctx ends.
+func scanBundleDockerfileEnv(ctx context.Context, ref BundleItemRef, field, text string, found []BundleSecretFinding, limit int) []BundleSecretFinding {
+	text = bundleSecretPlaceholder.ReplaceAllString(text, "")
+	multiline := strings.Contains(text, "\n")
+	seen := map[int]bool{}
+	for _, f := range found {
+		if f.AssetType == ref.Type && f.AssetID == ref.ID && f.Field == field {
+			seen[f.Line] = true
+		}
+	}
+	var out []BundleSecretFinding
+	lines := strings.Split(text, "\n")
+	for i := 0; i < len(lines); i++ {
+		if ctx.Err() != nil || (limit > 0 && len(out) >= limit) {
+			break
+		}
+		start := i
+		var logical strings.Builder
+		for {
+			line := strings.TrimRight(lines[i], " \t\r")
+			trimmed := strings.TrimSpace(line)
+			cont := strings.HasSuffix(line, "\\")
+			switch {
+			case cont:
+				logical.WriteString(strings.TrimSuffix(line, "\\"))
+				logical.WriteByte(' ')
+			case i > start && (trimmed == "" || strings.HasPrefix(trimmed, "#")):
+				// Docker drops comment and empty lines inside a continued
+				// instruction.
+			default:
+				logical.WriteString(line)
+			}
+			if !(cont || (i > start && (trimmed == "" || strings.HasPrefix(trimmed, "#")))) || i+1 >= len(lines) {
+				break
+			}
+			i++
+		}
+		if !bundleScanMatch(bundleDockerfileEnvSecret, bundleDockerfileEnvSecret.re.FindStringSubmatch(logical.String())) {
+			continue
+		}
+		line := 0
+		if multiline {
+			line = start + 1
+		}
+		if seen[line] {
+			continue
+		}
+		seen[line] = true
+		out = append(out, BundleSecretFinding{AssetType: ref.Type, AssetID: ref.ID, Field: field, Line: line, Kind: bundleDockerfileEnvSecret.kind})
+	}
+	return out
+}
 
 func scanBundleText(ref BundleItemRef, field, text string) []BundleSecretFinding {
 	return scanBundleTextLimit(context.Background(), ref, field, text, 0)

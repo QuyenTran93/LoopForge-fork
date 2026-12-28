@@ -294,3 +294,54 @@ func TestPlanBundleImportSandboxUnavailableChoiceBlocksBundledLOOP(t *testing.T)
 		t.Fatalf("item = %+v", item)
 	}
 }
+
+// F12/F13: the Dockerfile ENV scan joins continuation lines, catches
+// SECRET_KEY= style names, and only runs on Dockerfiles with credential names.
+func TestBundleDockerfileEnvSecretScan(t *testing.T) {
+	sandbox := func(content string, files map[string]string) Bundle {
+		var b Bundle
+		b.Assets.Sandboxes = []SandboxProfile{{ID: "sb", Driver: SandboxDriverDocker,
+			Dockerfile: &SandboxDockerfile{Content: content, Files: files}}}
+		return b
+	}
+	secret := []struct{ name, content string }{
+		{"key suffix", "FROM alpine\nENV SECRET_KEY=9f8e7d6c5b4a3210\n"},
+		{"key suffix colon", "FROM alpine\nRUN echo 'secret_key: 9f8e7d6c5b4a3210'\n"},
+		{"space form", "FROM alpine\nENV API_TOKEN 9f8e7d6c5b4a3210\n"},
+		{"space form key suffix", "FROM alpine\nENV DJANGO_SECRET_KEY 9f8e7d6c5b4a3210\n"},
+		{"continued name and value", "FROM alpine\nENV \\\n    API_TOKEN \\\n    9f8e7d6c5b4a3210\n"},
+		{"continued with comment", "FROM alpine\nENV \\\n# the token\n  DB_PASSWORD 9f8e7d6c5b4a3210\n"},
+		{"continued key=value", "FROM alpine\nENV A=1 \\\n    SECRET_KEY=9f8e7d6c5b4a3210\n"},
+	}
+	for _, c := range secret {
+		got := ScanBundleSecrets(sandbox(c.content, nil), nil)
+		if len(got) != 1 || got[0].Field != "dockerfile.content" || got[0].Line < 2 {
+			t.Fatalf("%s: findings = %+v, want one on dockerfile.content", c.name, got)
+		}
+	}
+	if got := ScanBundleSecrets(sandbox("FROM alpine\n", map[string]string{"docker/Dockerfile.dev": "FROM alpine\nENV \\\n API_TOKEN 9f8e7d6c5b4a3210\n"}), nil); len(got) != 1 || got[0].Line != 2 {
+		t.Fatalf("build-context Dockerfile: findings = %+v, want one on line 2", got)
+	}
+	clean := []string{
+		"FROM alpine\nENV PASSWORD_MIN_LENGTH 12345678\n",
+		"FROM alpine\nENV TOKEN_TTL_SECONDS 86400000\n",
+		"FROM alpine\nARG API_TOKEN\nENV API_TOKEN $API_TOKEN\n",
+		"FROM alpine\nENV \\\n  API_TOKEN \\\n  ${API_TOKEN}\n",
+		"FROM alpine\nRUN echo API_TOKEN 9f8e7d6c5b4a3210\n",
+	}
+	for _, content := range clean {
+		if got := ScanBundleSecrets(sandbox(content, nil), nil); len(got) != 0 {
+			t.Fatalf("%q: findings = %+v, want none", content, got)
+		}
+	}
+	// Outside a Dockerfile, "ENV NAME value" is prose: a rule or a
+	// non-Dockerfile build-context file is not blocked by it.
+	var rule Bundle
+	rule.Assets.Rules = []RuleDefinition{{ID: "r1", Content: "Example:\nENV API_TOKEN 9f8e7d6c5b4a3210\n"}}
+	if got := ScanBundleSecrets(rule, nil); len(got) != 0 {
+		t.Fatalf("rule text: findings = %+v, want none", got)
+	}
+	if got := ScanBundleSecrets(sandbox("FROM alpine\n", map[string]string{"README.md": "ENV API_TOKEN 9f8e7d6c5b4a3210\n"}), nil); len(got) != 0 {
+		t.Fatalf("README in build context: findings = %+v, want none", got)
+	}
+}

@@ -3331,8 +3331,10 @@ paths:
         see it (the platform default sandbox never travels); a sandbox can
         also be selected directly (type sandbox). A docker sandbox carries
         its Dockerfile and build-context files (at most 1 MiB each, 8 MiB per
-        sandbox; literal secrets in them, including Docker's legacy
-        "ENV NAME value" form, fail with 422 bundle_secret_detected). Every
+        sandbox; literal secrets in them, including, in a Dockerfile,
+        Docker's legacy "ENV NAME value" form across continuation lines
+        when NAME ends with a credential word, fail with 422
+        bundle_secret_detected). Every
         non-empty sandbox environment value that is not a ${secret:NAME}
         reference becomes a ${bundle-secret:<ref>} placeholder listed in
         manifest.secrets; empty values and ${secret:NAME} references are

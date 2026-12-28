@@ -526,8 +526,8 @@ func scanBundleDockerfileEnv(ctx context.Context, ref BundleItemRef, field, text
 		// NAME=\ on the next line is found too; the line-by-line scan only
 		// sees NAME= with nothing after it.
 		joined := logical.String()
-		if !bundleScanMatchAny(bundleDockerfileEnvSecret, bundleDockerfileEnvSecret.re.FindAllStringSubmatch(joined, -1)) &&
-			!bundleScanMatchAny(bundleCredentialAssignment, bundleCredentialAssignment.re.FindAllStringSubmatch(joined, -1)) {
+		if !bundleScanTextMatch(bundleDockerfileEnvSecret, joined) &&
+			!bundleScanTextMatch(bundleCredentialAssignment, joined) {
 			continue
 		}
 		line := 0
@@ -603,7 +603,7 @@ func bundleScanLine(ctx context.Context, line string) (kind string, cancelled bo
 	long := len(line) > bundleScanLongLine
 	for _, p := range bundleSecretPatterns {
 		if !long {
-			if bundleScanMatchAny(p, p.re.FindAllStringSubmatch(line, -1)) {
+			if bundleScanTextMatch(p, line) {
 				return p.kind, false
 			}
 			continue
@@ -621,7 +621,7 @@ func bundleScanLine(ctx context.Context, line string) (kind string, cancelled bo
 			if loc == nil {
 				break
 			}
-			if bundleScanMatch(p, bundleScanSubmatches(rest, loc)) {
+			if bundleScanMatchAt(p, rest, loc) {
 				return p.kind, false
 			}
 			next := loc[1]
@@ -634,11 +634,11 @@ func bundleScanLine(ctx context.Context, line string) (kind string, cancelled bo
 	return "", false
 }
 
-// bundleScanMatchAny reports whether any of the matches (each the submatches
-// of one match of p) is a literal credential.
-func bundleScanMatchAny(p bundleSecretPattern, matches [][]string) bool {
-	for _, m := range matches {
-		if bundleScanMatch(p, m) {
+// bundleScanTextMatch reports whether any match of p in text is a literal
+// credential.
+func bundleScanTextMatch(p bundleSecretPattern, text string) bool {
+	for _, loc := range p.re.FindAllStringSubmatchIndex(text, -1) {
+		if bundleScanMatchAt(p, text, loc) {
 			return true
 		}
 	}
@@ -685,38 +685,52 @@ func (r *bundleScanReader) ReadRune() (rune, int, error) {
 	return c, size, err
 }
 
-// bundleScanMatch reports whether the submatches m of pattern p (nil: no
-// match) are a literal credential.
-func bundleScanMatch(p bundleSecretPattern, m []string) bool {
+// bundleScanMatchAt reports whether the match of p at loc (the indexes of
+// FindStringSubmatchIndex on text; nil: no match) is a literal credential.
+func bundleScanMatchAt(p bundleSecretPattern, text string, loc []int) bool {
+	m := bundleScanSubmatches(text, loc)
 	switch {
 	case m == nil:
 		return false
-	case p.kind == "credential-assignment" && bundleEmptyAssignment(m):
+	case p.kind == "credential-assignment" && bundleEmptyAssignment(m, text[loc[2]:]):
 		// NAME= followed by whitespace is an empty value (Docker ENV/ARG,
 		// shell): what follows is the next NAME=value, not this one's value.
-		// That next assignment is checked on its own.
-		return bundleScanMatchAny(bundleCredentialAssignment, bundleCredentialAssignment.re.FindAllStringSubmatch(m[1], -1))
+		// The rest of the text from there is checked on its own, so a
+		// credential in that next assignment (quoted or not) is still found.
+		return bundleScanTextMatch(bundleCredentialAssignment, text[loc[2]:])
 	case p.kind == "credential-assignment" && !strings.ContainsAny(m[1], "0123456789"):
 		return false // "token: required" style prose, not a literal value
 	case p.kind == "url-credentials" && strings.HasPrefix(m[1], "${"):
-		return false // ${secret:NAME} reference
+		return false // a ${VAR} reference, not a literal password
 	}
 	return true
 }
 
-// bundleAssignmentName matches a value that is itself NAME=..., an
-// environment-style assignment.
-var bundleAssignmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.\-]*=`)
+// bundleAssignmentName matches a value that is itself NAME=value, an
+// environment-style assignment with a non-empty value. A value whose first
+// = is followed by another = or ends the token (padded base64 such as
+// dGVzdA== or YWJjZA=) is not one: it is a literal value.
+var bundleAssignmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.\-]*=[^=\s]`)
 
 // bundleEmptyAssignment reports whether the credential-assignment match m
-// is NAME= with whitespace after the = and a value that is another
-// NAME=...: ENV API_TOKEN= OTHER=value sets API_TOKEN to "" and OTHER to
-// value, so the captured text is not API_TOKEN's value.
-func bundleEmptyAssignment(m []string) bool {
-	if len(m) < 2 || !bundleAssignmentName.MatchString(m[1]) {
+// is NAME= (the = right after the name, whitespace after it) with a value
+// that is another NAME=value (checked on rest, the text from the start of
+// the captured value, which may stop before a quoted value): ENV API_TOKEN= OTHER=value sets API_TOKEN to
+// "" and OTHER to value, so the captured text is not API_TOKEN's value.
+// KEY = value (whitespace before the =) is a plain assignment of value.
+func bundleEmptyAssignment(m []string, rest string) bool {
+	if len(m) < 2 || !bundleAssignmentName.MatchString(rest) {
 		return false
 	}
 	prefix := strings.TrimRight(strings.TrimSuffix(m[0], m[1]), `"'`)
 	trimmed := strings.TrimRight(prefix, " \t\r\n")
-	return trimmed != prefix && strings.HasSuffix(trimmed, "=")
+	if trimmed == prefix || !strings.HasSuffix(trimmed, "=") {
+		return false
+	}
+	name := strings.TrimSuffix(trimmed, "=")
+	if name == "" {
+		return false
+	}
+	c := name[len(name)-1]
+	return c == '_' || c == '.' || c == '-' || ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
 }

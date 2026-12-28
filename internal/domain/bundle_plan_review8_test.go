@@ -29,7 +29,7 @@ func TestScanBundleTextLongLineMatchesWholeLine(t *testing.T) {
 	for _, c := range cases {
 		want := ""
 		for _, p := range bundleSecretPatterns {
-			if bundleScanMatchAny(p, p.re.FindAllStringSubmatch(c.line, -1)) {
+			if bundleScanTextMatch(p, c.line) {
 				want = p.kind
 				break
 			}

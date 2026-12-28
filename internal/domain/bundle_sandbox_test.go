@@ -329,6 +329,12 @@ func TestBundleDockerfileEnvSecretScan(t *testing.T) {
 		// the next assignment.
 		{"empty token then literal password", "FROM alpine\nENV API_TOKEN= \\\n    DB_PASSWORD=9f8e7d6c5b4a3210\n"},
 		{"empty token then literal password on one line", "FROM alpine\nENV API_TOKEN= DB_PASSWORD=9f8e7d6c5b4a3210\n"},
+		// Review 4d816afc F20: a quoted credential after an empty NAME= on
+		// the same line.
+		{"empty token then quoted password", "FROM alpine\nENV API_TOKEN= DB_PASSWORD=\"9f8e7d6c5b4a3210\"\n"},
+		{"empty token then single-quoted password", "FROM alpine\nENV API_TOKEN= DB_PASSWORD='9f8e7d6c5b4a3210'\n"},
+		// Review 4d816afc F19: a padded base64 value is not an empty NAME=.
+		{"spaced base64 key", "FROM alpine\nRUN echo API_KEY = c2VjcmV0MTIzNDU2Nzg5MA==\n"},
 	}
 	for _, c := range secret {
 		got := ScanBundleSecrets(sandbox(c.content, nil), nil)
@@ -357,6 +363,22 @@ func TestBundleDockerfileEnvSecretScan(t *testing.T) {
 	for _, content := range clean {
 		if got := ScanBundleSecrets(sandbox(content, nil), nil); len(got) != 0 {
 			t.Fatalf("%q: findings = %+v, want none", content, got)
+		}
+	}
+	// Review 4d816afc F19: KEY = <padded base64> in a rule or any text is a
+	// literal value, not an empty assignment followed by another one.
+	for _, content := range []string{
+		"API_KEY = c2VjcmV0MTIzNDU2Nzg5MA==",
+		"API_KEY = YWJjZGVmZ2gxMjM0NTY3=",
+		"secret_token: dGVzdHNlY3JldDEyMw==",
+		"API_KEY= dGVzdHNlY3JldDEyMw==",
+		"API_KEY= YWJjZGVmZ2gxMjM0NTY3=",
+		"API_TOKEN= OTHER=\"x\" DB_PASSWORD=\"9f8e7d6c5b4a3210\"",
+	} {
+		var b Bundle
+		b.Assets.Rules = []RuleDefinition{{ID: "r1", Content: "Example:\n" + content + "\n"}}
+		if got := ScanBundleSecrets(b, nil); len(got) != 1 || got[0].Line != 2 {
+			t.Fatalf("rule %q: findings = %+v, want one on line 2", content, got)
 		}
 	}
 	// Outside a Dockerfile, "ENV NAME value" is prose: a rule or a

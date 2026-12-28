@@ -421,14 +421,19 @@ const conflictPlan = {
   assert.match(t.q('tr[data-bundle-item="agent/dev"] .bundle-import-target').textContent, /my-dev-copy/);
   // IME: no preview while composing; the finished word is sent.
   const sentBeforeIme = t.calls.api.length;
-  t.form().dispatchEvent(new t.dom.Event('compositionstart', { bubbles: true }));
-  t.form().oncompositionstart?.({ target: input });
+  // F4 (review): composition handlers are listeners, not on* properties
+  // (browsers have no oncomposition* properties).
+  assert.equal(t.form().oncompositionstart, undefined);
+  assert.equal(t.form().oncompositionend, undefined);
+  input.dispatchEvent(new t.dom.Event('compositionstart', { bubbles: true }));
+  assert.equal(t.s().composing, true, 'compositionstart listener ran');
   const composing = new t.dom.Event('input', { bubbles: true }); composing.isComposing = true;
   input.value = 'my-dev-cop'; input.dispatchEvent(composing);
   await t.flush(300);
   assert.equal(t.calls.api.length, sentBeforeIme, 'no preview mid-composition');
   t.queue.push(conflictPlan);
-  t.form().oncompositionend({ target: input });
+  input.dispatchEvent(new t.dom.Event('compositionend', { bubbles: true }));
+  assert.equal(t.s().composing, false, 'compositionend listener ran');
   await t.flush(300);
   assert.equal(t.lastBody().json.decisions['agent/dev'].newId, 'my-dev-cop');
   // Closing restores the background and the opener's focus.
@@ -456,6 +461,101 @@ const conflictPlan = {
   await t.flush(0);
   assert.equal(t.calls.api.filter(c => c.url === '/api/bundles/import').length, 2, 'retry re-sends the import');
   assert.equal(t.s(), null);
+
+  // F1 (review): a preview answer for an older file or older choices never
+  // replaces the plan of the current ones.
+  t = setup({ lang: 'en' });
+  t.w.openBundleImportWizard({ defaultType: 'agent' });
+  await t.w.bundleImportReadFile(t.file());
+  let releaseOldFile;
+  t.queue.push(() => new Promise(resolve => { releaseOldFile = () => resolve(conflictPlan); }));
+  t.q('[data-bundle-import-next]').click();
+  await t.flush(0);
+  assert.equal(t.s().loading, true, 'first preview in flight');
+  await t.w.bundleImportReadFile(t.file(RAW.replace('"Dev"', '"Dev 2"'), 'second.json'));
+  assert.equal(t.s().loading, false, 'new file: no preview pending');
+  releaseOldFile();
+  await t.flush(0);
+  assert.equal(t.s().plan, null, 'answer for the old file dropped');
+  assert.equal(t.s().fileName, 'second.json');
+  // Choices changed while a preview is in flight: only the latest lands.
+  t.s().step = 'target';
+  let releaseOldChoice;
+  t.queue.push(() => new Promise(resolve => { releaseOldChoice = () => resolve(conflictPlan); }));
+  await t.w.scheduleBundleImportPreview(0);
+  await t.flush(0);
+  t.w.bundleImportFieldChange(Object.assign(t.q('[name="bundleShared"]'), { checked: true }));
+  const latestPlan = { ...conflictPlan, ok: true, items: [conflictPlan.items[2]] };
+  releaseOldChoice();
+  await t.flush(0);
+  assert.equal(t.s().plan, null, 'answer for the old choices dropped while the new one waits');
+  t.queue.push(latestPlan);
+  await t.flush(300);
+  await t.flush(0);
+  assert.equal(t.s().plan.ok, true, 'the latest preview applied');
+  assert.equal(t.lastBody().json.target.shared, true);
+
+  // F2 (review): changing the destination project drops conflict decisions.
+  t = setup({ lang: 'en' });
+  t.w.openBundleImportWizard({ defaultType: 'agent' });
+  await t.w.bundleImportReadFile(t.file());
+  t.queue.push(conflictPlan);
+  t.q('[data-bundle-import-next]').click();
+  await t.flush(0);
+  t.q('[data-bundle-import-next]').click();
+  await t.flush(0);
+  t.queue.push(conflictPlan);
+  t.change(t.q('tr[data-bundle-item="agent/dev"] [data-bundle-decision]'), 'overwrite');
+  await t.flush(300);
+  assert.deepEqual(t.lastBody().json.decisions, { 'agent/dev': { action: 'overwrite' } });
+  t.q('[data-bundle-import-prev]').click();
+  await t.flush(0);
+  t.queue.push({ ...conflictPlan, ok: true, items: [conflictPlan.items[0], { ...conflictPlan.items[1], status: 'create' }, conflictPlan.items[2]] });
+  t.change(t.q('#bundleImportProject'), 'p2');
+  assert.equal(Object.keys(t.s().decisions).length, 0, 'decisions cleared');
+  assert.equal(Object.keys(t.s().decidable).length, 0, 'conflict selectors cleared');
+  await t.flush(300);
+  assert.equal(t.lastBody().json.target.projectId, 'p2');
+  assert.equal(t.lastBody().json.decisions, undefined, 'no decision for another project sent');
+
+  // F3 (review): a rejectedReq secret / new ID / target keeps the file.
+  for (const [reason, step] of [
+    ['the value of secret "mcp/gh#token" exceeds 65536 bytes', 'commit'],
+    ['the newId of decision "agent/dev" exceeds 128 bytes', 'preview'],
+    ['target.mcpScope must be project or personal', 'preview'],
+  ]) {
+    t = setup({ lang: 'en' });
+    t.w.openBundleImportWizard({ defaultType: 'mcp' });
+    await t.w.bundleImportReadFile(t.file());
+    const rejectedReq = Object.assign(new Error(reason), { code: 'bundle_invalid_request', status: 400, body: {} });
+    if (step === 'preview') {
+      t.queue.push(rejectedReq);
+      t.q('[data-bundle-import-next]').click();
+      await t.flush(0);
+      assert.equal(t.s().step, 'target', reason);
+    } else {
+      t.queue.push({ ...conflictPlan, ok: true, items: [conflictPlan.items[2]] });
+      t.q('[data-bundle-import-next]').click();
+      await t.flush(0);
+      t.q('[data-bundle-import-next]').click();
+      t.q('[data-bundle-import-next]').click();
+      t.queue.push(rejectedReq);
+      await t.w.bundleImportCommit();
+      assert.equal(t.s().step, 'confirm', reason);
+    }
+    assert.equal(t.s().text.length > 0, true, `file kept: ${reason}`);
+    assert.equal(t.s().fileError, '');
+    assert.equal(t.q('.bundle-import-alert span').textContent, `The import request was rejected: ${reason}`);
+  }
+  // A bundle_invalid_request about the file itself still asks for a new file.
+  t = setup({ lang: 'en' });
+  t.w.openBundleImportWizard({ defaultType: 'mcp' });
+  await t.w.bundleImportReadFile(t.file());
+  t.queue.push(Object.assign(new Error('invalid bundle: unexpected end of JSON input'), { code: 'bundle_invalid_request', status: 400, body: {} }));
+  t.q('[data-bundle-import-next]').click();
+  await t.flush(0);
+  assert.equal(t.s().step, 'file');
+  assert.equal(t.q('#bundleImportFileError').textContent, 'main.loopforge-bundle.json — The bundle is not valid: invalid bundle: unexpected end of JSON input');
 
   console.log('bundles import ok');
 })().catch(err => { console.error(err); process.exit(1); });

@@ -166,6 +166,15 @@ const BUNDLE_IMPORT_STEPS=['file','target','preview','secrets','confirm'];
 // Codes that mean the file itself cannot be used: the wizard goes back to
 // the file step and shows the message under the picker.
 const BUNDLE_IMPORT_FILE_ERRORS=new Set(['bundle_format_unsupported','bundle_checksum_mismatch','bundle_asset_checksum_mismatch','bundle_too_large','bundle_limit_exceeded','bundle_invalid_request']);
+// bundle_invalid_request also covers the choices sent with the file (target,
+// decisions, new IDs, secrets, the request body): those keep the file and are
+// shown on the current step instead.
+const BUNDLE_IMPORT_REQUEST_REASON=/^(target\.|decision |decisions and secrets |the (action|newId) of decision |secret ref |the value of secret |invalid request body)/;
+function bundleImportIsFileError(err){
+  if(err?.status===413)return true;
+  if(!BUNDLE_IMPORT_FILE_ERRORS.has(err?.code))return false;
+  return !(err.code==='bundle_invalid_request'&&BUNDLE_IMPORT_REQUEST_REASON.test(String(err.message||'')));
+}
 const BUNDLE_AUTO_SANDBOX='__auto__';
 let bundleImport=null;
 
@@ -208,7 +217,9 @@ function bundleImportErrorMessage(err,{preview=false}={}){
     case 'bundle_asset_checksum_mismatch':return lfT('资产包校验和不匹配：文件在导出后被修改或已损坏。请重新导出原始资产包。','The bundle checksum does not match: the file was changed or damaged after export. Export the original bundle again.','Checksum của gói không khớp: tệp đã bị sửa hoặc hỏng sau khi xuất. Hãy xuất lại gói gốc.');
     case 'bundle_too_large':return lfT('资产包超过 64 MiB 上限，无法导入。','The bundle exceeds the 64 MiB limit and cannot be imported.','Gói vượt quá giới hạn 64 MiB nên không thể nhập.');
     case 'bundle_limit_exceeded':return lfT(`超出导入限制：${msg}`,`Over an import limit: ${msg}`,`Vượt giới hạn nhập: ${msg}`);
-    case 'bundle_invalid_request':return lfT(`资产包无效：${msg}`,`The bundle is not valid: ${msg}`,`Gói không hợp lệ: ${msg}`);
+    case 'bundle_invalid_request':
+      if(!bundleImportIsFileError(err))return lfT(`导入请求被拒绝：${msg}`,`The import request was rejected: ${msg}`,`Yêu cầu nhập bị từ chối: ${msg}`);
+      return lfT(`资产包无效：${msg}`,`The bundle is not valid: ${msg}`,`Gói không hợp lệ: ${msg}`);
     case 'bundle_forbidden':return lfT('你没有目标项目的写权限。请选择其他项目。','You cannot write to the destination project. Choose another project.','Bạn không có quyền ghi vào dự án đích. Hãy chọn dự án khác.');
     case 'bundle_import_blocked':return lfT('还有未处理的冲突、缺少的依赖或无权限的资产，请在预览中处理后再导入。','Some assets still have unresolved conflicts, missing dependencies or no permission. Resolve them in the preview, then import.','Vẫn còn mục trùng chưa xử lý, phụ thuộc bị thiếu hoặc không có quyền. Hãy xử lý ở bước xem trước rồi nhập lại.');
     case 'bundle_import_invalid':return lfT(`有资产未通过保存校验，未写入任何资产：${msg}`,`An asset failed validation; nothing was imported: ${msg}`,`Một tài sản không qua kiểm tra khi lưu; chưa có gì được nhập: ${msg}`);
@@ -369,9 +380,13 @@ function bindBundleImportShell(form){
   form.oninput=event=>{if(!event.isComposing&&event.target.matches?.('[data-bundle-rename],[data-bundle-secret]'))bundleImportFieldChange(event.target)};
   // IME (e.g. Vietnamese Telex): no preview while a word is being composed;
   // the finished word is handled on compositionend.
-  form.oncompositionstart=()=>{if(bundleImport)bundleImport.composing=true};
-  form.oncompositionend=event=>{if(!bundleImport)return;bundleImport.composing=false;if(event.target.matches?.('[data-bundle-rename],[data-bundle-secret]'))bundleImportFieldChange(event.target)};
+  // Composition events have no on* properties in browsers, so they need
+  // listeners; the named handlers are added once however often this runs.
+  form.addEventListener('compositionstart',bundleImportCompositionStart);
+  form.addEventListener('compositionend',bundleImportCompositionEnd);
 }
+function bundleImportCompositionStart(){if(bundleImport)bundleImport.composing=true}
+function bundleImportCompositionEnd(event){if(!bundleImport)return;bundleImport.composing=false;if(event.target?.matches?.('[data-bundle-rename],[data-bundle-secret]'))bundleImportFieldChange(event.target)}
 function bundleImportTrapFocus(event,form){
   if(event.key!=='Tab')return;
   const items=bundleImportFocusables(form);
@@ -399,6 +414,8 @@ async function closeBundleImportWizard({force=false}={}){
 
 async function bundleImportReadFile(file){
   const s=bundleImport;if(!s||!file)return;
+  // A preview still running or waiting is for the previous file.
+  bundleImportCancelPreview(s);
   s.fileError='';s.text='';s.parsed=null;s.plan=null;s.error=null;s.decisions={};s.decidable={};s.secrets={};
   s.fileName=file.name||'';
   if(file.size>BUNDLE_IMPORT_MAX_BYTES){
@@ -407,9 +424,11 @@ async function bundleImportReadFile(file){
     return renderBundleImport();
   }
   let text='';
+  const readSeq=s.seq;
   try{text=typeof file.text==='function'?await file.text():await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result||''));r.onerror=()=>reject(r.error);r.readAsText(file)})}
-  catch{s.fileError=lfT('无法读取该文件。','The file could not be read.','Không đọc được tệp.');s.focusStep=true;return renderBundleImport()}
-  if(bundleImport!==s)return;
+  catch{if(bundleImport!==s||readSeq!==s.seq)return;s.fileError=lfT('无法读取该文件。','The file could not be read.','Không đọc được tệp.');s.focusStep=true;return renderBundleImport()}
+  // A file chosen after this one, or a closed wizard, wins.
+  if(bundleImport!==s||readSeq!==s.seq)return;
   text=text.replace(/^\uFEFF/,'');
   let parsed=null;
   try{parsed=JSON.parse(text)}catch{}
@@ -458,9 +477,16 @@ function bundleImportRequestBody({secrets=false}={}){
   const tail=JSON.stringify(rest).slice(1);
   return `{"bundle":${bundleImport.text},${tail}`;
 }
+// Drops the waiting preview and makes any answer still in flight stale.
+function bundleImportCancelPreview(s){
+  clearTimeout(s.timer);s.timer=null;
+  s.seq++;
+  s.loading=false;
+}
 function scheduleBundleImportPreview(delay=BUNDLE_IMPORT_PREVIEW_DELAY){
   const s=bundleImport;if(!s?.text)return;
-  clearTimeout(s.timer);
+  // The choices changed: an answer for the old ones must not land.
+  bundleImportCancelPreview(s);
   s.loading=true;
   renderBundleImportProgress();
   s.timer=setTimeout(()=>bundleImportPreview(),delay);
@@ -481,7 +507,7 @@ async function bundleImportPreview(){
   }catch(err){
     if(bundleImport!==s||seq!==s.seq)return null;
     s.loading=false;
-    if(BUNDLE_IMPORT_FILE_ERRORS.has(err.code)||err.status===413){
+    if(bundleImportIsFileError(err)){
       s.fileError=bundleImportErrorMessage(err);s.text='';s.parsed=null;s.plan=null;s.step='file';s.error=null;s.focusStep=true;
     }else s.error=err;
     renderBundleImport();
@@ -528,10 +554,17 @@ async function bundleImportGo(delta){
   if(s.step==='target'&&!s.plan&&!s.loading)scheduleBundleImportPreview(0);
   renderBundleImport();
 }
+// Conflicts depend on the destination: decisions made for another project
+// (overwrite, rename) are dropped so the new preview starts clean.
+function bundleImportSetProject(projectId){
+  const s=bundleImport;
+  if(projectId!==s.target.projectId){s.decisions={};s.decidable={};s.focusKey=null;s.plan=null}
+  s.target.projectId=projectId;s.target.sandbox=BUNDLE_AUTO_SANDBOX;
+}
 function bundleImportFieldChange(el){
   const s=bundleImport;if(!s||!el)return;
   if(el.id==='bundleImportFile')return;
-  if(el.name==='bundleProject'){s.target.projectId=el.value;s.target.sandbox=BUNDLE_AUTO_SANDBOX;renderBundleImport();return scheduleBundleImportPreview()}
+  if(el.name==='bundleProject'){bundleImportSetProject(el.value);renderBundleImport();return scheduleBundleImportPreview()}
   if(el.name==='bundleShared'){s.target.shared=!!el.checked;return scheduleBundleImportPreview()}
   if(el.name==='bundleMcpScope'){s.target.mcpScope=el.value;return scheduleBundleImportPreview()}
   if(el.name==='bundleSandbox'){s.target.sandbox=el.value;return scheduleBundleImportPreview()}
@@ -554,7 +587,7 @@ function bundleImportFieldChange(el){
     if(err){err.hidden=!empty;err.textContent=empty?lfT('请输入新 ID','Enter a new ID','Hãy nhập ID mới'):''}
     // The stale "→ old-id" target no longer applies to an empty ID.
     const row=el.closest?.('tr');row?.querySelector('.bundle-import-target')?.toggleAttribute?.('hidden',empty);
-    if(empty){clearTimeout(s.timer);s.loading=false;s.plan&&(s.plan.ok=false);renderBundleImportProgress();return}
+    if(empty){bundleImportCancelPreview(s);s.plan&&(s.plan.ok=false);renderBundleImportProgress();return}
     return scheduleBundleImportPreview();
   }
   if(el.dataset?.bundleSecret!=null){
@@ -656,7 +689,7 @@ function renderBundleImportTarget(form){
   // current (or first writable) project so the shown choice is the sent one.
   if(!projects.some(p=>p.id===s.target.projectId)){
     const fallback=projects.some(p=>p.id===state.projectFilter)?state.projectFilter:(projects[0]?.id||'');
-    if(fallback!==s.target.projectId){s.target.projectId=fallback;s.target.sandbox=BUNDLE_AUTO_SANDBOX;if(fallback)scheduleBundleImportPreview(0)}
+    if(fallback!==s.target.projectId){bundleImportSetProject(fallback);if(fallback)scheduleBundleImportPreview(0)}
   }
   const projectOptions=projects.map(p=>`<option value="${escapeHTML(p.id)}" data-i18n-skip${p.id===s.target.projectId?' selected':''}>${escapeHTML(p.name||p.id)}</option>`).join('');
   const sandboxes=bundleImportSandboxes(s.target.projectId);
@@ -848,7 +881,7 @@ async function bundleImportCommit(){
       bundleImportApplyPlan(err.body.plan);
       s.step='preview';s.focusStep=true;
       toast(bundleImportErrorMessage(err),'err',BUNDLE_ERROR_TOAST_MS);
-    }else if(BUNDLE_IMPORT_FILE_ERRORS.has(err.code)||err.status===413){
+    }else if(bundleImportIsFileError(err)){
       s.fileError=bundleImportErrorMessage(err);s.text='';s.parsed=null;s.plan=null;s.step='file';s.focusStep=true;
     }else{s.error=err;s.errorFrom='commit'}
     renderBundleImport();

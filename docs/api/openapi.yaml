@@ -6375,7 +6375,7 @@ components:
                 type: object
                 required: [ref, assetType, assetId, field, name]
                 properties:
-                  ref: {type: string, description: "<mcpKey>.<headers|environment>.<NAME> (sandbox: <sandboxId>.environment.<NAME>)"}
+                  ref: {type: string, description: "<mcpKey>.<headers|environment>.<NAME> (sandbox: sandbox.<sandboxId>.environment.<NAME>)"}
                   assetType: {type: string, enum: [mcp, sandbox]}
                   assetId: {type: string}
                   field: {type: string, enum: [headers, environment]}
@@ -6417,8 +6417,9 @@ components:
             projectId: {type: string, description: Target project; required unless the bundle has only MCP servers imported with mcpScope personal}
             shared: {type: boolean, description: "Share every imported role, rule, skill and LOOP (existing sharing rules apply)"}
             mcpScope: {type: string, enum: [project, personal], default: project, description: personal applies to MCP servers only}
-            sandboxProfileId: {type: string, description: "Sandbox profile visible in the target project for imported LOOPs; needed (or autoSelectSandbox) unless the LOOPs' sandbox is in the bundle, and wins over it when given"}
+            sandboxProfileId: {type: string, description: "Sandbox profile visible in the target project for imported LOOPs; needed (or autoSelectSandbox) unless the LOOPs' sandbox is in the bundle, and wins over it when given (unless keepBundledSandbox). A chosen profile that is not available blocks every imported LOOP, also one whose sandbox is in the bundle"}
             autoSelectSandbox: {type: boolean, description: Imported LOOPs pick a sandbox per run}
+            keepBundledSandbox: {type: boolean, default: false, description: "LOOPs whose sandbox is in the bundle keep it; sandboxProfileId / autoSelectSandbox then only apply to the other LOOPs (a bundle mixing LOOPs with and without a bundled sandbox)"}
         decisions:
           type: object
           description: "Keyed by <type>/<bundle id> (MCP: <mcp>/<key>)"

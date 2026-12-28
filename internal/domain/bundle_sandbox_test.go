@@ -58,10 +58,10 @@ func TestSanitizeSandboxForBundle(t *testing.T) {
 	if got.ID != "sb" || got.ProjectID != "" || got.Shared || got.DockerfileID != "" || got.Dockerfile.Content != "FROM alpine" || got.Dockerfile.Files["a.sh"] != "echo" {
 		t.Fatalf("docker = %+v", got)
 	}
-	if got.Environment["PATH"] != BundleSecretPlaceholder("sb.environment.PATH") || got.Environment["REF"] != "${secret:TOKEN}" || got.Environment["EMPTY"] != "" {
+	if got.Environment["PATH"] != BundleSecretPlaceholder("sandbox.sb.environment.PATH") || got.Environment["REF"] != "${secret:TOKEN}" || got.Environment["EMPTY"] != "" {
 		t.Fatalf("environment = %+v", got.Environment)
 	}
-	if len(secrets) != 1 || secrets[0] != (BundleSecretRef{Ref: "sb.environment.PATH", AssetType: BundleAssetSandbox, AssetID: "sb", Field: "environment", Name: "PATH"}) {
+	if len(secrets) != 1 || secrets[0] != (BundleSecretRef{Ref: "sandbox.sb.environment.PATH", AssetType: BundleAssetSandbox, AssetID: "sb", Field: "environment", Name: "PATH"}) {
 		t.Fatalf("secrets = %+v", secrets)
 	}
 	if len(reqs) != 2 || reqs[0].Kind != BundleRequirementSandbox || reqs[0].AssetType != BundleAssetSandbox {
@@ -103,7 +103,7 @@ func TestPlanBundleImportSandboxRemapsLOOP(t *testing.T) {
 	state := planTestState()
 	state.SandboxProfileID, state.SandboxError = "", "choose a sandbox"
 	decisions := map[string]BundleImportDecision{"sandbox/sb": {Action: BundleActionRename, NewID: "sb-2"}}
-	plan := PlanBundleImport(b, state, decisions, map[string]string{"sb.environment.K": "target"})
+	plan := PlanBundleImport(b, state, decisions, map[string]string{"sandbox.sb.environment.K": "target"})
 	if planItem(t, plan, BundleAssetWorkflow, "wf").Status != BundleImportCreate || planItem(t, plan, BundleAssetSandbox, "sb").Status != BundleImportRename {
 		t.Fatalf("items = %+v", plan.Items)
 	}
@@ -204,5 +204,93 @@ func TestPlanBundleImportSandboxReserved(t *testing.T) {
 		if w.Def.ID == "wf" && w.Def.SandboxProfileID != "generic-docker" {
 			t.Fatalf("LOOP write = %+v", w.Def)
 		}
+	}
+}
+
+// F2: a sandbox and an MCP server sharing a bundle ID and an environment
+// variable name get distinct secret refs, so the export imports cleanly.
+func TestBundleSandboxSecretRefDoesNotCollideWithMCP(t *testing.T) {
+	b, err := BuildBundle(BundleSources{
+		Roots: []BundleItemRef{{BundleAssetWorkflow, "wf"}},
+		Workflows: []WorkflowDefinition{{ID: "wf", Name: "Main", SandboxProfileID: "github",
+			Nodes: []WorkflowNode{{ID: "dev", Name: "Dev", Type: "agent", AgentID: "a1"}}}},
+		Agents: []AgentDefinition{{ID: "a1", Name: "Dev", Prompt: "work", MCPServers: []string{"github"}}},
+		MCPServers: []MCPServerDefinition{{ID: "mcp-custom-github-project-pA", Key: "github", Name: "GitHub", Scope: "project", ProjectID: "pA", Transport: "http",
+			URL: "https://gh.example/mcp", Environment: map[string]string{"TOKEN": "mcp-value"}}},
+		MCPAliases: map[string]map[string]string{"a1": {"github": "github"}},
+		Sandboxes:  []SandboxProfile{{ID: "github", Name: "SB", Driver: SandboxDriverNative, Environment: map[string]string{"TOKEN": "sb-value"}}},
+	}, BuildBundleOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := map[string]BundleSecretRef{}
+	for _, s := range b.Manifest.Secrets {
+		if _, dup := refs[s.Ref]; dup {
+			t.Fatalf("secret ref %s declared twice: %+v", s.Ref, b.Manifest.Secrets)
+		}
+		refs[s.Ref] = s
+	}
+	if refs["github.environment.TOKEN"].AssetType != BundleAssetMCP || refs["sandbox.github.environment.TOKEN"].AssetType != BundleAssetSandbox {
+		t.Fatalf("secrets = %+v", b.Manifest.Secrets)
+	}
+	plan := PlanBundleImport(b, planTestState(), nil, map[string]string{"github.environment.TOKEN": "m", "sandbox.github.environment.TOKEN": "s"})
+	if !plan.OK {
+		t.Fatalf("plan = %+v", plan.Items)
+	}
+	if sb := plan.Writes.Sandboxes[0].Def; sb.Environment["TOKEN"] != "s" {
+		t.Fatalf("sandbox write = %+v", sb)
+	}
+	if mcp := plan.Writes.MCPServers[0].Def; mcp.Environment["TOKEN"] != "m" {
+		t.Fatalf("MCP write = %+v", mcp)
+	}
+}
+
+// F3: with KeepBundledSandbox the chosen sandbox only applies to the LOOPs
+// without a bundled sandbox; the bundled LOOP keeps its own.
+func TestPlanBundleImportSandboxKeepBundledForMixedBundle(t *testing.T) {
+	b := sandboxPlanBundle(t)
+	state := planTestState()
+	state.SandboxProfileID, state.KeepBundledSandbox = "chosen", true
+	plan := PlanBundleImport(b, state, nil, map[string]string{"sandbox.sb.environment.K": "v"})
+	if !plan.OK {
+		t.Fatalf("plan = %+v", plan.Items)
+	}
+	got := map[string]string{}
+	for _, w := range plan.Writes.Workflows {
+		got[w.Def.ID] = w.Def.SandboxProfileID
+	}
+	if got["wf"] != "sb" || got["wf-other"] != "chosen" {
+		t.Fatalf("LOOP sandboxes = %+v", got)
+	}
+	state.SandboxProfileID, state.AutoSelectSandbox = "", true
+	plan = PlanBundleImport(b, state, nil, nil)
+	for _, w := range plan.Writes.Workflows {
+		switch w.Def.ID {
+		case "wf":
+			if w.Def.SandboxProfileID != "sb" || w.Def.AutoSelectSandbox {
+				t.Fatalf("bundled LOOP write = %+v", w.Def)
+			}
+		case "wf-other":
+			if w.Def.SandboxProfileID != "" || !w.Def.AutoSelectSandbox {
+				t.Fatalf("other LOOP write = %+v", w.Def)
+			}
+		}
+	}
+}
+
+// F4: a chosen target sandbox that is unavailable blocks also the LOOP whose
+// sandbox travels in the bundle; "nothing chosen" does not.
+func TestPlanBundleImportSandboxUnavailableChoiceBlocksBundledLOOP(t *testing.T) {
+	b := sandboxPlanBundle(t)
+	state := planTestState()
+	state.SandboxProfileID, state.SandboxError, state.SandboxUnavailable = "", "sandbox profile does-not-exist is not available in the target project", true
+	plan := PlanBundleImport(b, state, nil, nil)
+	item := planItem(t, plan, BundleAssetWorkflow, "wf")
+	if plan.OK || item.Status != BundleImportMissing || !strings.Contains(strings.Join(item.Reasons, ";"), "does-not-exist") {
+		t.Fatalf("item = %+v", item)
+	}
+	state.SandboxUnavailable, state.SandboxError = false, "choose a sandbox"
+	if item := planItem(t, PlanBundleImport(b, state, nil, nil), BundleAssetWorkflow, "wf"); item.Status == BundleImportMissing {
+		t.Fatalf("item = %+v", item)
 	}
 }

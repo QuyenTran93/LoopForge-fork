@@ -82,7 +82,7 @@ func sandboxImportPlan(t *testing.T, s *Store, b domain.Bundle, decisions map[st
 		asset.Writable = true
 		state.Existing[ref] = asset
 	}
-	return domain.PlanBundleImport(b, state, decisions, map[string]string{"sb.environment.K": "v"})
+	return domain.PlanBundleImport(b, state, decisions, map[string]string{"sandbox.sb.environment.K": "v"})
 }
 
 // AC5: the sandbox is written in the import transaction before the LOOP that

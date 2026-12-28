@@ -304,10 +304,17 @@ function bundleImportProjects(){
 }
 // bundleImportHasLoopSandbox: the file carries a sandbox that one of its
 // LOOPs points at, so the LOOPs need no target sandbox.
-function bundleImportHasLoopSandbox(){
+function bundleImportLoopSandboxCounts(){
   const assets=bundleImport?.parsed?.assets||{},ids=new Set((Array.isArray(assets.sandboxes)?assets.sandboxes:[]).map(x=>x?.id).filter(Boolean));
-  return (Array.isArray(assets.workflows)?assets.workflows:[]).some(w=>w&&!w.autoSelectSandbox&&ids.has(w.sandboxProfileId));
+  const loops=(Array.isArray(assets.workflows)?assets.workflows:[]).filter(Boolean);
+  const bundled=loops.filter(w=>!w.autoSelectSandbox&&ids.has(w.sandboxProfileId)).length;
+  return {bundled,other:loops.length-bundled};
 }
+function bundleImportHasLoopSandbox(){return bundleImportLoopSandboxCounts().bundled>0}
+// bundleImportMixedLoopSandbox: some LOOPs bring their sandbox and others do
+// not; with "use the sandbox in the bundle" the others need a fallback
+// (target.keepBundledSandbox, plan D4).
+function bundleImportMixedLoopSandbox(){const c=bundleImportLoopSandboxCounts();return c.bundled>0&&c.other>0}
 function bundleImportDefaultSandbox(){return bundleImportHasLoopSandbox()?BUNDLE_FROM_BUNDLE_SANDBOX:BUNDLE_AUTO_SANDBOX}
 function bundleImportSandboxes(projectId){
   return (state.data?.sandboxes||[]).filter(s=>s?.id&&(s.projectId===projectId||s.shared||!s.projectId));
@@ -333,7 +340,7 @@ function openBundleImportWizard({defaultType}={}){
   const projectId=projects.some(p=>p.id===state.projectFilter)?state.projectFilter:(projects[0]?.id||'');
   bundleImport={
     defaultType:defaultType||'',step:'file',text:'',parsed:null,fileName:'',fileError:'',
-    target:{projectId,shared:false,mcpScope:defaultType==='mcp'&&state.mcpScope==='personal'?'personal':'project',sandbox:BUNDLE_AUTO_SANDBOX},
+    target:{projectId,shared:false,mcpScope:defaultType==='mcp'&&state.mcpScope==='personal'?'personal':'project',sandbox:BUNDLE_AUTO_SANDBOX,sandboxFallback:BUNDLE_AUTO_SANDBOX},
     decisions:{},decidable:{},secrets:{},plan:null,error:null,loading:false,seq:0,timer:null,committing:false,result:null,
     opener:document.activeElement,
   };
@@ -510,7 +517,7 @@ async function bundleImportReadFile(file){
     s.focusStep=true;
     return renderBundleImport();
   }
-  s.text=text;s.parsed=parsed;s.target.sandbox=bundleImportDefaultSandbox();
+  s.text=text;s.parsed=parsed;s.target.sandbox=bundleImportDefaultSandbox();s.target.sandboxFallback=BUNDLE_AUTO_SANDBOX;
   renderBundleImport();
 }
 function bundleImportTypes(){
@@ -521,8 +528,13 @@ function bundleImportRequestTarget(){
   if(t.shared)target.shared=true;
   if(types.has('mcp'))target.mcpScope=t.mcpScope==='personal'?'personal':'project';
   if(types.has('workflow')){
-    if(t.sandbox===BUNDLE_AUTO_SANDBOX)target.autoSelectSandbox=true;
-    else if(t.sandbox&&t.sandbox!==BUNDLE_FROM_BUNDLE_SANDBOX)target.sandboxProfileId=t.sandbox;
+    // Mixed bundle: the bundled LOOPs keep their sandbox, the fallback only
+    // applies to the others.
+    const fallback=t.sandbox===BUNDLE_FROM_BUNDLE_SANDBOX&&bundleImportMixedLoopSandbox();
+    const choice=fallback?(t.sandboxFallback||BUNDLE_AUTO_SANDBOX):t.sandbox;
+    if(fallback)target.keepBundledSandbox=true;
+    if(choice===BUNDLE_AUTO_SANDBOX)target.autoSelectSandbox=true;
+    else if(choice&&choice!==BUNDLE_FROM_BUNDLE_SANDBOX)target.sandboxProfileId=choice;
   }
   return target;
 }
@@ -632,7 +644,7 @@ async function bundleImportGo(delta){
 function bundleImportSetProject(projectId){
   const s=bundleImport;
   if(projectId!==s.target.projectId){s.decisions={};s.decidable={};s.focusKey=null;s.plan=null}
-  s.target.projectId=projectId;s.target.sandbox=bundleImportDefaultSandbox();
+  s.target.projectId=projectId;s.target.sandbox=bundleImportDefaultSandbox();s.target.sandboxFallback=BUNDLE_AUTO_SANDBOX;
 }
 // MCP conflicts depend on the MCP scope too (project vs personal servers):
 // switching scope drops the MCP decisions so overwrite/rename chosen for one
@@ -652,7 +664,14 @@ function bundleImportFieldChange(el){
   if(el.name==='bundleProject'){bundleImportSetProject(el.value);renderBundleImport();return scheduleBundleImportPreview()}
   if(el.name==='bundleShared'){s.target.shared=!!el.checked;return scheduleBundleImportPreview()}
   if(el.name==='bundleMcpScope'){bundleImportSetMcpScope(el.value);return scheduleBundleImportPreview()}
-  if(el.name==='bundleSandbox'){s.target.sandbox=el.value;return scheduleBundleImportPreview()}
+  if(el.name==='bundleSandbox'){
+    const wasFallback=s.target.sandbox===BUNDLE_FROM_BUNDLE_SANDBOX;
+    s.target.sandbox=el.value;
+    // The fallback select is shown only with "use the sandbox in the bundle".
+    if(wasFallback!==(el.value===BUNDLE_FROM_BUNDLE_SANDBOX)&&bundleImportMixedLoopSandbox())renderBundleImport();
+    return scheduleBundleImportPreview();
+  }
+  if(el.name==='bundleSandboxFallback'){s.target.sandboxFallback=el.value;return scheduleBundleImportPreview()}
   if(el.dataset?.bundleDecision!=null){
     const key=el.dataset.bundleDecision,action=el.value,item=(s.plan?.items||[]).find(x=>bundleImportKey(x)===key);
     if(!action)delete s.decisions[key];
@@ -778,7 +797,11 @@ function renderBundleImportTarget(form){
   }
   const projectOptions=projects.map(p=>`<option value="${escapeHTML(p.id)}" data-i18n-skip${p.id===s.target.projectId?' selected':''}>${escapeHTML(p.name||p.id)}</option>`).join('');
   const sandboxes=bundleImportSandboxes(s.target.projectId);
-  const fromBundle=bundleImportHasLoopSandbox();
+  const fromBundle=bundleImportHasLoopSandbox(),mixed=fromBundle&&bundleImportMixedLoopSandbox()&&s.target.sandbox===BUNDLE_FROM_BUNDLE_SANDBOX;
+  const fallback=s.target.sandboxFallback||BUNDLE_AUTO_SANDBOX;
+  const fallbackOptions=[`<option value="${BUNDLE_AUTO_SANDBOX}"${fallback===BUNDLE_AUTO_SANDBOX?' selected':''}>${escapeHTML(lfT('由 Agent 选择','Let Agent choose','Để Agent tự chọn'))}</option>`,...sandboxes.map(x=>`<option value="${escapeHTML(x.id)}" data-i18n-skip${x.id===fallback?' selected':''}>${escapeHTML(typeof sopSandboxLabel==='function'?sopSandboxLabel(x):(x.name||x.id))}</option>`)].join('');
+  const txFallback=lfT('其他 LOOP 的沙箱','Sandbox for the other LOOPs','Sandbox cho các LOOP khác');
+  const txFallbackHint=lfT('资产包中部分 LOOP 不带沙箱；这些 LOOP 使用这里选择的沙箱，带沙箱的 LOOP 仍使用资产包中的沙箱。','Some LOOPs in the bundle carry no sandbox; they use the one chosen here, while the others keep the sandbox in the bundle.','Một số LOOP trong gói không kèm sandbox; các LOOP đó dùng sandbox chọn ở đây, các LOOP còn lại vẫn dùng sandbox trong gói.');
   const sandboxOptions=[...(fromBundle?[`<option value="${BUNDLE_FROM_BUNDLE_SANDBOX}"${s.target.sandbox===BUNDLE_FROM_BUNDLE_SANDBOX?' selected':''}>${escapeHTML(lfT('使用资产包中的沙箱','Use the sandbox in the bundle','Dùng sandbox trong gói'))}</option>`]:[]),`<option value="${BUNDLE_AUTO_SANDBOX}"${s.target.sandbox===BUNDLE_AUTO_SANDBOX?' selected':''}>${escapeHTML(lfT('由 Agent 选择','Let Agent choose','Để Agent tự chọn'))}</option>`,...sandboxes.map(x=>`<option value="${escapeHTML(x.id)}" data-i18n-skip${x.id===s.target.sandbox?' selected':''}>${escapeHTML(typeof sopSandboxLabel==='function'?sopSandboxLabel(x):(x.name||x.id))}</option>`)].join('');
   const tx8=lfT('目标项目','Destination project','Dự án đích');
   const tx9=lfT('只列出你有写权限的项目。','Only projects you can write to are listed.','Chỉ liệt kê dự án bạn có quyền ghi.');
@@ -795,7 +818,7 @@ function renderBundleImportTarget(form){
   pane.innerHTML=`<div class="bundle-import-field"><label class="bundle-import-label" for="bundleImportProject">${escapeHTML(tx8)} <span aria-hidden="true">*</span></label>${projects.length?`<select id="bundleImportProject" name="bundleProject" class="select" aria-describedby="bundleImportProjectHint">${projectOptions}</select><p id="bundleImportProjectHint" class="bundle-import-help">${escapeHTML(tx9)}</p>`:`<p class="bundle-import-field-error">${escapeHTML(tx10)}</p>`}</div>
 <div class="bundle-import-field bundle-import-switch"><input id="bundleImportShared" name="bundleShared" type="checkbox" class="hui-switch" role="switch"${s.target.shared?' checked':''} aria-describedby="bundleImportSharedHint"><div><label for="bundleImportShared" class="bundle-import-label">${escapeHTML(tx11)}</label><p id="bundleImportSharedHint" class="bundle-import-help">${escapeHTML(tx12)}</p></div></div>
 ${types.has('mcp')?`<div class="bundle-import-field"><label class="bundle-import-label" for="bundleImportMcpScope">${escapeHTML(tx13)}</label><select id="bundleImportMcpScope" name="bundleMcpScope" class="select"><option value="project"${s.target.mcpScope!=='personal'?' selected':''}>${escapeHTML(tx14)}</option><option value="personal"${s.target.mcpScope==='personal'?' selected':''}>${escapeHTML(tx15)}</option></select></div>`:''}
-${types.has('workflow')?`<div class="bundle-import-field"><label class="bundle-import-label" for="bundleImportSandbox">${escapeHTML(tx16)}</label><select id="bundleImportSandbox" name="bundleSandbox" class="select" aria-describedby="bundleImportSandboxHint">${sandboxOptions}</select><p id="bundleImportSandboxHint" class="bundle-import-help">${escapeHTML(tx17)}</p></div>`:''}`;
+${types.has('workflow')?`<div class="bundle-import-field"><label class="bundle-import-label" for="bundleImportSandbox">${escapeHTML(tx16)}</label><select id="bundleImportSandbox" name="bundleSandbox" class="select" aria-describedby="bundleImportSandboxHint">${sandboxOptions}</select><p id="bundleImportSandboxHint" class="bundle-import-help">${escapeHTML(tx17)}</p></div>${mixed?`<div class="bundle-import-field"><label class="bundle-import-label" for="bundleImportSandboxFallback">${escapeHTML(txFallback)}</label><select id="bundleImportSandboxFallback" name="bundleSandboxFallback" class="select" aria-describedby="bundleImportSandboxFallbackHint">${fallbackOptions}</select><p id="bundleImportSandboxFallbackHint" class="bundle-import-help">${escapeHTML(txFallbackHint)}</p></div>`:''}`:''}`;
 }
 function renderBundleImportPreview(form){
   const s=bundleImport,pane=form.querySelector('[data-bundle-step="preview"]');
@@ -905,7 +928,10 @@ function renderBundleImportConfirm(form){
   const tx37=lfT(`${secrets.length-empty} 个已填写，${empty} 个导入后需重新配置`,`${secrets.length-empty} entered, ${empty} to configure later`,`${secrets.length-empty} đã nhập, ${empty} cần cấu hình lại sau`);
   const tx38=lfT('全部已填写','All entered','Đã nhập tất cả');
   const tx39=lfT('覆盖会替换现有资产，旧内容保存在版本历史中。','Overwriting replaces existing assets; the old content is kept in the revision history.','Ghi đè sẽ thay thế tài sản hiện có; nội dung cũ được giữ trong lịch sử phiên bản.');
-  pane.innerHTML=`<dl class="bundle-import-summary"><dt>${escapeHTML(tx31)}</dt><dd data-i18n-data>${escapeHTML(s.fileName)}</dd><dt>${escapeHTML(tx32)}</dt><dd data-i18n-data>${escapeHTML(project?.name||s.target.projectId)}</dd><dt>${escapeHTML(tx33)}</dt><dd>${escapeHTML(s.target.shared?tx34:tx35)}</dd>${bundleImportConfirmTargetHTML()}${secrets.length?`<dt>${escapeHTML(tx36)}</dt><dd>${escapeHTML(empty?tx37:tx38)}</dd>`:''}</dl><ul class="bundle-import-counts">${bundleImportCountsHTML([['create',count('create')],['overwrite',count('overwrite')],['rename',count('rename')],['skip',count('skip')]])}</ul>${count('overwrite')?`<p class="bundle-import-note is-blocked">${bundleImportNoteGlyph('warning')}<span>${escapeHTML(tx39)}</span></p>`:''}`;
+  // A sandbox overwrite keeps no revision (docs/catalog-bundles.md).
+  const sandboxOverwrites=items.filter(i=>i.status==='overwrite'&&i.type==='sandbox').length;
+  const txSandboxOverwrite=lfT('覆盖沙箱不会保留版本：现有的 Dockerfile、构建文件和环境变量会被替换且无法恢复，未重新填写的环境变量会丢失。','Overwriting a sandbox keeps no revision: its Dockerfile, build files and environment are replaced and cannot be restored, and environment values not entered again are lost.','Ghi đè sandbox không giữ phiên bản nào: Dockerfile, tệp kèm theo và biến môi trường hiện có bị thay thế và không khôi phục được; giá trị môi trường không nhập lại sẽ bị mất.');
+  pane.innerHTML=`<dl class="bundle-import-summary"><dt>${escapeHTML(tx31)}</dt><dd data-i18n-data>${escapeHTML(s.fileName)}</dd><dt>${escapeHTML(tx32)}</dt><dd data-i18n-data>${escapeHTML(project?.name||s.target.projectId)}</dd><dt>${escapeHTML(tx33)}</dt><dd>${escapeHTML(s.target.shared?tx34:tx35)}</dd>${bundleImportConfirmTargetHTML()}${secrets.length?`<dt>${escapeHTML(tx36)}</dt><dd>${escapeHTML(empty?tx37:tx38)}</dd>`:''}</dl><ul class="bundle-import-counts">${bundleImportCountsHTML([['create',count('create')],['overwrite',count('overwrite')],['rename',count('rename')],['skip',count('skip')]])}</ul>${count('overwrite')>sandboxOverwrites?`<p class="bundle-import-note is-blocked">${bundleImportNoteGlyph('warning')}<span>${escapeHTML(tx39)}</span></p>`:''}${sandboxOverwrites?`<p class="bundle-import-note is-blocked" data-bundle-sandbox-overwrite>${bundleImportNoteGlyph('warning')}<span>${escapeHTML(txSandboxOverwrite)}</span></p>`:''}`;
 }
 // MCP scope and LOOP sandbox, only when the bundle has those types.
 function bundleImportConfirmTargetHTML(){
@@ -921,6 +947,11 @@ function bundleImportConfirmTargetHTML(){
     const label=sb?(typeof sopSandboxLabel==='function'?sopSandboxLabel(sb):(sb.name||sb.id)):s.target.sandbox===BUNDLE_AUTO_SANDBOX?tx45
       :s.target.sandbox===BUNDLE_FROM_BUNDLE_SANDBOX?lfT('使用资产包中的沙箱','Use the sandbox in the bundle','Dùng sandbox trong gói'):s.target.sandbox;
     html+=`<dt>${escapeHTML(tx46)}</dt><dd${sb?' data-i18n-data':''}>${escapeHTML(label)}</dd>`;
+    if(s.target.sandbox===BUNDLE_FROM_BUNDLE_SANDBOX&&bundleImportMixedLoopSandbox()){
+      const fb=s.target.sandboxFallback||BUNDLE_AUTO_SANDBOX,fsb=fb===BUNDLE_AUTO_SANDBOX?null:(state.data?.sandboxes||[]).find(x=>x.id===fb);
+      const flabel=fsb?(typeof sopSandboxLabel==='function'?sopSandboxLabel(fsb):(fsb.name||fsb.id)):fb===BUNDLE_AUTO_SANDBOX?tx45:fb;
+      html+=`<dt>${escapeHTML(lfT('其他 LOOP 的沙箱','Sandbox for the other LOOPs','Sandbox cho các LOOP khác'))}</dt><dd${fsb?' data-i18n-data':''}>${escapeHTML(flabel)}</dd>`;
+    }
   }
   return html;
 }

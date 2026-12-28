@@ -588,7 +588,7 @@ const conflictPlan = {
   // ---- Plan D4: a bundle that carries its LOOP's sandbox ----
   const SB_RAW = JSON.stringify({ formatVersion: 1, kind: 'loopforge.bundle',
     manifest: { assets: [{ type: 'workflow', id: 'wf', name: 'Main LOOP', root: true }, { type: 'sandbox', id: 'sb-docker', name: 'Docker build' }],
-      secrets: [{ ref: 'sb-docker.environment.PATH_EXTRA', assetType: 'sandbox', assetId: 'sb-docker', field: 'environment', name: 'PATH_EXTRA' }] },
+      secrets: [{ ref: 'sandbox.sb-docker.environment.PATH_EXTRA', assetType: 'sandbox', assetId: 'sb-docker', field: 'environment', name: 'PATH_EXTRA' }] },
     assets: { workflows: [{ id: 'wf', name: 'Main LOOP', sandboxProfileId: 'sb-docker' }], sandboxes: [{ id: 'sb-docker', name: 'Docker build', driver: 'docker' }] },
     checksum: 'x' });
   t = setup({ lang: 'en' });
@@ -598,7 +598,7 @@ const conflictPlan = {
   t.queue.push({ items: [
     { type: 'workflow', id: 'wf', name: 'Main LOOP', targetId: 'wf', status: 'create', reasons: [] },
     { type: 'sandbox', id: 'sb-docker', name: 'Docker build', targetId: 'sb-docker', status: 'create', reasons: [] },
-  ], secrets: [{ ref: 'sb-docker.environment.PATH_EXTRA', assetType: 'sandbox', assetId: 'sb-docker', field: 'environment', name: 'PATH_EXTRA', provided: false }], requirements: [], warnings: [], ok: true });
+  ], secrets: [{ ref: 'sandbox.sb-docker.environment.PATH_EXTRA', assetType: 'sandbox', assetId: 'sb-docker', field: 'environment', name: 'PATH_EXTRA', provided: false }], requirements: [], warnings: [], ok: true });
   t.q('[data-bundle-import-next]').click();
   // The bundled sandbox is the default choice; nothing is sent for it.
   assert.deepEqual(t.qa('#bundleImportSandbox option').map(o => o.value), ['__bundle__', '__auto__', 'sb1']);
@@ -645,6 +645,52 @@ const conflictPlan = {
   t.w.openBundleImportWizard({});
   await t.w.bundleImportReadFile(t.file(RAW));
   assert.equal(t.s().target.sandbox, '__auto__');
+
+  // F3: a bundle mixing LOOPs with and without a bundled sandbox keeps the
+  // bundled one and asks for a fallback that only applies to the others.
+  const MIXED_RAW = JSON.stringify({ ...JSON.parse(SB_RAW),
+    assets: { workflows: [{ id: 'wf', name: 'Main LOOP', sandboxProfileId: 'sb-docker' }, { id: 'wf2', name: 'Other LOOP', sandboxProfileId: '' }], sandboxes: [{ id: 'sb-docker', name: 'Docker build', driver: 'docker' }] } });
+  t = setup({ lang: 'en' });
+  t.w.openBundleImportWizard({ defaultType: 'sandbox' });
+  await t.w.bundleImportReadFile(t.file(MIXED_RAW));
+  const mixedPlan = { items: [
+    { type: 'workflow', id: 'wf', name: 'Main LOOP', targetId: 'wf', status: 'create', reasons: [] },
+    { type: 'workflow', id: 'wf2', name: 'Other LOOP', targetId: 'wf2', status: 'create', reasons: [] },
+    { type: 'sandbox', id: 'sb-docker', name: 'Docker build', targetId: 'sb-docker', status: 'overwrite', reasons: [] },
+  ], secrets: [], requirements: [], warnings: [], ok: true };
+  t.queue.push(mixedPlan);
+  t.q('[data-bundle-import-next]').click();
+  assert.equal(t.q('#bundleImportSandbox').value, '__bundle__');
+  assert.deepEqual(t.qa('#bundleImportSandboxFallback option').map(o => o.value), ['__auto__', 'sb1']);
+  assert.match(t.q('#bundleImportSandboxFallbackHint').textContent, /Some LOOPs in the bundle carry no sandbox/);
+  await t.flush(0);
+  assert.deepEqual(t.lastBody().json.target, { projectId: 'p1', keepBundledSandbox: true, autoSelectSandbox: true });
+  t.queue.push(mixedPlan);
+  t.change(t.q('#bundleImportSandboxFallback'), 'sb1');
+  await t.flush(300);
+  assert.deepEqual(t.lastBody().json.target, { projectId: 'p1', keepBundledSandbox: true, sandboxProfileId: 'sb1' });
+  // Choosing a sandbox for every LOOP hides the fallback and sends no flag.
+  t.queue.push(mixedPlan);
+  t.change(t.q('#bundleImportSandbox'), '__auto__');
+  await t.flush(300);
+  assert.equal(t.q('#bundleImportSandboxFallback'), null);
+  assert.deepEqual(t.lastBody().json.target, { projectId: 'p1', autoSelectSandbox: true });
+  t.queue.push(mixedPlan);
+  t.change(t.q('#bundleImportSandbox'), '__bundle__');
+  await t.flush(300);
+  assert.ok(t.q('#bundleImportSandboxFallback'));
+  // F1: the confirm step warns that a sandbox overwrite keeps no revision,
+  // and does not promise a revision when only a sandbox is overwritten.
+  Object.assign(t.s(), { step: 'confirm', plan: mixedPlan });
+  t.w.renderBundleImport();
+  const confirmText = t.q('[data-bundle-step="confirm"]').textContent;
+  assert.match(t.q('[data-bundle-sandbox-overwrite]').textContent, /Overwriting a sandbox keeps no revision/);
+  assert.doesNotMatch(confirmText, /kept in the revision history/);
+  assert.match(confirmText, /Sandbox for the other LOOPs/);
+  Object.assign(t.s(), { plan: { ...mixedPlan, items: mixedPlan.items.map(i => ({ ...i, status: 'overwrite' })) } });
+  t.w.renderBundleImport();
+  assert.match(t.q('[data-bundle-step="confirm"]').textContent, /kept in the revision history/);
+  assert.ok(t.q('[data-bundle-sandbox-overwrite]'));
 
   console.log('bundles import ok');
 })().catch(err => { console.error(err); process.exit(1); });

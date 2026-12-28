@@ -57,6 +57,15 @@ func BundleSecretRefFor(bundleID, field, name string) string {
 	return safe + "-" + hex.EncodeToString(sum[:8])
 }
 
+// BundleSandboxSecretRefFor builds the ref of the secret that replaces a
+// sandbox environment value: sandbox.<bundle id>.environment.<name>. The
+// "sandbox." prefix keeps it apart from the refs of MCP servers
+// (BundleSecretRefFor), whose bundle IDs are MCP keys without dots, so a
+// sandbox and an MCP server sharing an ID and variable name never share a ref.
+func BundleSandboxSecretRefFor(bundleID, name string) string {
+	return BundleSecretRefFor("sandbox."+bundleID, "environment", name)
+}
+
 // SanitizeWorkflowForBundle returns a copy of a LOOP without project, owner,
 // sharing, runtime and per-instance fields, plus the requirements for the
 // parts that were removed but are needed to run it.
@@ -270,7 +279,7 @@ func SanitizeSandboxForBundle(v SandboxProfile) (SandboxProfile, []BundleSecretR
 		if value == "" || bundleSandboxSecretReference.MatchString(value) {
 			continue
 		}
-		ref := BundleSecretRefFor(profile.ID, "environment", name)
+		ref := BundleSandboxSecretRefFor(profile.ID, name)
 		profile.Environment[name] = BundleSecretPlaceholder(ref)
 		secrets = append(secrets, BundleSecretRef{Ref: ref, AssetType: BundleAssetSandbox, AssetID: profile.ID, Field: "environment", Name: name})
 	}

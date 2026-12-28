@@ -37,7 +37,8 @@ The whole bundle is limited to 64 MiB, and one export to 200 selected assets.
   `manifest.secrets`. References to platform secrets (`${secret:NAME}`) stay
   as they are.
 - **Sandbox environment values are never exported**, secret or not (`PATH`
-  too): each becomes `${bundle-secret:<sandboxId>.environment.<NAME>}`.
+  too): each becomes `${bundle-secret:sandbox.<sandboxId>.environment.<NAME>}`
+  (the `sandbox.` prefix keeps it apart from an MCP server with the same ID).
   `${secret:NAME}` references stay. Enter the values again on import.
 - **Literal secrets in free text block the export.** If a prompt, rule,
   skill file or script contains something that looks like a token or key, the
@@ -111,16 +112,20 @@ page opens the same wizard:
    - *LOOP sandbox* (only when the bundle has LOOPs): let the Agent choose, or
      a sandbox of the destination project. When the bundle carries the LOOP's
      sandbox, *Use the sandbox in the bundle* is selected: the sandbox is
-     imported into the destination project and the LOOP uses it. Choosing
-     another sandbox makes the LOOPs use that one (the bundled sandbox is
-     still imported).
+     imported into the destination project and the LOOP uses it. When some
+     LOOPs of the bundle have no bundled sandbox, *Sandbox for the other
+     LOOPs* (let the Agent choose, or a destination sandbox) applies to those
+     only (`target.keepBundledSandbox`). Choosing another sandbox in *LOOP
+     sandbox* makes every LOOP use that one (the bundled sandbox is still
+     imported). A chosen sandbox that is not available in the destination
+     blocks every LOOP, also those whose sandbox is in the bundle.
 3. **Preview** — the server checks every asset against the destination and
    answers with a status:
 
    | Status | Meaning | What you can do |
    | --- | --- | --- |
    | New | No asset with this ID in the destination. | — |
-   | ID exists | An asset with this ID already exists. | Choose **Skip** (use the existing one; references point to it), **Import with new ID** (suggested `<id>-copy`; every reference in the bundle follows), or **Overwrite existing** (the old content is kept as a revision). |
+   | ID exists | An asset with this ID already exists. | Choose **Skip** (use the existing one; references point to it), **Import with new ID** (suggested `<id>-copy`; every reference in the bundle follows), or **Overwrite existing** (the old content is kept as a revision; a sandbox keeps no revision and its environment values not entered again are lost). |
    | Reserved ID | The ID belongs to a built-in template. | Skip or import with a new ID; overwrite is not offered. |
    | Missing dependency | A referenced asset, executor or sandbox is neither in the bundle nor in the destination. | Read the reason; fix the destination or export again with dependencies. |
    | No permission | You cannot write or overwrite this asset. | Choose another project or another decision. |

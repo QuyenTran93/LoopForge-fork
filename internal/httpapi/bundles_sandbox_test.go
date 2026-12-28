@@ -88,7 +88,7 @@ func TestBundleSandboxDockerRoundTripWithLOOP(t *testing.T) {
 		sb.Dockerfile.Content != sbDockerfile || sb.Dockerfile.Files["scripts/setup.sh"] != files["scripts/setup.sh"] {
 		t.Fatalf("sandbox asset = %+v", sb)
 	}
-	const ref = "sb-docker.environment.EXTRA_PATH"
+	const ref = "sandbox.sb-docker.environment.EXTRA_PATH"
 	if sb.Environment["EXTRA_PATH"] != domain.BundleSecretPlaceholder(ref) ||
 		!slices.ContainsFunc(b.Manifest.Secrets, func(s domain.BundleSecretRef) bool {
 			return s.Ref == ref && s.AssetType == domain.BundleAssetSandbox && s.Field == "environment"
@@ -160,7 +160,7 @@ func TestBundleSandboxNativeEnvironmentPlaceholders(t *testing.T) {
 	}
 	b := decodeBundle(t, w.Body.Bytes())
 	sb := b.Assets.Sandboxes[0]
-	if sb.Dockerfile != nil || sb.Environment["TOKEN"] != domain.BundleSecretPlaceholder("sb-native.environment.TOKEN") ||
+	if sb.Dockerfile != nil || sb.Environment["TOKEN"] != domain.BundleSecretPlaceholder("sandbox.sb-native.environment.TOKEN") ||
 		sb.Environment["REF"] != "${secret:PLATFORM_TOKEN}" || len(b.Manifest.Secrets) != 1 || !b.Manifest.Assets[0].Root {
 		t.Fatalf("native asset = %+v secrets = %+v", sb, b.Manifest.Secrets)
 	}
@@ -374,4 +374,56 @@ func rehash(t *testing.T, b *domain.Bundle) {
 		t.Fatal(err)
 	}
 	b.Checksum = sum
+}
+
+// F3, F4: a bundle mixing a LOOP with a bundled sandbox and one without
+// imports with keepBundledSandbox (the fallback only applies to the LOOP
+// without one), and an unavailable target sandbox is refused even for the
+// LOOP whose sandbox is in the bundle.
+func TestBundleSandboxMixedLOOPsAndUnavailableTarget(t *testing.T) {
+	env := newBundleTestEnv(t)
+	env.importTargetProject("proj-sb-mix")
+	env.putSandboxLOOP(domain.SandboxProfile{ID: "sb-mix", Name: "Native", ProjectID: "proj-confidential", Driver: domain.SandboxDriverNative}, "wf-mix", "mix-agent")
+	if err := env.s.PutWorkflow(domain.WorkflowDefinition{ID: "wf-plain", Name: "wf-plain", ProjectID: "proj-confidential", AutoSelectSandbox: true,
+		Nodes: []domain.WorkflowNode{{ID: "dev", Name: "Dev", Type: "agent", AgentID: "mix-agent", MaxAttempts: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	w := env.export("owner", `{"items":[{"type":"workflow","id":"wf-mix"},{"type":"workflow","id":"wf-plain"}],"includeSandbox":true}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("export: %d %s", w.Code, w.Body.String())
+	}
+	b := decodeBundle(t, w.Body.Bytes())
+	decisions := map[string]domain.BundleImportDecision{
+		"workflow/wf-mix":   {Action: domain.BundleActionRename, NewID: "wf-mix-b"},
+		"workflow/wf-plain": {Action: domain.BundleActionRename, NewID: "wf-plain-b"},
+		"agent/mix-agent":   {Action: domain.BundleActionRename, NewID: "mix-agent-b"},
+		"sandbox/sb-mix":    {Action: domain.BundleActionRename, NewID: "sb-mix-b"},
+	}
+	// Nothing chosen: the LOOP without a bundled sandbox is blocked.
+	plan := decodePlan(t, env.post("owner", "/api/bundles/import/preview", importBody(t, b, domain.BundleImportTarget{ProjectID: "proj-sb-mix"}, decisions, nil)))
+	if plan.OK {
+		t.Fatalf("preview without a fallback = %+v", plan.Items)
+	}
+	// F4: an unavailable target sandbox is refused, also for the bundled LOOP.
+	plan = decodePlan(t, env.post("owner", "/api/bundles/import/preview", importBody(t, b,
+		domain.BundleImportTarget{ProjectID: "proj-sb-mix", SandboxProfileID: "does-not-exist", KeepBundledSandbox: true}, decisions, nil)))
+	for _, item := range plan.Items {
+		if item.Type == domain.BundleAssetWorkflow && item.Status != domain.BundleImportMissing {
+			t.Fatalf("LOOP with an unavailable target sandbox = %+v", item)
+		}
+	}
+	// F3: keepBundledSandbox with a fallback imports both LOOPs.
+	body := importBody(t, b, domain.BundleImportTarget{ProjectID: "proj-sb-mix", AutoSelectSandbox: true, KeepBundledSandbox: true}, decisions, nil)
+	if plan := decodePlan(t, env.post("owner", "/api/bundles/import/preview", body)); !plan.OK {
+		t.Fatalf("preview = %+v", plan.Items)
+	}
+	if w := env.post("owner", "/api/bundles/import", body); w.Code != http.StatusOK {
+		t.Fatalf("import: %d %s", w.Code, w.Body.String())
+	}
+	if wf, ok := env.s.Workflow("wf-mix-b"); !ok || wf.SandboxProfileID != "sb-mix-b" || wf.AutoSelectSandbox {
+		t.Fatalf("bundled LOOP = %+v", wf)
+	}
+	if wf, ok := env.s.Workflow("wf-plain-b"); !ok || wf.SandboxProfileID != "" || !wf.AutoSelectSandbox {
+		t.Fatalf("other LOOP = %+v", wf)
+	}
 }

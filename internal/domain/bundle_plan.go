@@ -123,6 +123,11 @@ type BundleImportTarget struct {
 	MCPScope          string `json:"mcpScope,omitempty"`
 	SandboxProfileID  string `json:"sandboxProfileId,omitempty"`
 	AutoSelectSandbox bool   `json:"autoSelectSandbox,omitempty"`
+	// KeepBundledSandbox keeps the bundled sandbox for every LOOP whose
+	// sandbox travels in the bundle; SandboxProfileID / AutoSelectSandbox
+	// then only apply to the other LOOPs (a bundle mixing both). When false
+	// a chosen sandbox applies to every imported LOOP.
+	KeepBundledSandbox bool `json:"keepBundledSandbox,omitempty"`
 }
 
 // BundleImportDecision resolves one conflict. NewID is the new ID (MCP: the
@@ -277,6 +282,12 @@ type BundleTargetState struct {
 	SandboxProfileID  string
 	AutoSelectSandbox bool
 	SandboxError      string
+	// SandboxUnavailable is set with SandboxError when a sandbox was chosen
+	// but is not available in the target project: unlike "nothing chosen",
+	// it also blocks LOOPs whose sandbox travels in the bundle.
+	SandboxUnavailable bool
+	// KeepBundledSandbox is BundleImportTarget.KeepBundledSandbox.
+	KeepBundledSandbox bool
 	// Invalid holds validation errors found by the caller that need I/O (for
 	// example the executor model rules of a role save).
 	Invalid map[BundleItemRef]string
@@ -1328,7 +1339,9 @@ func (p *bundlePlanner) checkDependencies(ref BundleItemRef) {
 		for _, node := range v.Nodes {
 			executor("node "+node.ID+": ", node.ExecutorID)
 		}
-		if _, bundled := bundleWorkflowSandboxRef(v); p.state.SandboxError != "" && !bundled {
+		// A LOOP whose sandbox travels in the bundle needs no target
+		// sandbox, but a chosen one that is unavailable is still refused.
+		if _, bundled := bundleWorkflowSandboxRef(v); p.state.SandboxError != "" && (!bundled || p.state.SandboxUnavailable) {
 			missing("%s", p.state.SandboxError)
 		}
 	}
@@ -1742,8 +1755,10 @@ func (p *bundlePlanner) writes(refs []BundleItemRef, secrets map[string]string, 
 		}
 		// A LOOP whose sandbox travels in the bundle points at it (remapped
 		// to the imported or skipped-to sandbox) unless the importer chose a
-		// sandbox for the import, which wins.
-		if _, bundled := bundleWorkflowSandboxRef(v); !bundled || p.state.SandboxProfileID != "" || p.state.AutoSelectSandbox {
+		// sandbox for the import, which wins; with KeepBundledSandbox the
+		// chosen one only applies to the LOOPs without a bundled sandbox.
+		chosen := p.state.SandboxProfileID != "" || p.state.AutoSelectSandbox
+		if _, bundled := bundleWorkflowSandboxRef(v); !bundled || (chosen && !p.state.KeepBundledSandbox) {
 			v.SandboxProfileID, v.AutoSelectSandbox = p.state.SandboxProfileID, p.state.AutoSelectSandbox
 		}
 		if v.AutoSelectSandbox {

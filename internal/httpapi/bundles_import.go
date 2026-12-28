@@ -1027,10 +1027,12 @@ func (h *bundleHandlers) bundleAssetWritable(c *gin.Context, ref domain.BundleIt
 // clone rule: autoSelectSandbox, or a profile visible in the target project.
 func (h *bundleHandlers) bundleImportSandbox(c *gin.Context, t domain.BundleImportTarget, state *domain.BundleTargetState) {
 	lang := locale.Request(c.Request)
+	state.KeepBundledSandbox = t.KeepBundledSandbox
 	id, auto, chosen, ok := selectWorkflowSandbox(h.repo, t.ProjectID, t.SandboxProfileID, t.AutoSelectSandbox)
 	switch {
 	case !ok:
 		chosenID := strings.TrimSpace(t.SandboxProfileID)
+		state.SandboxUnavailable = true
 		state.SandboxError = fmt.Sprintf(lang.Text("所选运行沙箱 %s 在目标项目中不可用", "sandbox profile %s is not available in the target project"), chosenID)
 	case !chosen:
 		state.SandboxError = lang.Text("请选择运行沙箱（target.sandboxProfileId）或自动选择（target.autoSelectSandbox）", "choose target.sandboxProfileId or target.autoSelectSandbox for the imported LOOPs")

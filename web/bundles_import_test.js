@@ -518,6 +518,34 @@ const conflictPlan = {
   assert.equal(t.lastBody().json.target.projectId, 'p2');
   assert.equal(t.lastBody().json.decisions, undefined, 'no decision for another project sent');
 
+  // F5 (review): changing the MCP scope drops MCP conflict decisions only.
+  t = setup({ lang: 'en' });
+  t.w.openBundleImportWizard({ defaultType: 'mcp' });
+  await t.w.bundleImportReadFile(t.file());
+  const mcpConflictPlan = { ...conflictPlan, items: [conflictPlan.items[0], conflictPlan.items[1], { ...conflictPlan.items[2], status: 'conflict' }] };
+  t.queue.push(mcpConflictPlan);
+  t.q('[data-bundle-import-next]').click();
+  await t.flush(0);
+  t.q('[data-bundle-import-next]').click();
+  await t.flush(0);
+  t.queue.push(mcpConflictPlan);
+  t.change(t.q('tr[data-bundle-item="mcp/gh"] [data-bundle-decision]'), 'overwrite');
+  await t.flush(300);
+  t.queue.push(mcpConflictPlan);
+  t.change(t.q('tr[data-bundle-item="agent/dev"] [data-bundle-decision]'), 'overwrite');
+  await t.flush(300);
+  assert.deepEqual(t.lastBody().json.decisions, { 'mcp/gh': { action: 'overwrite' }, 'agent/dev': { action: 'overwrite' } });
+  t.q('[data-bundle-import-prev]').click();
+  await t.flush(0);
+  t.queue.push({ ...mcpConflictPlan, items: [conflictPlan.items[0], conflictPlan.items[1], conflictPlan.items[2]] });
+  t.change(t.q('#bundleImportMcpScope'), 'personal');
+  assert.equal(t.s().decisions['mcp/gh'], undefined, 'MCP decision cleared');
+  assert.equal(t.s().decidable['mcp/gh'], undefined, 'MCP conflict selector cleared');
+  assert.equal(t.s().decisions['agent/dev']?.action, 'overwrite', 'agent decision kept');
+  await t.flush(300);
+  assert.equal(t.lastBody().json.target.mcpScope, 'personal');
+  assert.deepEqual(t.lastBody().json.decisions, { 'agent/dev': { action: 'overwrite' } }, 'no MCP decision for the other scope sent');
+
   // F3 (review): a rejectedReq secret / new ID / target keeps the file.
   for (const [reason, step] of [
     ['the value of secret "mcp/gh#token" exceeds 65536 bytes', 'commit'],

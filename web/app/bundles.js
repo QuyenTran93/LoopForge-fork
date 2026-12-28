@@ -561,12 +561,24 @@ function bundleImportSetProject(projectId){
   if(projectId!==s.target.projectId){s.decisions={};s.decidable={};s.focusKey=null;s.plan=null}
   s.target.projectId=projectId;s.target.sandbox=BUNDLE_AUTO_SANDBOX;
 }
+// MCP conflicts depend on the MCP scope too (project vs personal servers):
+// switching scope drops the MCP decisions so overwrite/rename chosen for one
+// scope is never sent for the other. Other asset types keep their choices.
+function bundleImportSetMcpScope(scope){
+  const s=bundleImport,next=scope==='personal'?'personal':'project';
+  if(next!==(s.target.mcpScope==='personal'?'personal':'project')){
+    for(const key of Object.keys(s.decisions))if(key.startsWith('mcp/'))delete s.decisions[key];
+    for(const key of Object.keys(s.decidable))if(key.startsWith('mcp/'))delete s.decidable[key];
+    if(s.focusKey?.key?.startsWith?.('mcp/'))s.focusKey=null;
+  }
+  s.target.mcpScope=next;
+}
 function bundleImportFieldChange(el){
   const s=bundleImport;if(!s||!el)return;
   if(el.id==='bundleImportFile')return;
   if(el.name==='bundleProject'){bundleImportSetProject(el.value);renderBundleImport();return scheduleBundleImportPreview()}
   if(el.name==='bundleShared'){s.target.shared=!!el.checked;return scheduleBundleImportPreview()}
-  if(el.name==='bundleMcpScope'){s.target.mcpScope=el.value;return scheduleBundleImportPreview()}
+  if(el.name==='bundleMcpScope'){bundleImportSetMcpScope(el.value);return scheduleBundleImportPreview()}
   if(el.name==='bundleSandbox'){s.target.sandbox=el.value;return scheduleBundleImportPreview()}
   if(el.dataset?.bundleDecision!=null){
     const key=el.dataset.bundleDecision,action=el.value,item=(s.plan?.items||[]).find(x=>bundleImportKey(x)===key);

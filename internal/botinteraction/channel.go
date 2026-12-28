@@ -14,6 +14,7 @@ const (
 	ChannelFeishu   = "feishu"
 	ChannelDingTalk = "dingtalk"
 	ChannelDiscord  = "discord"
+	ChannelSlack    = "slack"
 )
 
 // ErrChannelNotReady is returned for a channel kind without a registered or
@@ -191,4 +192,62 @@ type progressConn interface {
 type cardConn interface {
 	sendCard(ctx context.Context, chatID string, card map[string]any) SendResult
 	updateActionCard(ctx context.Context, item domain.BotInteraction, result string, finish bool) error
+}
+
+// CardUpdateOutcome classifies an attempt to edit a sent action card.
+type CardUpdateOutcome string
+
+const (
+	// CardUpdated: the platform accepted the edit.
+	CardUpdated CardUpdateOutcome = "updated"
+	// CardUpdateRetryable: transient failure (timeout, 5xx, rate limit).
+	CardUpdateRetryable CardUpdateOutcome = "retryable"
+	// CardUpdatePermanent: the platform refused the edit (4xx, message gone,
+	// missing permission); retrying cannot help.
+	CardUpdatePermanent CardUpdateOutcome = "permanent"
+	// CardUpdateUnsupported: the channel cannot edit sent cards.
+	CardUpdateUnsupported CardUpdateOutcome = "unsupported"
+	// CardUpdateWaiting: the update is still in progress elsewhere (for
+	// example a message queued on a live connection); check again later
+	// without using up an attempt. The channel bounds how long it waits.
+	CardUpdateWaiting CardUpdateOutcome = "waiting"
+)
+
+// CardUpdateMaxAttempts bounds the sync attempts of one card; a retryable
+// failure on the last attempt ends the card as sync_failed.
+const CardUpdateMaxAttempts = 3
+
+// CardUpdateCanceller is an optional refinement of CardUpdater for channels
+// whose update may still be pending elsewhere (a queued message): the sync
+// worker calls it when it stops syncing a card, so nothing goes out later.
+type CardUpdateCanceller interface {
+	CancelCardUpdate(bot domain.NotificationBot, delivery domain.NotificationDelivery)
+}
+
+// CardUpdateTimeouter is an optional refinement of CardUpdater for channels
+// whose update needs longer than the default send timeout (it must stay
+// below the card sync lease).
+type CardUpdateTimeouter interface {
+	CardUpdateTimeout() time.Duration
+}
+
+// CardUpdateResult is the outcome of CardUpdater.UpdateCard.
+type CardUpdateResult struct {
+	Outcome    CardUpdateOutcome
+	SafeDetail string // admin visible, never contains secrets
+}
+
+// CardUpdater edits an already-sent action card to its resolved state. It is
+// an optional capability of a Channel; channels without it keep their cards
+// as sent (card_state unsupported).
+type CardUpdater interface {
+	UpdateCard(ctx context.Context, bot domain.NotificationBot, cred Credential,
+		delivery domain.NotificationDelivery, card *PushCard, res domain.GateCardResolution) CardUpdateResult
+}
+
+// CardUpdateChecker is an optional refinement of CardUpdater for channels
+// whose edit support depends on the bot configuration (for example DingTalk
+// sends plain text, which cannot be edited, when no card template is set).
+type CardUpdateChecker interface {
+	CanUpdateCard(bot domain.NotificationBot) bool
 }

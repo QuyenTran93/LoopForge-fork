@@ -14,6 +14,7 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
+	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"agentflow/internal/tracker"
 )
@@ -158,7 +159,10 @@ func TestNativeMainBotControlDoesNotBorrowAnotherRunOrWriterLease(t *testing.T) 
 			if checkpoint.LeaseToken != token {
 				t.Fatal("unrelated workspace lease changed")
 			}
-			if !strings.Contains(text, "deadline") && !strings.Contains(text, "工作区") {
+			// The synchronous restore no longer follows the caller's deadline
+			// (a disconnecting client must not abort it), so the unrelated
+			// lease is refused as busy rather than by the caller timing out.
+			if !strings.Contains(text, "deadline") && !strings.Contains(text, repo.ErrWorkspaceInUse.Error()) {
 				t.Fatal("unexpected unrelated lease error", text)
 			}
 		})

@@ -59,7 +59,7 @@ func (h *assistantHandlers) sessionRepository(c *gin.Context) {
 		return
 	}
 	stored, _ := h.repo.AssistantSession(ownerID, s.ID)
-	c.JSON(200, stored)
+	writeTranscriptJSON(c, 200, assistantSessionForViewer(c.Request, stored, u.ID))
 }
 
 func conversationRepositoryLocked(s domain.AssistantSession) bool {

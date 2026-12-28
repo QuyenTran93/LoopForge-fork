@@ -624,7 +624,8 @@
   #assetsView .asset-heading { align-items: flex-start; }
   #assetsView .asset-search { width: 100%; }
   #assetsView .asset-dhead { position: static; }
-  #assetsView .asset-acts { flex-wrap: wrap; }
+  #assetsView .asset-acts { flex: 1 1 100%; min-width: 0; flex-wrap: wrap; justify-content: flex-start; }
+  #assetsView .asset-acts .asset-badge.is-ro { height: auto; min-height: 28px; max-width: 100%; padding-block: 6px; white-space: normal; line-height: 1.35; }
   #assetsView .asset-grid { grid-template-columns: minmax(0, 1fr); }
   #assetsView .sandbox-env-grid { grid-template-columns: minmax(0, 1fr); }
   #assetsView .sandbox-card { padding: 14px 16px; }

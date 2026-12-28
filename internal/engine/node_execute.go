@@ -543,7 +543,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	// node (a resume, rework or takeover racing a winding-down attempt) waits.
 	unlock := e.lockNodeExec(runID, node.ID)
 	defer unlock()
-	lang := locale.Language(currentLease.ExecutionContext.Language).Resolved()
+	lang := locale.Language(currentLease.ExecutionContext.Language).Content()
 	executionGeneration := currentLease.Generation
 	executionAttempt := 0
 	var checkedRole *domain.AgentDefinition
@@ -834,7 +834,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		}
 		return nil
 	}); err != nil {
-		if ctx.Err() != nil || errors.Is(err, gitwork.ErrWorkBranchExists) || !firstRepositoryAgent(wf, node) {
+		if ctx.Err() != nil || !gitwork.AgentCanRecoverCheckout(err) || runHasProtectedBaseBranch(current) || !firstRepositoryAgent(wf, node) {
 			failNode(err, nodeRejects(node))
 			return
 		}
@@ -948,7 +948,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		if preparationErr != nil {
 			// A remote execution machine prepares its own checkout. Let its
 			// first Agent recover a checkout failure there as well.
-			if e.defaultExecutionRunner(current) == "" || !firstRepositoryAgent(wf, node) || !strings.Contains(preparationErr.Error(), "repositories") || ctx.Err() != nil {
+			if e.defaultExecutionRunner(current) == "" || !firstRepositoryAgent(wf, node) || !strings.Contains(preparationErr.Error(), "repositories") || !gitwork.AgentCanRecoverCheckout(preparationErr) || runHasProtectedBaseBranch(current) || ctx.Err() != nil {
 				failNode(preparationErr, nodeRejects(node))
 				return
 			}
@@ -1236,7 +1236,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			for _, ref := range assets.MissingMCPServers {
 				warnMCPSkipped("Role MCP " + ref + " is not configured for this project or the responsible user (checked: project MCP with this key, personal MCP with this key, the referenced asset); skipped")
 			}
-			options := runtime.InvocationOptions{Language: string(lang.Resolved()), LocalizeBuiltinAssets: wf.Generic, RunID: runID, NodeID: node.ID, ResumeSessionID: resumeSessionID, Repositories: current.RepositoryContexts()}
+			options := runtime.InvocationOptions{Language: string(lang.Content()), LocalizeBuiltinAssets: wf.Generic, RunID: runID, NodeID: node.ID, ResumeSessionID: resumeSessionID, Repositories: current.RepositoryContexts()}
 			if ex.Kind == "codex" {
 				options.CodexContextWindow = runtime.CodexModelContextWindow(sb.credentialSnapshot().Codex.Models, ex.Model)
 			}
@@ -1258,7 +1258,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				workspace := runnerWorkspaceRel(current, node.ID)
 				result, dispatchErr := e.dispatchRunnerTask(ctx, execMachine, current, effectiveNode, sb, workspace, ex, agent, assets, prompt, invocationID, options, sink)
 				if ex.Kind == "codebuddy" && ctx.Err() == nil {
-					dispatchErr = runtime.ExplainCodeBuddyCredentialRejection(sb.credentialSnapshot().CodeBuddy, result, dispatchErr)
+					dispatchErr = runtime.ExplainCodeBuddyCredentialRejection(lang, sb.credentialSnapshot().CodeBuddy, result, dispatchErr)
 				}
 				if dispatchErr == nil {
 					gateExec = func(command string, target executionTarget, gateSink runtime.EventSink) (string, error) {
@@ -1289,7 +1289,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			}
 			result, runErr := e.runner.Run(ctx, sb, invocationID, ex, agent, boundAssets, prompt, options, sink)
 			if ex.Kind == "codebuddy" && ctx.Err() == nil {
-				runErr = runtime.ExplainCodeBuddyCredentialRejection(sb.credentialSnapshot().CodeBuddy, result, runErr)
+				runErr = runtime.ExplainCodeBuddyCredentialRejection(lang, sb.credentialSnapshot().CodeBuddy, result, runErr)
 			}
 			return result, runErr
 		}

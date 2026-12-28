@@ -363,12 +363,13 @@ func (h *runsHandlers) run(c *gin.Context) {
 			return
 		}
 		events := make([]domain.TelemetryEvent, 0, len(page.Events))
+		lang := locale.Request(c.Request)
 		for _, event := range page.Events {
 			safe := slimTelemetryEvent(event)
 			if c.Query("expanded") == "true" {
 				safe = expandedTelemetryEvent(event)
 			}
-			events = append(events, safe)
+			events = append(events, localizeTelemetryEvent(safe, lang))
 		}
 		c.JSON(200, map[string]any{"runId": id, "sequence": page.Sequence, "events": events, "nextAfter": page.NextAfter, "nextBefore": page.NextBefore, "hasMore": page.HasMore})
 	case "/api/runs/:id/logs":
@@ -452,8 +453,18 @@ func (h *runsHandlers) run(c *gin.Context) {
 			c.Header("Content-Security-Policy", "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https:; font-src data: https:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'")
 			c.Header("X-Frame-Options", "SAMEORIGIN")
 			mediaType = "text/html; charset=utf-8"
-		} else if strings.HasPrefix(mediaType, "text/") && !strings.Contains(mediaType, ";") {
-			mediaType += "; charset=utf-8"
+		} else {
+			// Every other artifact is workspace-authored too and is shown inline on
+			// the platform origin: an SVG (or XML) document opened in a window of its
+			// own, for instance from a preview popup, would otherwise run its scripts
+			// with the viewer's session. No script may run and the document gets an
+			// opaque origin; images, PDFs and text still render.
+			c.Header("Content-Security-Policy", runArtifactInlineCSP(mediaType))
+			c.Header("X-Content-Type-Options", "nosniff")
+			c.Header("X-Frame-Options", "SAMEORIGIN")
+			if strings.HasPrefix(mediaType, "text/") && !strings.Contains(mediaType, ";") {
+				mediaType += "; charset=utf-8"
+			}
 		}
 		c.Header("Content-Disposition", fmt.Sprintf("inline; filename=%q", fileName))
 		c.DataFromReader(http.StatusOK, artifact.Size, mediaType, body, nil)
@@ -463,10 +474,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			if rejectBlockedIssueRun(h.deps, c, id) || !h.requireRunNodeApprover(c, id, req.NodeID) {
 				return
 			}
-			err := h.engine.Approve(id, req.NodeID, req.Context, decisionExpectation(req.NodeID, req.Expected)...)
-			if err == nil {
-				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, req.NodeID, "Approved on the platform; continuing the flow.")
-			}
+			err := h.engine.ApproveContext(h.runActorContext(c.Request), id, req.NodeID, req.Context, decisionExpectation(req.NodeID, req.Expected)...)
 			respond(c, err)
 		}
 	case "/api/runs/:id/reject":
@@ -475,10 +483,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			if rejectBlockedIssueRun(h.deps, c, id) || !h.requireRunNodeApprover(c, id, req.NodeID) {
 				return
 			}
-			err := h.engine.Reject(id, req, decisionExpectation(req.NodeID, req.Expected)...)
-			if err == nil {
-				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, req.NodeID, "Sent back upstream for rework on the platform.")
-			}
+			err := h.engine.RejectContext(h.runActorContext(c.Request), id, req, decisionExpectation(req.NodeID, req.Expected)...)
 			respond(c, err)
 		}
 	case "/api/runs/:id/retry":
@@ -490,10 +495,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			if h.prepareRunActivationWorkspace(c, id) {
 				return
 			}
-			err := h.engine.RetryContext(c.Request.Context(), id, req.NodeID, req.Reason, req.Context, decisionExpectation(req.NodeID, req.Expected)...)
-			if err == nil {
-				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, req.NodeID, "Retrying the current node from the platform.")
-			}
+			err := h.engine.RetryContext(h.runActorContext(c.Request), id, req.NodeID, req.Reason, req.Context, decisionExpectation(req.NodeID, req.Expected)...)
 			respond(c, err)
 		}
 	case "/api/runs/:id/decline-retry":
@@ -504,20 +506,14 @@ func (h *runsHandlers) run(c *gin.Context) {
 			if !h.requireRunNodeApprover(c, id, req.NodeID) {
 				return
 			}
-			err := h.engine.DeclineRetry(id, req.NodeID)
-			if err == nil {
-				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, req.NodeID, "Platform chose not to retry.")
-			}
+			err := h.engine.DeclineRetryContext(h.runActorContext(c.Request), id, req.NodeID)
 			respond(c, err)
 		}
 	case "/api/runs/:id/cancel":
-		err := h.engine.Cancel(id)
-		if err == nil {
-			h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, "", "Platform cancelled the whole run.")
-		}
+		err := h.engine.CancelContext(h.runActorContext(c.Request), id)
 		respond(c, err)
 	case "/api/runs/:id/pause":
-		respond(c, h.engine.Pause(id))
+		respond(c, h.engine.PauseContext(h.runActorContext(c.Request), id))
 	case "/api/runs/:id/resume":
 		var req domain.HumanDecision
 		if decode(c, &req) {
@@ -527,10 +523,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			if h.prepareRunActivationWorkspace(c, id) {
 				return
 			}
-			err := h.engine.ResumePausedContext(c.Request.Context(), id, req.Context)
-			if err == nil {
-				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, "", "Platform resumed the run.")
-			}
+			err := h.engine.ResumePausedContext(h.runActorContext(c.Request), id, req.Context)
 			respond(c, err)
 		}
 	case "/api/runs/:id/refresh-sop":
@@ -541,10 +534,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			if rejectBlockedIssueRun(h.deps, c, id) {
 				return
 			}
-			err := h.engine.Pass(id, req.NodeID, req.Context, decisionExpectation(req.NodeID, req.Expected)...)
-			if err == nil {
-				h.syncDiscordApprovalAfterWeb(c.Request.Context(), id, req.NodeID, "Platform passed the node manually.")
-			}
+			err := h.engine.PassContext(h.runActorContext(c.Request), id, req.NodeID, req.Context, decisionExpectation(req.NodeID, req.Expected)...)
 			respond(c, err)
 		}
 	default:
@@ -563,6 +553,19 @@ func artifactFileName(artifact domain.Artifact) string {
 
 func baseMediaType(mediaType string) string {
 	return strings.ToLower(strings.TrimSpace(strings.Split(mediaType, ";")[0]))
+}
+
+// runArtifactInlineCSP is the policy of a non-HTML run artifact shown inline:
+// no scripts at all (default-src 'none' without script-src) and, for documents
+// that could carry them (SVG, XML), a sandbox with an opaque origin as well.
+// PDFs are left unsandboxed because browsers refuse to show a PDF in a
+// sandboxed document; they run no page script under default-src 'none'.
+func runArtifactInlineCSP(mediaType string) string {
+	const base = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+	if strings.EqualFold(baseMediaType(mediaType), "application/pdf") {
+		return base
+	}
+	return "sandbox; " + base
 }
 
 func isHTMLRunArtifact(artifact domain.Artifact) bool {
@@ -604,6 +607,18 @@ func publicRun(run domain.Run, summary bool, languages ...locale.Language) domai
 	if len(languages) > 0 {
 		lang = languages[0]
 	}
+	if len(languages) == 0 {
+		return publicRunView(run, summary, lang)
+	}
+	// Platform copy follows the reader's display language, not the run's.
+	// Node text is translated before the view clips it; events after the
+	// view caps them.
+	run = publicRunView(localizeRunNodes(run, languages[0]), summary, lang)
+	run.Events = localizeRunEvents(run.Events, languages[0])
+	return run
+}
+
+func publicRunView(run domain.Run, summary bool, lang locale.Language) domain.Run {
 	run.WorkflowSnapshot = run.WorkflowSnapshot.LocalizedTemplate(lang)
 	run.MarkStaleArtifacts()
 	if run.ArtifactCount == 0 {
@@ -684,7 +699,11 @@ func publicRun(run domain.Run, summary bool, languages ...locale.Language) domai
 
 // publicLiveRun keeps finished-node output, artifact metadata and admission
 // decisions in SSE. Logs and telemetry arrive as deltas.
-func publicLiveRun(run domain.Run) domain.Run {
+func publicLiveRun(run domain.Run, languages ...locale.Language) domain.Run {
+	if len(languages) > 0 {
+		// Translate node text before the view clips it.
+		run = localizeRunNodes(run, languages[0])
+	}
 	// A published snapshot can include the full event history. Read admission
 	// events from it before the detail view's history cap is applied.
 	events := run.Events
@@ -707,6 +726,9 @@ func publicLiveRun(run domain.Run) domain.Run {
 		}
 	}
 	run.Input = clipRunText(run.Input, 500)
+	if len(languages) > 0 {
+		run.Events = localizeRunEvents(run.Events, languages[0])
+	}
 	return run
 }
 

@@ -102,6 +102,24 @@ func TestRepositoryPreviewServesAndDownloadsBothSites(t *testing.T) {
 		strings.Contains(hub.Body.String(), "Inventory API") || strings.Contains(hub.Body.String(), "legacy site") {
 		t.Fatalf("unexpected site list: %d %s", hub.Code, hub.Body.String())
 	}
+	// Opened in a window of its own, a page is framed by the platform, so
+	// its root navigations reach the stray recovery; the frame's own
+	// request gets the page.
+	windowReq := httptest.NewRequest(http.MethodGet, rawURL+shop+"/cart/?a=1", nil)
+	windowReq.Header.Set("Sec-Fetch-Dest", "document")
+	windowReq.Header.Set("Sec-Fetch-Mode", "navigate")
+	windowRec := httptest.NewRecorder()
+	svc.ServeHTTP(windowRec, windowReq)
+	if windowRec.Code != http.StatusOK || !strings.Contains(windowRec.Body.String(), `<iframe src="`+baseURL.Path+shop+`/cart/?a=1"`) ||
+		strings.Contains(windowRec.Body.String(), "shop</body>") || windowRec.Header().Get("Content-Security-Policy") != standaloneFrameCSP {
+		t.Fatalf("standalone window: %d %v %s", windowRec.Code, windowRec.Header(), windowRec.Body.String())
+	}
+	windowReq.Header.Set("Sec-Fetch-Dest", "iframe")
+	windowRec = httptest.NewRecorder()
+	svc.ServeHTTP(windowRec, windowReq)
+	if windowRec.Code != http.StatusOK || !strings.Contains(windowRec.Body.String(), "shop") || strings.Contains(windowRec.Body.String(), "<iframe") {
+		t.Fatalf("framed page: %d %s", windowRec.Code, windowRec.Body.String())
+	}
 	if redirect := get(shop + "/public%20build/start.html?cart=1"); redirect.Code != http.StatusFound || redirect.Header().Get("Location") != baseURL.Path+shop+"/?cart=1" {
 		t.Fatalf("site index redirect = %d %s", redirect.Code, redirect.Header().Get("Location"))
 	}

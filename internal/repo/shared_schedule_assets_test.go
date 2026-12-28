@@ -109,7 +109,10 @@ func TestSharedScheduleSharesPrivateSkillAndPreservesStoredFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := st.Skill(skill.ID)
-	files := st.SkillFileContents(skill.ID)
+	files, err := st.SkillFileContents(skill.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	job := domain.ScheduleJob{ID: "private-direct", Name: "Private", ProjectID: "source", SkipDispatch: true, AssistantPrompt: "inspect", References: []domain.AssistantReference{{Type: "skill", ID: skill.ID}}}
 	if err := st.PutScheduleJob(job); err != nil {
 		t.Fatal(err)
@@ -123,7 +126,11 @@ func TestSharedScheduleSharesPrivateSkillAndPreservesStoredFiles(t *testing.T) {
 	}
 	saved, _ := st.Skill(skill.ID)
 	before.Shared, before.UpdatedAt = true, saved.UpdatedAt
-	if !reflect.DeepEqual(before, saved) || !reflect.DeepEqual(files, st.SkillFileContents(skill.ID)) {
+	after, err := st.SkillFileContents(skill.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, saved) || !reflect.DeepEqual(files, after) {
 		t.Fatalf("sharing changed skill data: before=%+v after=%+v", before, saved)
 	}
 	if err := st.ValidateSharedScheduleAssets(v); err != nil {

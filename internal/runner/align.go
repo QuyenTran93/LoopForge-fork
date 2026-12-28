@@ -47,6 +47,9 @@ func alignBaseline(ctx context.Context, dir string, inv *domain.RunnerInvocation
 	clone.Ref, clone.WorkBranch = integrate, ""
 	clone.RequireExistingWorkBranch = false
 	clone.ShallowClone = false
+	// The align checkout reports a missing integration branch as is; only a
+	// LOOP checkout of an epic base branch uses the missing base branch error.
+	clone.DefaultBranch = ""
 	if err := checkoutRepository(ctx, dir, &clone); err != nil {
 		return domain.RunnerAlignResult{}, err
 	}

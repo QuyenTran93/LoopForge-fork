@@ -320,6 +320,7 @@ func TestDockerSandboxUsesRelayNetworkOnlyWhenRequested(t *testing.T) {
 		{name: "Codex login relay", runnerLoginRelay: true, wantNetwork: "chat-network"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			stubDockerDaemonRootless(t, false)
 			workspace := t.TempDir()
 			cvRInstallFakeDocker(t, workspace)
 			argsFile := filepath.Join(t.TempDir(), "create-args")
@@ -370,6 +371,7 @@ func TestDockerSandboxAddsHostGatewayForCredentialRelay(t *testing.T) {
 		{name: "Codex login relay", runnerLoginRelay: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			stubDockerDaemonRootless(t, false)
 			workspace := t.TempDir()
 			cvRInstallFakeDocker(t, workspace)
 			argsFile := filepath.Join(t.TempDir(), "create-args")
@@ -397,6 +399,53 @@ func TestDockerSandboxAddsHostGatewayForCredentialRelay(t *testing.T) {
 			args := string(data)
 			if count := strings.Count(args, "\n--add-host\nhost.docker.internal:host-gateway\n"); count != 1 {
 				t.Fatalf("docker create --add-host host.docker.internal:host-gateway count = %d, want exactly 1: %s", count, args)
+			}
+		})
+	}
+}
+
+func TestDockerSandboxRootlessHostGateway(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		relayHost    string
+		conversation bool
+		wantAddHost  bool
+	}{
+		{name: "normal SOP run"},
+		{name: "conversation uses the detected host address", conversation: true},
+		{name: "explicit host.docker.internal keeps the mapping", relayHost: "host.docker.internal", conversation: true, wantAddHost: true},
+		{name: "explicit host address", relayHost: "10.20.30.40", conversation: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubDockerDaemonRootless(t, true)
+			stubConversationHostNetwork(t, "192.168.1.20", nil)
+			workspace := t.TempDir()
+			cvRInstallFakeDocker(t, workspace)
+			argsFile := filepath.Join(t.TempDir(), "create-args")
+			t.Setenv("CVR_DOCKER_CREATE_ARGS", argsFile)
+			t.Setenv("AGENTFLOW_DOCKER_NETWORK", "")
+			t.Setenv("AGENTFLOW_CONVERSATION_DOCKER_NETWORK", "")
+			t.Setenv("AGENTFLOW_CONVERSATION_RELAY_HOST", tc.relayHost)
+			requirements := SandboxRequirements{PrivateHome: true}
+			if tc.conversation {
+				requirements.ConversationRoot = t.TempDir()
+			}
+			ctx := context.Background()
+			sandbox, err := createDocker(ctx, "rootless-gateway", workspace, domain.SandboxProfile{Driver: "docker"}, requirements, domain.DockerfileDefinition{Content: "FROM scratch"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sandbox.Close(ctx)
+			if err := sandbox.(*dockerSandbox).BindWorkspace(ctx); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(argsFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := string(data)
+			if got := strings.Contains(args, "\n--add-host\n"); got != tc.wantAddHost {
+				t.Fatalf("rootless docker create --add-host = %v, want %v: %s", got, tc.wantAddHost, args)
 			}
 		})
 	}

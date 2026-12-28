@@ -17,7 +17,7 @@ import (
 func (h *catalogHandlers) adoptGenericWorkflow(template domain.WorkflowDefinition, id, name, owner, projectID string, languages ...locale.Language) (domain.WorkflowDefinition, error) {
 	lang := locale.Chinese
 	if len(languages) > 0 {
-		lang = languages[0]
+		lang = languages[0].Content() // the copy is stored content
 	}
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
@@ -81,7 +81,7 @@ func (h *catalogHandlers) adoptGenericWorkflow(template domain.WorkflowDefinitio
 func (h *catalogHandlers) cloneGenericTemplateAgents(workflowID, projectID string, languages ...locale.Language) (map[string]string, error) {
 	lang := locale.Chinese
 	if len(languages) > 0 {
-		lang = languages[0]
+		lang = languages[0].Content() // cloned roles are stored content
 	}
 	template, ok := h.repo.GenericTemplateByWorkflow(workflowID)
 	if !ok {
@@ -153,7 +153,7 @@ func (h *catalogHandlers) cloneGenericTemplateRules(sources []domain.RuleDefinit
 		rule := source
 		rule.Name = lang.Message(rule.Name)
 		rule.Description = lang.Message(rule.Description)
-		rule.Content = lang.Message(rule.Content)
+		rule.Content = lang.ExactMessage(rule.Content)
 		rule.ID = h.availableGenericRuleID(source.ID, projectID)
 		rule.ProjectID = projectID
 		rule.Shared = false

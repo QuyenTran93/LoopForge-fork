@@ -33,7 +33,10 @@ type Engine struct {
 	// bounds and lease renewal in tests only.
 	restoreTimings      *workspaceRestoreTimings
 	restoreLeaseRenewer func(id, token string, now time.Time) error
-	conversationSaves   sync.Map // background save token -> context.CancelFunc
+	// refreshRestoreHook replaces the checkpoint restore of a rewind+refresh
+	// in tests only.
+	refreshRestoreHook func(ctx context.Context, run domain.Run) error
+	conversationSaves  sync.Map // background save token -> context.CancelFunc
 	// workspaceFacts are the latest facts an execution machine reported
 	// per run, read where the engine used to inspect its own workspace copy.
 	workspaceFacts map[string]domain.RunnerWorkspaceFacts

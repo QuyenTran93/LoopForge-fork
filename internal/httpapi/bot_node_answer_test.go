@@ -520,3 +520,30 @@ func TestPlainMessageIsNotANodeAnswer(t *testing.T) {
 		t.Fatal("prefix without colon accepted")
 	}
 }
+
+// An answer still reaches the node when the chat turn that carried it has
+// already timed out, and the retry is credited to the IM user (review F7).
+func TestNodeAnswerOutlivesChatTurnDeadline(t *testing.T) {
+	f := newNodeQuestionFixture(t, domain.BotChannelFeishu)
+	f.ask("run-q", nodeQuestionText)
+	turn, cancel := context.WithCancel(context.Background())
+	cancel()
+	item := domain.BotInteraction{ID: "msg-deadline", BotID: f.bot.ID, ConversationID: f.conv.ID, SenderID: "ou-member", Content: "@Bot 回答：手机号和邮箱都要支持"}
+	reply, handled := f.h.botNodeAnswer(turn, f.bot, f.conv, item)
+	if !handled || !strings.Contains(reply, "已把答案提交") {
+		t.Fatalf("reply = %q", reply)
+	}
+	run, _ := f.s.RunState("run-q")
+	if node := run.Nodes["define"]; node.Status != "pending" || !strings.Contains(node.Feedback, "手机号和邮箱都要支持") {
+		t.Fatalf("node = %+v", node)
+	}
+	for i := len(run.Events) - 1; i >= 0; i-- {
+		if ev := run.Events[i]; ev.Type == "node.retry_requested" {
+			if ev.Actor == nil || ev.Actor.Kind != domain.RunActorUser {
+				t.Fatalf("actor = %+v", ev.Actor)
+			}
+			return
+		}
+	}
+	t.Fatal("no node.retry_requested event")
+}

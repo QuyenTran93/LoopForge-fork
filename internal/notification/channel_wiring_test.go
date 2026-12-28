@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -22,11 +23,37 @@ func TestClassifyProviderSend(t *testing.T) {
 		{failure(850003), botinteraction.Rejected, "850003"},
 		{errNotificationContentLength, botinteraction.Rejected, "invalid_content"},
 		{errors.New("WeCom did not confirm successful send"), botinteraction.Unknown, "unconfirmed"},
+		{notStarted(errors.New("WeCom auth network request failed")), botinteraction.NotDelivered, "not_started"},
+		// A platform refusal while getting the token stays a rejection.
+		{notStarted(failure(853006)), botinteraction.Rejected, "853006"},
 	}
 	for _, tc := range cases {
-		if got := classifyProviderSend(tc.err); got.Outcome != tc.want || got.Code != tc.code {
+		got := classifyProviderSend(tc.err)
+		if got.Outcome != tc.want || got.Code != tc.code || got.Retryable != (tc.want == botinteraction.NotDelivered) {
 			t.Errorf("%v: %+v", tc.err, got)
 		}
+	}
+}
+
+// Failures before wecom-cli starts (token request, missing binary) are
+// marked not started: nothing can have been submitted.
+func TestCLIProviderSendFailuresBeforeStartAreNotDelivered(t *testing.T) {
+	status := http.StatusBadGateway
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"errcode": 0, "token": "tok"})
+	}))
+	defer server.Close()
+	p := &CLIProvider{HTTP: server.Client(), authURL: server.URL, Binary: "agentflow-missing-wecom-cli"}
+	if got := classifyProviderSend(p.Send(context.Background(), "bot", "secret", "chat", "hi")); got.Outcome != botinteraction.NotDelivered || !got.Retryable {
+		t.Fatalf("token failure = %+v", got)
+	}
+	status = http.StatusOK
+	if got := classifyProviderSend(p.Send(context.Background(), "bot", "secret", "chat", "hi")); got.Outcome != botinteraction.NotDelivered || !strings.Contains(got.SafeDetail, "missing wecom-cli") {
+		t.Fatalf("missing binary = %+v", got)
 	}
 }
 

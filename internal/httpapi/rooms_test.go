@@ -150,6 +150,20 @@ func TestRoomCreatesIssueAndDispatchesSOP(t *testing.T) {
 	if decision.Kind != domain.ChatKindDecision || decision.NodeName != "人工确认" {
 		t.Fatalf("decision: %+v", decision)
 	}
+	// The room decision is credited to the user who made it, not the engine.
+	if decided, ok := s.RunState(dispatched.Task.RunID); ok {
+		var approved *domain.RunEvent
+		for i := range decided.Events {
+			if decided.Events[i].Type == "gate.approved" {
+				approved = &decided.Events[i]
+			}
+		}
+		if approved == nil || approved.Actor == nil || approved.Actor.Kind != domain.RunActorUser || approved.Actor.UserID != owner.ID {
+			t.Fatalf("room approval actor: %+v", approved)
+		}
+	} else {
+		t.Fatal("decided run missing")
+	}
 	var final []domain.ChatMessage
 	for i := 0; i < 50; i++ {
 		final = requestJSONAuthed[[]domain.ChatMessage](t, h, owner, http.MethodGet, "/api/rooms/"+room.ID+"/messages", nil, http.StatusOK)

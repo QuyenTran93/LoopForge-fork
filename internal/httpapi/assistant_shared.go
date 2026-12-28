@@ -102,7 +102,7 @@ func (h *assistantHandlers) runConversation(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "no-store")
 	session.IssueID = r.ExecutionContext.IssueID
-	c.JSON(200, sanitizeAssistantSessionForViewer(session, user.ID))
+	writeTranscriptJSON(c, 200, assistantSessionForViewer(c.Request, session, user.ID))
 }
 func sharedTranscriptPrefix(old []assistantMessage, next []assistantMessage) bool {
 	if len(next) < len(old) {
@@ -125,7 +125,7 @@ func assistantSystemPromptForRequest(req assistantRequest, mode string) string {
 	if req.sopDesigner() {
 		return req.language.Text(assistantSOPDesignerSystemPrompt, assistantEnglishDesignerSystem)
 	}
-	if req.language == "en" {
+	if req.language.IsEnglish() {
 		return withSpaceDeliverable(req, assistantEnglishSystemPrompt(mode))
 	}
 	return withSpaceDeliverable(req, assistantSystemPromptForMode(mode))

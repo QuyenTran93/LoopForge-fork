@@ -63,6 +63,15 @@ func controlledBaseEnvironment(base []string) []string {
 		"CODEBUDDY_INTERNET_ENVIRONMENT=",
 		"AGENTFLOW_GIT_TOKEN=",
 		"AGENTFLOW_PROJECT_CREDENTIAL_KEY=",
+		// Control plane secrets: a host-side agent that can read its own
+		// environment (/proc/self/environ) must not learn them.
+		"AGENTFLOW_SESSION_SECRET=",
+		"AGENTFLOW_MYSQL_DSN=",
+		"AGENTFLOW_IDENTITY_HEADER_SECRET=",
+		"AGENTFLOW_RUNNER_BOOTSTRAP_TOKEN=",
+		"LOOPFORGE_KNOWLEDGE_SECRET_KEY=",
+		// Master keys for credentials stored in the database (credcrypt).
+		"AGENTFLOW_CREDENTIAL_KEYS=",
 		"GH_TOKEN=",
 		"GITHUB_TOKEN=",
 		"AGENTFLOW_MCP_CONFIG=",
@@ -86,7 +95,8 @@ func controlledBaseEnvironment(base []string) []string {
 	}
 	filtered := make([]string, 0, len(base))
 	for _, entry := range base {
-		drop := false
+		key, _, _ := strings.Cut(entry, "=")
+		drop := isSecretEnvKey(key)
 		for _, prefix := range blocked {
 			if strings.HasPrefix(entry, prefix) {
 				drop = true
@@ -98,6 +108,29 @@ func controlledBaseEnvironment(base []string) []string {
 		}
 	}
 	return filtered
+}
+
+// secretEnvSuffixes mark platform variables that carry credentials. Values the
+// runtime deliberately hands to a child (for example AGENTFLOW_MCP_TOKEN) are
+// added through the environment overlays after this filter, so they survive.
+var secretEnvSuffixes = []string{
+	"_SECRET", "_SECRET_KEY", "_KEY", "_KEYS", "_TOKEN", "_DSN", "_PASSWORD",
+	"_CREDENTIAL", "_CREDENTIALS", "_API_KEY",
+}
+
+// isSecretEnvKey reports whether a control plane variable (AGENTFLOW_* or
+// LOOPFORGE_*) looks like a secret that must not reach a child process.
+func isSecretEnvKey(key string) bool {
+	upper := strings.ToUpper(key)
+	if !strings.HasPrefix(upper, "AGENTFLOW_") && !strings.HasPrefix(upper, "LOOPFORGE_") {
+		return false
+	}
+	for _, suffix := range secretEnvSuffixes {
+		if strings.HasSuffix(upper, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 type processSandbox struct {

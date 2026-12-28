@@ -117,7 +117,8 @@ ctx.state = initialState;
 const ownMenu = ctx.sopCardMenuHTML(wf('own'));
 assert.ok(ownMenu.includes('data-share-workflow="own"') && ownMenu.includes('共享给其他项目'), ownMenu);
 assert.ok(ownMenu.includes('class="issue-popover-item danger" data-sop-action="delete" data-delete-workflow="own"'), ownMenu);
-assert.strictEqual(count(ownMenu, 'role="menuitem"'), 4, ownMenu);
+assert.strictEqual(count(ownMenu, 'role="menuitem"'), 5, ownMenu);
+assert.ok(ownMenu.includes('data-sop-action="export" data-export-workflow="own"') && ownMenu.includes('导出'), 'project LOOPs export from the ⋯ menu');
 assert.ok(ownMenu.includes('data-archive-workflow="own"') && ownMenu.includes('data-workflow-dependencies="own"'));
 assert.ok(ctx.sopCardMenuHTML(wf('own-shared')).includes('取消共享'));
 ctx.admin = false;
@@ -127,6 +128,7 @@ assert.ok(!genMenu.includes('data-edit-generic'), 'only platform admins edit gen
 ctx.admin = true;
 genMenu = ctx.sopCardMenuHTML(wf('gen'));
 assert.ok(genMenu.includes('data-edit-generic="gen"') && genMenu.includes('编辑模板'), genMenu);
+assert.ok(genMenu.includes('data-export-workflow="gen"'), 'generic templates export too');
 
 // ---------- Badge tones ----------
 const tone = (m, live = 0) => ctx.sopHealthTone(ctx.metricHealth(m, live)).tone;

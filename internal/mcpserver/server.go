@@ -16,12 +16,20 @@ import (
 	"strings"
 
 	"agentflow/internal/application"
+	"agentflow/internal/domain"
 )
 
 const (
 	serverName    = "agentflow-platform"
 	serverVersion = "1.0.0"
+	// maxInvokeResponseBytes bounds one proxied REST response. It must hold
+	// a full bundles_export answer (domain.BundleMaxBytes) plus headroom.
+	maxInvokeResponseBytes = domain.BundleMaxBytes + 8<<20
 )
+
+// ErrResponseTooLarge reports a REST response larger than
+// maxInvokeResponseBytes; it is returned instead of a truncated body.
+var ErrResponseTooLarge = fmt.Errorf("platform API response exceeds %d bytes", maxInvokeResponseBytes)
 
 type ToolInput struct {
 	Path  map[string]string `json:"path,omitempty"`
@@ -156,11 +164,24 @@ func (i RemoteInvoker) Invoke(ctx context.Context, op application.Operation, inp
 		return InvokeResult{}, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	raw, err := readLimited(resp.Body, maxInvokeResponseBytes)
 	if err != nil {
 		return InvokeResult{}, err
 	}
 	return InvokeResult{Status: resp.StatusCode, ContentType: resp.Header.Get("Content-Type"), Body: raw}, nil
+}
+
+// readLimited reads at most limit bytes and fails with ErrResponseTooLarge
+// when the body is longer, so callers never see truncated JSON.
+func readLimited(body io.Reader, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, ErrResponseTooLarge
+	}
+	return raw, nil
 }
 
 type Server struct {

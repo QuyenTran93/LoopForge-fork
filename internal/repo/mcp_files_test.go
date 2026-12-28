@@ -44,7 +44,7 @@ func TestMCPFilesRoundTripRefreshesManifestAndDelete(t *testing.T) {
 	if err := store.DeleteMCPServer(server.ID); err != nil {
 		t.Fatal(err)
 	}
-	if refs := store.MCPFileRefs(server.ID); len(refs) != 0 {
+	if refs, err := store.MCPFileRefs(server.ID); err != nil || len(refs) != 0 {
 		t.Fatalf("orphan refs=%#v", refs)
 	}
 }

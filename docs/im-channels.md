@@ -1,6 +1,6 @@
 # 企业 IM 渠道配置与联调手册
 
-本手册对应 `docs/proposals/enterprise-im.md`，记录各渠道的配置步骤、所需权限、上线顺序和真实环境验证方法。当前可配置的渠道：**企业微信、飞书（单聊、群聊 @ Bot）、钉钉（单聊、群聊 @ Bot）、Discord（Gateway WebSocket）**；前三个渠道都支持 LOOP 主动通知，写操作通过“网页确认”在平台确认后执行（企业微信另可选自动执行）。Discord 的 `/task` 走同一套 LOOP 派发语义；Gateway 上的审批按钮/模态框与 `#/approvals` 共用同一套 engine 决策（见 [discord-bot.md](discord-bot.md) 第 4 节）。**不要**给 Discord 应用配置 Interactions HTTP endpoint。数据保留见第 9 节，升级与回退见第 2 节和第 10 节，最终测试记录见 [testing/im-final-test-record.md](testing/im-final-test-record.md)。
+本手册对应 `docs/proposals/enterprise-im.md`，记录各渠道的配置步骤、所需权限、上线顺序和真实环境验证方法。当前可配置的渠道：**企业微信、飞书（单聊、群聊 @ Bot）、钉钉（单聊、群聊 @ Bot）、Discord（Gateway WebSocket）、Slack（Socket Mode）**；前三个渠道都支持 LOOP 主动通知，写操作通过“网页确认”在平台确认后执行（企业微信另可选自动执行）。Discord 的 `/task` 走同一套 LOOP 派发语义；Gateway 上的审批按钮/模态框与 `#/approvals` 共用同一套 engine 决策（见 [discord-bot.md](discord-bot.md) 第 4 节）。**不要**给 Discord 应用配置 Interactions HTTP endpoint。数据保留见第 9 节，升级与回退见第 2 节和第 10 节，最终测试记录见 [testing/im-final-test-record.md](testing/im-final-test-record.md)。
 
 ## 1. 平台侧前置条件
 
@@ -163,6 +163,10 @@ AGENTFLOW_BOT_FAULT_TEST_MYSQL_DSN='user:pass@tcp(127.0.0.1:3306)/bot_fault_dt?p
 
 Discord 通过平台内置 Gateway 适配器接入（`gorilla/websocket`，不依赖 `discordgo`）。管理员在通道管理中填写 Application ID、Bot Token 与 Guild ID；首条匹配 Guild 的事件自动确认服务器（与钉钉 CorpId 预期锁定相同）。支持 `/link` 绑定账号、`/task` 创建需求并派发 LOOP、自然语言 `/ask`。完整步骤、intent/scope、排障与设计说明见 [discord-bot.md](discord-bot.md)。
 
+## 4C. Slack（Socket Mode）
+
+Slack 通过平台内置 Socket Mode 适配器接入（`gorilla/websocket` + `net/http` 调 Web API，不依赖 `slack-go`，不需要公开 Request URL）。管理员填写 App ID、App-level token（`xapp-`）、Bot token（`xoxb-`）与 Team ID；首条匹配 Team ID 的事件自动锁定 workspace。支持 `/link` 绑定、`/ask` 提问、`/task` 创建需求并派发 LOOP（与 Discord 共用同一 `/task` 核心）、LOOP 主动通知（频道或绑定成员的私聊）、带按钮的关卡卡片（Block Kit；“重试”弹出填写备注的模态框），以及卡片同步（`chat.update`，见第 8.5.1 节）。需在 Slack app 打开 **Interactivity**（Socket Mode 下不填 Request URL）。完整步骤、scope、排障见 [slack-bot.md](slack-bot.md)。
+
 ## 5. 记录页人工处理
 
 | 状态 | 可用操作 |
@@ -302,6 +306,36 @@ Bot **启用对话**时，节点**待人工确认**和**执行失败**的通知�
 | `text_approve` 等 | 文本 | 平台建议的按钮文字，可选使用 |
 
 六个按钮的点击事件设为**回传请求**，回传参数 `{"action": "approve"}`（其余按钮分别为 `retry`、`reject`、`pass`、`resume`、`decline`）。平台以 `callbackType=STREAM` 创建卡片，点击经现有 Stream 连接回传（主题 `/v1.0/card/instances/callback`），投放场域为机器人单聊（`IM_ROBOT`，`robotCode` 用 Client ID）；发到群里的卡片投放到群（`dtv1.card//IM_GROUP.<openConversationId>`，`imGroupOpenDeliverModel.robotCode` 用 Client ID）。卡片实例 ID 为“投递编号.发送 key 前 12 位”，再次发送会生成新卡片。模板变量名和权限名称以卡片平台、开发者后台为准，联调时补记实际值。
+
+#### 8.5.1 同步关卡卡片（Đồng bộ thẻ gate）
+
+关卡（待人工确认、执行失败）被处理后——无论在网页、API、MCP、另一张卡片上，还是被自动化、取消、回退关闭——平台的卡片同步任务会把已发出的通知卡片改成“已处理”状态：按钮消失，显示一行结果和操作人，例如“Handled: approved; the flow continues by Alice (Web)”。点击卡片时的即时回应不变（第 8.5 节）；同步随后写入的是最终内容，重复同步写入相同内容，不会让按钮重新出现。
+
+Bot 页面的发送记录里，带按钮的通知显示卡片状态：`open`（等待处理）、`sync_pending`/`syncing`（正在更新）、`synced`（已更新）、`sync_failed`（更新失败，原因见错误列）、`unsupported`（该渠道不能修改已发卡片）。
+
+| 渠道 | 修改已发卡片 | 方式 | 限制 |
+| --- | --- | --- | --- |
+| 飞书 | 支持 | `PATCH /open-apis/im/v1/messages/{message_id}`，卡片为共享卡片（`config.update_multi=true`） | 本版本之前发出的卡片没有 `update_multi`，飞书拒绝修改，记为 `sync_failed`；超过飞书的卡片更新期限同样记为 `sync_failed`。两者都不重试。限流、5xx、网络错误自动重试 |
+| 钉钉 | 支持（需配置互动卡片模板） | `PUT /v1.0/card/instances`，`outTrackId` 为发送时的卡片实例 ID，`cardUpdateOptions.updateCardDataByKey=true`，写入 `show_*=false` 和 `status` | 模板必须定义 `status` 和 `show_*` 变量（第 8.5 节）；未配置模板时通知是文字，发送时即记为 `unsupported`。访问令牌失效（401）时刷新一次后重试；应用缺少权限（403，如 `Forbidden.AccessDenied.AccessTokenPermissionDenied`）记为 `sync_failed`，不重试 |
+| 企业微信 | 不支持修改；可选补发消息 | 默认无；开启“关卡在别处处理后补发消息”时，发送（`aibot_send_msg`）一条文字到卡片所在会话：经 wecom-cli 发出的卡片仍经 wecom-cli 补发；在企业微信会话中发起的运行，其卡片经 Bot 长连接发出，补发也经长连接 | 智能机器人只能用 `aibot_respond_update_msg` 更新卡片，且必须带点击回调的 `req_id`，平台无法在事后主动修改。默认卡片记为 `unsupported`；补发开关见下文。点击时的即时更新不受影响 |
+| Discord | 支持 | 编辑原消息，移除按钮 | — |
+| Slack | 支持 | `chat.update`（`channel` + `ts`，发送时记为 `PlatformMessageID = "<channel>:<ts>"`），blocks 去掉 `actions`，加一行 `context` 显示结果和操作人 | `message_not_found`、`cant_update_message`、`channel_not_found`、`invalid_auth` 等记为 `sync_failed`，不重试；`ratelimited`（`chat.update` 为 Tier 3，约 50 次/分钟）、5xx、网络错误自动重试，错误列记下 `Retry-After` |
+
+**企业微信补发消息（可选，默认关闭）**：企业微信 Bot 的配置页有开关“关卡在别处处理后补发消息”（API 字段 `gateFollowUp`，仅企业微信可设，其他渠道传 `true` 返回 400）。开启后，此后以操作卡片（带按钮）发出的待确认、执行失败通知记为 `open`；以纯文字发出的同类通知（例如节点提问、未开启 Bot 对话）没有按钮，仍记为 `unsupported`，不会补发；关卡在网页、API、MCP、另一张卡片或其他渠道被处理时，同步任务在卡片所在会话发送一条文字，例如 `Gate "Review" — Handled: approved; the flow continues by Alice (Web). The buttons on the earlier card are no longer needed.`（按运行语言输出中文或英文），然后记为 `synced`。
+
+- 每张卡片最多补发一次：卡片同步有租约，成功后记为 `synced`，不会再次排队。
+- 在这张卡片上直接点击处理（操作人渠道为企业微信，且该卡片的按钮点击者绑定的平台账号正是处理人）时不补发，直接记为 `synced`；点击回调已经把卡片改成结果。被拒绝的点击（未绑定平台账号、无执行权限）不算：同一关卡由另一位企业微信用户在别处处理时仍会补发。
+- 发送结果不确定（wecom-cli 未确认、长连接结果未知）或被企业微信拒绝时记为 `sync_failed`，不重试，宁可少发也不重复发；确认未发出的失败（wecom-cli 进程启动前的失败，例如获取访问令牌的网络错误、缺少 wecom-cli；长连接发送失败）按普通重试规则重试（最多 3 次）。经 wecom-cli 的补发每次最多等待 60 秒（wecom-cli 自身上限 50 秒，低于 2 分钟的同步租约）。
+- 在企业微信会话中发起的运行：补发消息经 Bot 长连接排队发送，每张卡片只对应一条排队消息，重试或租约过期后重新认领都等待同一条消息，不会重复发送；需要开启 Bot 对话，否则记为 `unsupported`。同步任务只检查这条消息的当前状态，不等待发送，不会因此耽搁其他卡片的同步；消息仍在排队（例如 Bot 正在回复另一条消息）时，卡片保持 `sync_pending`，约每 15 秒检查一次，不消耗重试次数，最终状态以这条消息的发送结果为准；排队超过 30 分钟仍未开始发送时取消这条消息，卡片记为 `sync_failed`，此后不会再发出。
+- 卡片同步放弃（重试次数用尽或记为 `sync_failed`）时，尚未开始发送的排队补发消息同样会被取消，此后不会再发出。
+- 关闭开关（或关闭 Bot 对话）后，尚未开始发送的排队补发消息会被取消；Bot 发送前也会再检查开关，开关已关时不发出。
+- 同步租约过期后被另一个进程重新认领的卡片（上一次 wecom-cli 发送可能已经发出）不再经 wecom-cli 补发，记为 `sync_failed`。
+- Bot 被停用时不补发：已 `open` 的卡片在同步时记为 `unsupported`。
+- 开关关闭后，已 `open` 的卡片在关卡关闭时记为 `unsupported`，不发送；开关之前发出的卡片保持 `unsupported`，不会补发。
+- 发送记录中，企业微信卡片的同步状态显示为补发消息的状态：`sync_pending`“补发消息待发送”、`syncing`“正在补发消息”、`synced`“已补发消息”、`sync_failed`“补发消息失败”；卡片本身不会被修改。
+- 该开关会在会话中增加消息，按需开启。
+
+`sync_failed` 只影响卡片的显示，不影响运行：关卡已在平台处理，旧卡片上的再次点击会提示已处理。
 
 ### 8.6 从聊天发起的运行，进展回到发起的会话
 

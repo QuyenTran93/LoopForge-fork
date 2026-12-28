@@ -40,6 +40,12 @@ func runFromRow(row runRow) domain.Run {
 	if row.QueueEntered != nil {
 		run.QueueEnteredAt = *row.QueueEntered
 	}
+	if len(row.ControlActor) > 0 {
+		var actor domain.RunActor
+		if json.Unmarshal(row.ControlActor, &actor) == nil && actor.Kind != "" {
+			run.ControlActor = &actor
+		}
+	}
 	_ = json.Unmarshal(row.Repository, &run.Repository)
 	if len(row.Repositories) > 0 {
 		_ = json.Unmarshal(row.Repositories, &run.Repositories)
@@ -225,7 +231,7 @@ func (r *RunsRepo) runSummariesFor(filter domain.AnalyticsFilter, issueID string
 			'collaborationMode', JSON_UNQUOTE(JSON_EXTRACT(snapshot, '$.collaborationMode')), 'status', JSON_UNQUOTE(JSON_EXTRACT(snapshot, '$.status')),
 			'version', JSON_EXTRACT(snapshot, '$.version'), 'publishedRevision', JSON_EXTRACT(snapshot, '$.publishedRevision')) AS snapshot`
 	}
-	if err := q.Select("id", "kind", "workflow_id", "status", "admission_state", "queue_entered_at", "quota_exempt", "priority_rank", "yield_requested_by", "yield_count", "cancel_requested", "pause_requested", "human_context", "revision", "SUBSTR(input, 1, 500) AS input", "repository", "repositories", snapshotExpr, "execution_context", "usage_json", "deferral", "tool_calls", "telemetry_sequence", "log_sequence", "owner_instance_id", "lease_until", "execution_generation", "workspace_host", "workspace_root", "workspace_cleaned_at", "created_at", "updated_at").
+	if err := q.Select("id", "kind", "workflow_id", "status", "admission_state", "queue_entered_at", "quota_exempt", "priority_rank", "yield_requested_by", "yield_count", "cancel_requested", "pause_requested", "control_actor", "human_context", "revision", "SUBSTR(input, 1, 500) AS input", "repository", "repositories", snapshotExpr, "execution_context", "usage_json", "deferral", "tool_calls", "telemetry_sequence", "log_sequence", "owner_instance_id", "lease_until", "execution_generation", "workspace_host", "workspace_root", "workspace_cleaned_at", "created_at", "updated_at").
 		Order("created_at DESC, id DESC").
 		Find(&rows).Error; err != nil {
 		return nil, nil, err
@@ -1284,10 +1290,16 @@ func (r *RunsRepo) writeRunOnce(run domain.Run, lockKey string, guard ...runWrit
 }
 
 func (r *RunsRepo) persistRun(tx *gorm.DB, run domain.Run, current runRow) error {
+	// gorm does not scan into the unexported fields, so logs/telemetry/
+	// events stay zero and every write re-upserts (idempotently) all rows;
+	// callers rely on that (events replaced in place are re-enqueued).
+	// StoredEvents is the real stored event count, used only to find the
+	// events new to this write for the action card outbox.
 	var cur struct {
-		logs      int64
-		telemetry int64
-		events    int64
+		logs         int64
+		telemetry    int64
+		events       int64
+		StoredEvents int64 `gorm:"column:events"`
 	}
 	if current.ID != "" {
 		if err := tx.Raw(`SELECT
@@ -1347,6 +1359,18 @@ func (r *RunsRepo) persistRun(tx *gorm.DB, run domain.Run, current runRow) error
 			}); err != nil {
 				return err
 			}
+		}
+	}
+	// Action card outbox: cards whose gate this write closed are queued
+	// for sync in the same transaction (no-op without new events or a run
+	// status change; node-only changes are caught by the reconcile sweep).
+	if current.ID != "" {
+		var newEvents []domain.RunEvent
+		if stored := cur.StoredEvents; int64(len(run.Events)) > stored && stored >= 0 {
+			newEvents = run.Events[stored:]
+		}
+		if err := r.notifications.markStaleActionCards(tx, run, newEvents, current.Status != run.Status); err != nil {
+			return err
 		}
 	}
 	if current.ID != "" && current.Status != "queued" && run.Status == "queued" && run.AdmissionState == "queued" {
@@ -2284,12 +2308,24 @@ func finishTelemetryPage(events []domain.TelemetryEvent, seq int64, hasMore bool
 // RequestRunCancel durably flags a live run (running or waiting) for
 // cancellation so any worker observing the heartbeat will settle it.
 func (r *RunsRepo) RequestRunCancel(id string) (domain.Run, error) {
-	return r.requestRunControl(id, true, false)
+	return r.requestRunControl(id, true, false, nil)
+}
+
+// RequestRunCancelBy is RequestRunCancel recording actor (nil: the engine)
+// as the requester, for whichever instance settles the cancellation.
+func (r *RunsRepo) RequestRunCancelBy(id string, actor *domain.RunActor) (domain.Run, error) {
+	return r.requestRunControl(id, true, false, actor)
 }
 
 // RequestRunPause flags a running or waiting run for an explicit pause.
 func (r *RunsRepo) RequestRunPause(id string) (domain.Run, error) {
-	return r.requestRunControl(id, false, true)
+	return r.requestRunControl(id, false, true, nil)
+}
+
+// RequestRunPauseBy is RequestRunPause recording actor (nil: the engine) as
+// the requester, for whichever instance settles the pause.
+func (r *RunsRepo) RequestRunPauseBy(id string, actor *domain.RunActor) (domain.Run, error) {
+	return r.requestRunControl(id, false, true, actor)
 }
 
 // RunControlRequested reads only the durable pause/cancel bits. The worker
@@ -2340,12 +2376,19 @@ func (r *RunsRepo) SettleRunPauseAtGate(run domain.Run) (bool, error) {
 	return res.RowsAffected == 1, res.Error
 }
 
-func (r *RunsRepo) requestRunControl(id string, cancelRequested, pauseRequested bool) (domain.Run, error) {
+func (r *RunsRepo) requestRunControl(id string, cancelRequested, pauseRequested bool, actor *domain.RunActor) (domain.Run, error) {
 	now := time.Now().UTC()
 	allowed := "status IN ('running', 'waiting')"
+	// Every request overwrites the requester, so a stale one never names the
+	// decider of a later request.
+	var controlActor any
+	if actor != nil && actor.Kind != "" {
+		controlActor = mustJSON(actor)
+	}
 	res := r.DB.Model(&runRow{}).Where("id = ? AND "+allowed, id).Updates(map[string]any{
 		"cancel_requested": cancelRequested,
 		"pause_requested":  pauseRequested,
+		"control_actor":    controlActor,
 		"revision":         gorm.Expr("revision + 1"),
 		"updated_at":       now,
 	})

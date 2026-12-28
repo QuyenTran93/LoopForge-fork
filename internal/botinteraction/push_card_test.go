@@ -595,3 +595,51 @@ func TestDraftCardAcceptsLOOPAndLegacySOPNote(t *testing.T) {
 		}
 	}
 }
+
+func TestFeishuActionCardIsSharedAndResolvesWithoutActions(t *testing.T) {
+	open := string(feishuCardJSON(testCard()))
+	if !strings.Contains(open, `"config":{"update_multi":true,"wide_screen_mode":true}`) || !strings.Contains(open, `"tag":"action"`) {
+		t.Fatalf("open card = %s", open)
+	}
+	draft := string(feishuCardJSON(&PushCard{DraftID: "dr", Title: "t", Actions: []PushCardAction{{Key: DraftActionConfirm, Text: "Confirm"}}}))
+	if strings.Contains(draft, "update_multi") {
+		t.Fatalf("draft card became shared: %s", draft)
+	}
+	card := testCard()
+	card.Resolve(domain.GateCardResolution{Outcome: domain.CardOutcomeReworked, Actor: domain.RunActor{Kind: domain.RunActorUser, Name: "Bob", Channel: domain.BotChannelFeishu}, Language: "en"})
+	want := `{"config":{"update_multi":true,"wide_screen_mode":true},` +
+		`"elements":[{"tag":"div","text":{"content":"Reason: 请确认 **方案**","tag":"plain_text"}},` +
+		`{"fields":[{"is_short":true,"text":{"content":"Node: 评审","tag":"plain_text"}},{"is_short":true,"text":{"content":"LOOP: 研发交付","tag":"plain_text"}}],"tag":"div"},` +
+		`{"elements":[{"content":"Handled: sent back upstream for rework by Bob (Feishu)","tag":"plain_text"}],"tag":"note"},` +
+		`{"tag":"div","text":{"content":"[View details](https://platform.example/#/runs/r)","tag":"lark_md"}}],` +
+		`"header":{"template":"grey","title":{"content":"Handled: 登录优化","tag":"plain_text"}}}`
+	if got := string(feishuCardJSON(card)); got != want {
+		t.Fatalf("resolved card snapshot:\n got %s\nwant %s", got, want)
+	}
+	if feishuMarkdownURL("https://x/a (b)") != "https://x/a%20%28b%29" {
+		t.Fatal("markdown url not escaped")
+	}
+}
+
+func TestDingTalkResolvedParamsMatchClickParams(t *testing.T) {
+	card := testCard()
+	card.Resolve(domain.GateCardResolution{Outcome: domain.CardOutcomeApproved, Actor: domain.EngineActor(), Language: "en"})
+	resolved := dingtalkResolvedParams(card)
+	click := dingtalkHideParams(card.Status)
+	for k, v := range click {
+		if resolved[k] != v {
+			t.Fatalf("%s: sync %q click %q", k, resolved[k], v)
+		}
+	}
+	if resolved["status"] != "Handled: approved; the flow continues by LoopForge" || resolved["detail_url"] != card.DetailsURL {
+		t.Fatalf("resolved = %v", resolved)
+	}
+	for k, v := range resolved {
+		if strings.HasPrefix(k, "show_") && v != "false" {
+			t.Fatalf("%s = %s", k, v)
+		}
+	}
+	if dingtalkDeliveryTrack("d-9", "abcdefghijklmnop") != "d-9.abcdefghijkl" || dingtalkCardDelivery(dingtalkDeliveryTrack("d-9", "abcdefghijklmnop")) != "d-9" {
+		t.Fatal("track")
+	}
+}

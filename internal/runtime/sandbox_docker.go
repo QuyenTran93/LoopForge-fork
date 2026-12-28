@@ -1067,8 +1067,13 @@ func (s *dockerSandbox) start(ctx context.Context, mode dockerStartMode) error {
 	}
 	// Git credential / conversation relays advertise host.docker.internal from the
 	// host. Docker Desktop resolves it natively; plain Docker Engine on Linux does
-	// not, so every docker sandbox needs this mapping (harmless on Desktop).
-	args = append(args, "--add-host", "host.docker.internal:host-gateway")
+	// not, so docker sandboxes need this mapping (harmless on Desktop). A rootless
+	// daemon maps it to RootlessKit's namespace instead of this host, so relays
+	// there advertise a host address and the misleading mapping is left out
+	// unless an operator explicitly routes relays through that name.
+	if strings.TrimSpace(os.Getenv("AGENTFLOW_CONVERSATION_RELAY_HOST")) == "host.docker.internal" || !dockerDaemonRootless(ctx) {
+		args = append(args, "--add-host", "host.docker.internal:host-gateway")
+	}
 	if network != "" {
 		args = append(args, "--network", network)
 	}

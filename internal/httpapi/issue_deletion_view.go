@@ -138,10 +138,22 @@ func (h issuesHandlers) issueDeferralViews(issues []domain.Issue, projectIssues 
 }
 
 func (h issuesHandlers) writeIssueView(c *gin.Context, status int, issue domain.Issue) {
+	h.writeIssueViewWithWarnings(c, status, issue, nil)
+}
+
+// writeIssueViewWithWarnings adds non-fatal save warnings to the issue view.
+func (h issuesHandlers) writeIssueViewWithWarnings(c *gin.Context, status int, issue domain.Issue, warnings []string) {
 	views, err := h.issueDeletionViews([]domain.Issue{issue})
 	if err != nil {
 		respond(c, err)
 		return
 	}
-	c.JSON(status, views[0])
+	if len(warnings) == 0 {
+		c.JSON(status, views[0])
+		return
+	}
+	c.JSON(status, struct {
+		issueDeletionView
+		Warnings []string `json:"warnings"`
+	}{views[0], warnings})
 }

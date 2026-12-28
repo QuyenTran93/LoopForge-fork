@@ -114,13 +114,13 @@ func materializeInvocationForDriver(workspace, invocationID string, ex domain.Ex
 		}
 	}
 	lang := locale.Language(options.Language)
-	if lang == locale.English && options.LocalizeBuiltinAssets {
+	if lang.IsEnglish() && options.LocalizeBuiltinAssets {
 		a = a.LocalizedTemplateRole(lang)
 		assets.Rules = append([]domain.RuleDefinition(nil), assets.Rules...)
 		for i := range assets.Rules {
 			rule := &assets.Rules[i]
 			rule.Name = lang.Message(rule.Name)
-			rule.Content = lang.Message(rule.Content)
+			rule.Content = lang.ExactMessage(rule.Content)
 		}
 	}
 	ruleLines, err := materializeAgentRules(workspace, bindingRoot, assets.Rules)
@@ -535,7 +535,7 @@ func mcpUsageHint(kind string, servers []domain.MCPServerDefinition, lang locale
 	if len(ids) == 0 {
 		return ""
 	}
-	if lang == locale.English {
+	if lang.IsEnglish() {
 		hint := "## MCP tools\n\nEnabled tools for this node: " + strings.Join(ids, ", ") + ". Alias: gongfeng-delivery=gongfeng.\n"
 		hint += "Find and call them in your CLI's native tool list. Availability depends on that list, not launch flags or environment variables. Do not call an HTTP MCP gateway with curl or expose its credentials.\n"
 		hint += mcpToolDirectory(kind, servers, lang)
@@ -656,7 +656,7 @@ func mcpToolDirectory(kind string, servers []domain.MCPServerDefinition, lang lo
 		}
 		b.WriteString("- " + label + ": " + strings.Join(names, ", "))
 		if more > 0 {
-			if lang == locale.English {
+			if lang.IsEnglish() {
 				b.WriteString(fmt.Sprintf(" and %d more", more))
 			} else {
 				b.WriteString(fmt.Sprintf(" 等另外 %d 个", more))
@@ -671,7 +671,7 @@ func mcpToolDirectory(kind string, servers []domain.MCPServerDefinition, lang lo
 	if kind == "claude-code" || kind == "codebuddy" {
 		search = "select:<exact name>"
 	}
-	if lang == locale.English {
+	if lang.IsEnglish() {
 		out := "\n### MCP servers and their tools (checked before start)\n" + b.String()
 		out += "Use these exact names. Tools your role names without a server (such as issues_list) are the ones listed here. "
 		if search != "" {

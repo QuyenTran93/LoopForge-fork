@@ -267,7 +267,7 @@ func (h *evolutionHandlers) detectSOPRunWithConfig(ctx context.Context, projectI
 	if err != nil {
 		rec.Status = domain.RunEvalFailed
 		rec.Error = domain.TrimEvoText(err.Error(), 400)
-		if lang == locale.English {
+		if lang.IsEnglish() {
 			rec.Error = englishErrorMessage(rec.Error, http.StatusInternalServerError)
 		}
 	}

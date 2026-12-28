@@ -92,6 +92,10 @@ func (h *botIdentityHandlers) binding(c *gin.Context) {
 		if kind, _ := meta["channel"].(string); kind == domain.BotChannelDiscord {
 			meta["channelKind"] = domain.BotChannelDiscord
 			meta["commandHint"] = "Chạy `/link` và điền mã xác nhận vào ô `code`"
+		} else if kind == domain.BotChannelSlack {
+			// Slack: the /link slash command, or "link CODE" in a DM.
+			meta["channelKind"] = domain.BotChannelSlack
+			meta["commandHint"] = "/link " + code
 		} else {
 			meta["channelKind"] = kind
 			meta["commandHint"] = "/bind " + code
@@ -196,6 +200,11 @@ func botIdentityCommand(content string) string {
 func botIdentityMsg(bot domain.NotificationBot, lang locale.Language, zh, en, vi string) string {
 	if bot.ChannelKind() == domain.BotChannelDiscord {
 		return vi
+	}
+	if bot.ChannelKind() == domain.BotChannelSlack {
+		// Slack registers /link (no /bind); "/bind" in Slack opens the
+		// unknown-command error, so the copy names /link instead.
+		return strings.ReplaceAll(lang.Text(zh, en), "/bind", "/link")
 	}
 	return lang.Text(zh, en)
 }
@@ -316,6 +325,11 @@ func (h *botIdentityHandlers) message(bot domain.NotificationBot, item domain.Bo
 		// Discord only registers /link (with optional code). Never mention /bind.
 		// Avoid ASCII () so plain-text auto-link tests do not treat the reply as Markdown.
 		return true, "Hãy liên kết tài khoản nền tảng của bạn — đường dẫn có hiệu lực 15 phút:\n" + link + "\nSau khi đăng nhập và xác nhận, chạy `/link` và điền mã xác nhận trên trang vào ô `code`. Người khác bấm link này không thể hoàn tất liên kết thay bạn.", nil
+	}
+	if bot.ChannelKind() == domain.BotChannelSlack {
+		// Answered ephemerally (slash command) or in a DM; the URL stands
+		// alone so Slack links it.
+		return true, lang.Text("请先关联你的平台账号（链接 15 分钟内有效）：\n", "Link your platform account within 15 minutes:\n") + link + lang.Text("\n登录确认后，在 Slack 运行 /link 加页面上的确认码（或在与 Bot 的私信中发送 link 确认码）。其他人点击链接不会直接完成绑定。", "\nSign in, then run /link with the code shown on the page (or send \"link CODE\" in a direct message to the bot). Others who open this link cannot complete the binding for you."), nil
 	}
 	if bot.ChannelKind() != domain.BotChannelWeCom {
 		// Feishu and DingTalk replies are plain text: Markdown link syntax

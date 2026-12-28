@@ -47,6 +47,19 @@ const (
 	discordMaxResponse = 64 << 10
 )
 
+// Discord edits sent action cards when their gate closes (card sync).
+var _ CardUpdater = (*discordChannel)(nil)
+
+// NewDiscordChannelAt is the Discord adapter against another REST base URL
+// (a local fake in tests); register it with Service.RegisterChannel.
+func NewDiscordChannelAt(apiBase string) Channel {
+	d := newDiscordChannel()
+	if base := strings.TrimRight(strings.TrimSpace(apiBase), "/"); base != "" {
+		d.api = base
+	}
+	return d
+}
+
 func newDiscordChannel() *discordChannel {
 	return &discordChannel{
 		api:              discordDefaultAPI,

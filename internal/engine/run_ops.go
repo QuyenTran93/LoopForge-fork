@@ -6,6 +6,7 @@ import (
 	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -51,6 +52,10 @@ func (e *Engine) persistControlDecision(runID string, r domain.Run, guardRevisio
 }
 
 func (e *Engine) Cancel(runID string) error {
+	return e.cancel(nil, runID)
+}
+
+func (e *Engine) cancel(actor *domain.RunActor, runID string) error {
 	cancelled, err := e.repo.CancelQueuedRun(runID)
 	if err != nil {
 		return err
@@ -67,19 +72,19 @@ func (e *Engine) Cancel(runID string) error {
 	lang := locale.Language(r.ExecutionContext.Language)
 	if !isLiveStatus(r.Status) {
 		if domain.TerminalRunStatus(r.Status) && r.HasActiveNode() {
-			e.forceTerminate(runID, "cancelled", lang.Text("流水线已取消", "Pipeline cancelled"))
+			e.forceTerminateBy(actor, runID, "cancelled", lang.Text("流水线已取消", "Pipeline cancelled"))
 			return nil
 		}
 		return fmt.Errorf("run is not active")
 	}
-	r, err = e.repo.RequestRunCancel(runID)
+	r, err = e.repo.RequestRunCancelBy(runID, actor)
 	if err != nil {
 		return err
 	}
 	full, _ := e.repo.RunState(runID)
 	for _, childID := range childRunIDs(full) {
 		if child, ok := e.repo.RunState(childID); ok && isLiveStatus(child.Status) {
-			_ = e.Cancel(childID)
+			_ = e.cancel(actor, childID)
 		}
 	}
 	if err := e.cancelRunnerTasksForRun(runID); err != nil {
@@ -90,7 +95,7 @@ func (e *Engine) Cancel(runID string) error {
 	// synchronously so approval/pause records can always be cancelled from the
 	// control-plane-only API process.
 	if r.Status == "waiting" {
-		e.forceTerminate(runID, "cancelled", lang.Text("流水线已取消", "Pipeline cancelled"))
+		e.forceTerminateBy(actor, runID, "cancelled", lang.Text("流水线已取消", "Pipeline cancelled"))
 		return nil
 	}
 	if e.Interrupt(runID) {
@@ -106,7 +111,7 @@ func (e *Engine) Cancel(runID string) error {
 	if err != nil {
 		return nil
 	}
-	e.settleOrphanAs(runID, "cancelled", lang.Text("运行已被手动终止（调度协程不存在，可能由服务重启导致）", "Run was stopped manually (no active scheduler goroutine, likely after a service restart)."))
+	e.settleOrphanBy(actor, runID, "cancelled", lang.Text("运行已被手动终止（调度协程不存在，可能由服务重启导致）", "Run was stopped manually (no active scheduler goroutine, likely after a service restart)."))
 	_ = e.repo.ReleaseRunLease(runID, e.instanceID, r.Generation)
 	return nil
 }
@@ -115,13 +120,17 @@ func (e *Engine) Cancel(runID string) error {
 // its workspace. The worker settles at a human decision point where an
 // operator can add context and continue the interrupted node.
 func (e *Engine) Pause(runID string) error {
+	return e.pause(nil, runID)
+}
+
+func (e *Engine) pause(actor *domain.RunActor, runID string) error {
 	// A pause that lands after the run settled at an ordinary human gate has
 	// nothing to interrupt: the gate already stops the run at a human decision.
 	// Rejecting it keeps the stale flag from blocking the decision itself.
 	if current, ok := e.repo.RunState(runID); ok && current.Status == "waiting" && parkedAtOrdinaryGate(current) {
 		return fmt.Errorf("%s", locale.Language(current.ExecutionContext.Language).Text("运行正在等待人工确认，无需暂停", "The run is already waiting for human approval and does not need to be paused."))
 	}
-	r, err := e.repo.RequestRunPause(runID)
+	r, err := e.repo.RequestRunPauseBy(runID, actor)
 	if err != nil {
 		return err
 	}
@@ -129,7 +138,7 @@ func (e *Engine) Pause(runID string) error {
 	full, _ := e.repo.RunState(runID)
 	for _, childID := range childRunIDs(full) {
 		if child, ok := e.repo.RunState(childID); ok && child.Status == "running" {
-			_ = e.Pause(childID)
+			_ = e.pause(actor, childID)
 		}
 	}
 	if err := e.cancelRunnerTasksForRun(runID); err != nil {
@@ -147,12 +156,16 @@ func (e *Engine) Pause(runID string) error {
 	if err != nil {
 		return nil
 	}
-	e.pauseAt(runID, r.Generation, lang.Text("运行已由用户暂停", "Run paused by user"))
+	e.pauseAtBy(actor, runID, r.Generation, lang.Text("运行已由用户暂停", "Run paused by user"))
 	_ = e.repo.ReleaseRunLease(runID, e.instanceID, r.Generation)
 	return nil
 }
 
 func (e *Engine) Approve(runID, nodeID, humanContext string, expected ...NodeExpectation) error {
+	return e.approve(nil, runID, nodeID, humanContext, expected...)
+}
+
+func (e *Engine) approve(actor *domain.RunActor, runID, nodeID, humanContext string, expected ...NodeExpectation) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	r, ok := e.repo.RunState(runID)
@@ -233,7 +246,7 @@ func (e *Engine) Approve(runID, nodeID, humanContext string, expected ...NodeExp
 	}
 	appendArtifact(&r, nodeID, n.Attempt, "decision", "decision.md", "text/markdown", []byte(decision))
 	approvedMsg := lang.Text("人工门禁已通过", "Human approval passed")
-	e.event(&r, nodeID, "gate.approved", approvedMsg)
+	e.decisionEvent(&r, actor, nodeID, "gate.approved", approvedMsg)
 	appendControlTelemetry(&r, nodeID, "gate.approved", approvedMsg)
 	if routeDecision != nil {
 		e.event(&r, nodeID, "route.decided", fmt.Sprintf(lang.Text("人工批准路由：%v", "Approved route: %v"), routeDecision.Values))
@@ -257,14 +270,18 @@ func errLoopBackApproval(lang locale.Language) error {
 }
 
 func (e *Engine) Pass(runID, nodeID, humanContext string, expected ...NodeExpectation) error {
-	if err := e.pass(runID, nodeID, humanContext, expected...); err != nil {
+	return e.passAndResumeParent(nil, runID, nodeID, humanContext, expected...)
+}
+
+func (e *Engine) passAndResumeParent(actor *domain.RunActor, runID, nodeID, humanContext string, expected ...NodeExpectation) error {
+	if err := e.pass(actor, runID, nodeID, humanContext, expected...); err != nil {
 		return err
 	}
 	e.resumeParentAfterChildRecovery(runID)
 	return nil
 }
 
-func (e *Engine) pass(runID, nodeID, humanContext string, expected ...NodeExpectation) error {
+func (e *Engine) pass(actor *domain.RunActor, runID, nodeID, humanContext string, expected ...NodeExpectation) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	r, ok := e.repo.RunState(runID)
@@ -345,7 +362,7 @@ func (e *Engine) pass(runID, nodeID, humanContext string, expected ...NodeExpect
 		decision += "\n" + note + "\n"
 	}
 	appendArtifact(&r, nodeID, n.Attempt, "decision", "decision.md", "text/markdown", []byte(decision))
-	e.event(&r, nodeID, "node.passed", passedMsg)
+	e.decisionEvent(&r, actor, nodeID, "node.passed", passedMsg)
 	appendControlTelemetry(&r, nodeID, "node.passed", passedMsg)
 	r.CancelRequested = false
 	r.PauseRequested = false
@@ -362,13 +379,13 @@ func (e *Engine) pass(runID, nodeID, humanContext string, expected ...NodeExpect
 // rework parks on a human again. Every other gate keeps its budget, so a
 // failed step cannot be sent upstream without limit.
 func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...NodeExpectation) error {
-	return e.reject(runID, req, false, expected...)
+	return e.reject(runID, req, false, nil, expected...)
 }
 
 // rejectWithinBudget is the agent-driven path and stays within the gate's
 // MaxReworks.
 func (e *Engine) rejectWithinBudget(runID string, req domain.RejectRequest, expected ...NodeExpectation) error {
-	return e.reject(runID, req, true, expected...)
+	return e.reject(runID, req, true, nil, expected...)
 }
 
 // gateReworks is how often gate has sent target back in this run. Runs
@@ -380,7 +397,7 @@ func gateReworks(r domain.Run, target, gate string) int {
 	return 0
 }
 
-func (e *Engine) reject(runID string, req domain.RejectRequest, enforceBudget bool, expected ...NodeExpectation) error {
+func (e *Engine) reject(runID string, req domain.RejectRequest, enforceBudget bool, actor *domain.RunActor, expected ...NodeExpectation) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	r, ok := e.repo.RunState(runID)
@@ -442,7 +459,7 @@ func (e *Engine) reject(runID string, req domain.RejectRequest, enforceBudget bo
 	overlayLatestNodeBindings(e.repo, &r, reset)
 	feedback := recordHumanContext(&r, req.NodeID, req.Reason, req.Context)
 	stale, interrupted := resetNodesForRework(&r, reset, target, req.NodeID, feedback)
-	e.event(&r, req.NodeID, "gate.rejected", fmt.Sprintf("Rejected back to %s: %s", target, req.Reason))
+	e.decisionEvent(&r, actor, req.NodeID, "gate.rejected", fmt.Sprintf("Rejected back to %s: %s", target, req.Reason))
 	appendControlTelemetry(&r, req.NodeID, "gate.rejected", fmt.Sprintf("Rejected back to %s: %s", target, req.Reason))
 	r.Status = "running"
 	e.cancelLiveChildRuns(stale)
@@ -550,6 +567,13 @@ func (e *Engine) reviveCleanedWorkspaceNow(ctx context.Context, r domain.Run) (d
 	if err := e.restoreCheckpointBeforeExecution(ctx, r); err != nil {
 		return r, err
 	}
+	return e.finishReviveCleanedWorkspace(r)
+}
+
+// finishReviveCleanedWorkspace is the quick tail of reviveCleanedWorkspaceNow
+// once the checkpoint is back on disk: it clears the cleanup marker and drops
+// the stale sandbox handle. The caller holds stateMu.
+func (e *Engine) finishReviveCleanedWorkspace(r domain.Run) (domain.Run, error) {
 	if current, ok := e.repo.RunState(r.ID); ok {
 		r = current
 	}
@@ -796,9 +820,10 @@ func (e *Engine) retryContext(ctx context.Context, runID, nodeID, reason, humanC
 	if explicitNode {
 		retryLabel = "Rerun from the specified node"
 	}
-	e.event(&r, nodeID, "node.retry_requested", labelRetryMessage(retryLabel, note))
+	actor := actorOf(ctx)
+	e.decisionEvent(&r, actor, nodeID, "node.retry_requested", labelRetryMessage(retryLabel, note))
 	if len(revived) > 0 {
-		e.event(&r, "", "node.retry_requested", "Also restoring cancelled parallel branches: "+strings.Join(revived, ", "))
+		e.decisionEvent(&r, actor, "", "node.retry_requested", "Also restoring cancelled parallel branches: "+strings.Join(revived, ", "))
 	}
 	appendControlTelemetry(&r, nodeID, "node.retry_requested", labelRetryMessage(retryLabel, reason))
 	r.CancelRequested = false
@@ -886,7 +911,7 @@ func (e *Engine) ResumePausedContext(ctx context.Context, runID, humanContext st
 			return err
 		}
 	}
-	return e.resumePaused(runID, humanContext, expected...)
+	return e.resumePaused(actorOf(ctx), runID, humanContext, expected...)
 }
 
 func resumeChildrenAfterAdmission(run domain.Run) bool {
@@ -915,7 +940,7 @@ func childRunIDs(r domain.Run) []string {
 	return ids
 }
 
-func (e *Engine) resumePaused(runID, humanContext string, expected ...NodeExpectation) error {
+func (e *Engine) resumePaused(actor *domain.RunActor, runID, humanContext string, expected ...NodeExpectation) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	r, ok := e.repo.RunState(runID)
@@ -946,7 +971,7 @@ func (e *Engine) resumePaused(runID, humanContext string, expected ...NodeExpect
 		// decision becomes available again — resume must not approve the gate.
 		if !r.CancelRequested && parkedAtOrdinaryGate(r) {
 			r.PauseRequested = false
-			e.event(&r, "", "run.resumed", "已解除暂停：运行仍在等待人工确认")
+			e.decisionEvent(&r, actor, "", "run.resumed", "已解除暂停：运行仍在等待人工确认")
 			appendControlTelemetry(&r, "", "run.resumed", "已解除暂停：运行仍在等待人工确认")
 			if err := e.repo.PutRunAtRevision(r, r.Revision); err != nil {
 				return err
@@ -976,7 +1001,7 @@ func (e *Engine) resumePaused(runID, humanContext string, expected ...NodeExpect
 		if r.IsWorkspace() && r.Status == "waiting" {
 			message = "Continue free collaboration"
 		}
-		e.event(&r, "", "run.resumed", message)
+		e.decisionEvent(&r, actor, "", "run.resumed", message)
 		appendControlTelemetry(&r, "", "run.resumed", message)
 		if r.Status == "running" {
 			markRunRelationsRunning(e.repo, r)
@@ -1033,7 +1058,7 @@ func (e *Engine) resumePaused(runID, humanContext string, expected ...NodeExpect
 	if note != "" {
 		message = "Continuing the run after human-provided information"
 	}
-	e.event(&r, paused[0], "run.resumed", message)
+	e.decisionEvent(&r, actor, paused[0], "run.resumed", message)
 	appendControlTelemetry(&r, paused[0], "run.resumed", message)
 	markRunRelationsRunning(e.repo, r)
 	return e.persistControlDecision(runID, r, len(expected) > 0)
@@ -1049,20 +1074,160 @@ func (e *Engine) RefreshRunSOP(runID string) error {
 // RefreshRunSOPWith is RefreshRunSOP with options. With RewindTo set, the
 // target node and its descendants are reset for rework first (clearing the
 // routing decisions that block a refresh), the graph is swapped, and the run
-// continues — all under one stateMu hold and lease so the scheduler can never
-// start the target on the old graph. Any failure leaves the run untouched.
+// continues — under one stateMu hold and lease so the scheduler can never
+// start the target on the old graph. Only restoring a reclaimed workspace
+// happens before, outside stateMu (see RefreshRunSOPWithContext). Any failure
+// leaves the run's nodes and LOOP untouched.
 func (e *Engine) RefreshRunSOPWith(runID string, opts RefreshSOPOptions) error {
 	return e.RefreshRunSOPWithContext(context.Background(), runID, opts)
 }
+
+// refreshRewindRestoreTimeout bounds restoring a reclaimed workspace for a
+// rewind+refresh. The restore no longer follows the caller's connection, so a
+// client that gives up (the MCP client stops waiting after 60s) does not abort
+// a multi-repository restore half way; this is its own upper bound instead.
+const refreshRewindRestoreTimeout = 15 * time.Minute
 
 // RefreshRunSOPWithContext is RefreshRunSOPWith with the caller's context. A
 // rewind on a reclaimed run restores the saved workspace checkpoint (reusing
 // the caller's workspace lease, like RetryContext) once the rewind target is
 // validated and before any node is reset; a run without a saved checkpoint is
 // refused with workspace_reclaimed.
+//
+// The restore can take minutes, so it runs in three phases: the request is
+// validated under stateMu, the checkpoint is restored without stateMu on a
+// context detached from the caller's cancellation, and then stateMu is taken
+// again, the run is reloaded and every check is repeated before nodes are
+// reset and the LOOP is swapped. Other runs are never blocked by the restore,
+// and a client that disconnects does not abort it.
 func (e *Engine) RefreshRunSOPWithContext(ctx context.Context, runID string, opts RefreshSOPOptions) error {
+	var restored time.Time
+	if rewindTo := strings.TrimSpace(opts.RewindTo); rewindTo != "" {
+		var err error
+		if restored, err = e.restoreForRefreshRewind(ctx, runID, rewindTo); err != nil {
+			return err
+		}
+	}
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
+	return e.refreshRunSOPLocked(ctx, runID, opts, restored)
+}
+
+// refreshRewindPreflight runs the checks of a rewind+refresh before its
+// restore, in the same order and with the same errors as the locked phase,
+// and takes the run lease so only the owning instance restores. It changes no
+// node or snapshot. The caller holds stateMu.
+func (e *Engine) refreshRewindPreflight(r domain.Run, rewindTo string) (domain.Run, error) {
+	if err := refreshStoppedError(r); err != nil {
+		return r, err
+	}
+	if e.reclaimedWithoutCheckpoint(r) {
+		return r, errWorkspaceReclaimedNoCheckpoint()
+	}
+	if e.executes() {
+		if e.workspaceBlocked(r) {
+			return r, fmt.Errorf("run %s workspace is bound to %s:%s; update the LOOP on the bound instance (or clear this run's workspace binding and retry)", r.ID, r.WorkspaceHost, r.WorkspaceRoot)
+		}
+		var err error
+		if r, err = e.acquireLease(r); err != nil {
+			return r, err
+		}
+	}
+	if err := forbidClosedGongfengIssue(e.repo, r); err != nil {
+		return r, err
+	}
+	latest, ok := latestWorkflowDefinition(e.repo, r.WorkflowID)
+	if !ok {
+		return r, fmt.Errorf("workflow not found")
+	}
+	if r.WorkflowSnapshot.Version == latest.Version && r.WorkflowSnapshot.Revision == latest.Revision {
+		return r, errRefreshUpToDate()
+	}
+	_, err := e.checkRewindCandidate(r, latest, rewindTo)
+	return r, err
+}
+
+func errWorkspaceReclaimedNoCheckpoint() error {
+	return apperr.New(apperr.Conflict, "The run workspace has been reclaimed and has no saved checkpoint, so it cannot rewind before updating its LOOP; rerun from a node first to restore the workspace").With("code", "workspace_reclaimed")
+}
+
+func errRefreshUpToDate() error {
+	return apperr.New(apperr.Conflict, "The run already uses the latest LOOP; rerun from a node instead").With("code", "up_to_date")
+}
+
+// restoreForRefreshRewind is the unlocked restore phase of a rewind+refresh.
+// It validates the rewind under stateMu, then restores a reclaimed run's
+// checkpoint with stateMu released and on a context that ignores the caller's
+// cancellation (keeping its values, such as the actor), unless the caller
+// lends its own workspace lease (see DetachedWorkspaceRestoreContext).
+// It returns the cleanup marker the restore answered, or zero when the run
+// was not reclaimed. A busy workspace is a retryable workspace_busy conflict
+// and is not recorded; any other failed restore is recorded on the run and
+// returned as a workspace_restore_failed conflict. Either way nodes and the
+// LOOP stay unchanged.
+func (e *Engine) restoreForRefreshRewind(ctx context.Context, runID, rewindTo string) (time.Time, error) {
+	e.stateMu.Lock()
+	r, ok := e.repo.RunState(runID)
+	if !ok {
+		e.stateMu.Unlock()
+		return time.Time{}, fmt.Errorf("run not found")
+	}
+	r, err := e.refreshRewindPreflight(r, rewindTo)
+	if err != nil {
+		e.stateMu.Unlock()
+		return time.Time{}, err
+	}
+	e.stateMu.Unlock()
+	cleaned := r.WorkspaceCleanedAt
+	if cleaned.IsZero() {
+		return time.Time{}, nil
+	}
+	// A borrowed caller lease keeps the restore on the caller's context (see
+	// DetachedWorkspaceRestoreContext); otherwise the restore takes its own
+	// lease and only its own bound stops it.
+	restoreCtx, cancel := e.DetachedWorkspaceRestoreContext(ctx, runID, refreshRewindRestoreTimeout)
+	defer cancel()
+	restore := e.restoreCheckpointBeforeExecution
+	if e.refreshRestoreHook != nil {
+		restore = e.refreshRestoreHook
+	}
+	if err := restore(restoreCtx, r); err != nil {
+		if errors.Is(err, repo.ErrWorkspaceInUse) {
+			// Another operation holds the workspace for now: a transient
+			// condition the client retries, not a failed restore, so nothing
+			// is recorded on the run.
+			return time.Time{}, apperr.Newf(apperr.Conflict, "The run workspace is in use, so it could not be restored before rewinding to %s; the LOOP was not updated, retry shortly: %v", rewindTo, err).With("code", domain.WorkspaceErrorBusy).With("retryAfterMs", 2000)
+		}
+		e.recordRefreshRestoreFailure(ctx, runID, rewindTo, err)
+		return time.Time{}, apperr.Newf(apperr.Conflict, "Could not restore the reclaimed run workspace before rewinding to %s, so the LOOP was not updated: %v", rewindTo, err).With("code", "workspace_restore_failed")
+	}
+	return cleaned, nil
+}
+
+// recordRefreshRestoreFailure leaves a visible trace of a failed rewind
+// restore on the run without touching its nodes, LOOP or cleanup marker.
+func (e *Engine) recordRefreshRestoreFailure(ctx context.Context, runID, rewindTo string, cause error) {
+	log.Printf("refresh-sop rewind restore failed for run %s: %v", runID, cause)
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
+	r, ok := e.repo.RunState(runID)
+	if !ok {
+		return
+	}
+	message := fmt.Sprintf("Could not restore the reclaimed workspace before rewinding to %s to update the LOOP: %v", rewindTo, cause)
+	e.decisionEvent(&r, actorOf(ctx), rewindTo, "run.refresh_restore_failed", message)
+	appendControlTelemetry(&r, rewindTo, "run.refresh_restore_failed", message)
+	if err := e.repo.PutRun(r); err != nil {
+		log.Printf("record refresh-sop restore failure for run %s: %v", runID, err)
+		return
+	}
+	e.publish(runID)
+}
+
+// refreshRunSOPLocked is the locked phase of RefreshRunSOPWithContext.
+// restored is the cleanup marker the unlocked phase already restored the
+// workspace for (zero: nothing was restored). The caller holds stateMu.
+func (e *Engine) refreshRunSOPLocked(ctx context.Context, runID string, opts RefreshSOPOptions, restored time.Time) error {
 	r, ok := e.repo.RunState(runID)
 	if !ok {
 		return fmt.Errorf("run not found")
@@ -1073,7 +1238,7 @@ func (e *Engine) RefreshRunSOPWithContext(ctx context.Context, runID string, opt
 	rewindTo := strings.TrimSpace(opts.RewindTo)
 	if rewindTo != "" {
 		if e.reclaimedWithoutCheckpoint(r) {
-			return apperr.New(apperr.Conflict, "The run workspace has been reclaimed and has no saved checkpoint, so it cannot rewind before updating its LOOP; rerun from a node first to restore the workspace").With("code", "workspace_reclaimed")
+			return errWorkspaceReclaimedNoCheckpoint()
 		}
 		if e.executes() && e.workspaceBlocked(r) {
 			return fmt.Errorf("run %s workspace is bound to %s:%s; update the LOOP on the bound instance (or clear this run's workspace binding and retry)", runID, r.WorkspaceHost, r.WorkspaceRoot)
@@ -1098,7 +1263,7 @@ func (e *Engine) RefreshRunSOPWithContext(ctx context.Context, runID string, opt
 	previousVersion, previousRevision := r.WorkflowSnapshot.Version, r.WorkflowSnapshot.Revision
 	if previousVersion == latest.Version && previousRevision == latest.Revision {
 		if rewindTo != "" {
-			return apperr.New(apperr.Conflict, "The run already uses the latest LOOP; rerun from a node instead").With("code", "up_to_date")
+			return errRefreshUpToDate()
 		}
 		return nil
 	}
@@ -1112,11 +1277,22 @@ func (e *Engine) RefreshRunSOPWithContext(ctx context.Context, runID string, opt
 			return err
 		}
 		rewind = &candidate
-		// Restore synchronously before any node is reset, even when the run
-		// would queue, so a failed restore leaves the run exactly as it was
-		// instead of failing later at admission after the rewind was saved.
-		if r, err = e.reviveCleanedWorkspaceNow(ctx, r); err != nil {
-			return err
+		// The checkpoint was restored before any node is reset, even when the
+		// run would queue, so a failed restore leaves the run exactly as it
+		// was instead of failing later at admission after the rewind was saved.
+		// A run reclaimed again since then (or not seen as reclaimed by that
+		// phase) is refused rather than restored while stateMu is held; no
+		// restore failed, so it has its own code.
+		if !r.WorkspaceCleanedAt.IsZero() && (restored.IsZero() || !r.WorkspaceCleanedAt.Equal(restored)) {
+			return apperr.New(apperr.Conflict, "The run workspace was reclaimed again while the LOOP update was being prepared; retry the update").With("code", "workspace_reclaimed_during_refresh")
+		}
+		// After a restore, clear the cleanup marker and drop the stale sandbox
+		// handle even when the marker was already cleared meanwhile, exactly
+		// as the restore used to do under one stateMu hold.
+		if !restored.IsZero() {
+			if r, err = e.finishReviveCleanedWorkspace(r); err != nil {
+				return err
+			}
 		}
 		reset := map[string]bool{}
 		for _, id := range candidate.Resets {
@@ -1176,7 +1352,7 @@ func (e *Engine) RefreshRunSOPWithContext(ctx context.Context, runID string, opt
 	message := fmt.Sprintf("Updated to the latest LOOP: v%d #%d → v%d #%d (keeping the current run environment)", previousVersion, previousRevision, latest.Version, latest.Revision)
 	if rewind != nil {
 		rewound := fmt.Sprintf("Rewound to %s before updating the LOOP; reset: %s", rewindTo, strings.Join(rewind.Resets, ", "))
-		e.event(&r, rewindTo, "run.rewound_for_refresh", rewound)
+		e.decisionEvent(&r, actorOf(ctx), rewindTo, "run.rewound_for_refresh", rewound)
 		appendControlTelemetry(&r, rewindTo, "run.rewound_for_refresh", rewound)
 		message += "; rewound to " + rewindTo
 	}
@@ -1319,6 +1495,10 @@ func markRunRelationsRunning(st *repo.Store, r domain.Run) {
 }
 
 func (e *Engine) DeclineRetry(runID, nodeID string, expected ...NodeExpectation) error {
+	return e.declineRetry(nil, runID, nodeID, expected...)
+}
+
+func (e *Engine) declineRetry(actor *domain.RunActor, runID, nodeID string, expected ...NodeExpectation) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	r, ok := e.repo.RunState(runID)
@@ -1338,7 +1518,7 @@ func (e *Engine) DeclineRetry(runID, nodeID string, expected ...NodeExpectation)
 	}
 	n.Activity = "Human chose not to retry"
 	n.FinishedAt = time.Now().UTC()
-	e.event(&r, nodeID, "agent.turns.declined", "Human chose not to retry this node")
+	e.decisionEvent(&r, actor, nodeID, "agent.turns.declined", "Human chose not to retry this node")
 	appendControlTelemetry(&r, nodeID, "agent.turns.declined", "Human chose not to retry this node")
 	r.Status = "failed"
 	var err error

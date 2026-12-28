@@ -52,6 +52,14 @@ type deps struct {
 	passwordAttempts *passwordLimiter
 	// webhookAttempts budgets public inbound webhook posts per channel/IP.
 	webhookAttempts *webhookRateLimiter
+	// ensureRemoteBranch creates epic branches on issue save; tests stub it.
+	ensureRemoteBranch ensureRemoteBranchFunc
+	// epicBranchesEnabled turns epic branch creation and protection on issue
+	// save on (AGENTFLOW_EPIC_BRANCHES); see epicBranchesEnvVar.
+	epicBranchesEnabled bool
+	// urgentDispatch replaces schedule.DispatchUrgentNow when set; tests use
+	// it to observe when an urgent dispatch is triggered.
+	urgentDispatch func()
 }
 
 // configureSync is a cross-domain shared dependency configuration behavior (called by mcp/issues/sync).
@@ -106,6 +114,7 @@ type Server struct {
 	botIdentities   *botIdentityHandlers
 	know            *knowledgeHandlers // knowledge.go / knowledge_proxy.go
 	evolution       *evolutionHandlers // evolution.go / evolution_jobs.go
+	bundles         *bundleHandlers    // bundles.go
 }
 
 func New(s *repo.Store, e *engine.Engine, syncSvc *tracker.Service, basicUser, basicPass string) *gin.Engine {
@@ -166,6 +175,8 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 			return runnerControls.requestWorkspace(ctx, e.RunExecutionRunner(run), request)
 		}
 		e.ConfigureKnowledge(knowledgeExec)
+		d.ensureRemoteBranch = e.EnsureRemoteBranch
+		d.epicBranchesEnabled = epicBranchesEnabledFromEnv(os.Getenv)
 	}
 	api := &Server{
 		deps:            d,
@@ -198,6 +209,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 		syncAPI:         &syncHandlers{deps: d},
 		know:            &knowledgeHandlers{deps: d, svc: knowledgeSvc, exec: knowledgeExec, legacy: knowledge.NewLegacyService(s, randomID), activity: &knowledgeActivityLog{}},
 		evolution:       newEvolutionHandlers(d),
+		bundles:         &bundleHandlers{deps: d},
 	}
 	e.WorkspaceActive = func(run domain.Run) bool { return api.runs.terminals.HasRunScope(run.ID) }
 	e.ResolveGitCommitIdentity = func(ctx context.Context, _ int64, cred domain.GitHTTPCredentialSecret) (string, string) {
@@ -216,6 +228,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	e.SetRunnerControlNotify(api.runners.runnerControls.sendControl)
 	sched := schedule.New(s, syncSvc, api.schedule.dispatchScheduled)
 	sched.SetBaselineGuard(api.schedule.guardScheduledBaseline)
+	sched.SetBaselineExempt(func(issues []domain.Issue) map[string]bool { return epicChildIDs(api.schedule.deps, issues) })
 	sched.SetRunDispatcher(api.schedule.dispatchScheduledRun)
 	// deps are shared by all areas. After the schedule service is ready, it is backfilled once and is globally visible.
 	d.schedule = sched
@@ -226,6 +239,12 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 		runAfterGate(bg.gate(), func() { api.issues.startDependencyDispatcher(bg.sopDetectionContext) })
 	}
 	runAfterGate(bg.gate(), stream.recoverClarifyJobs)
+	if svc := e.Preview(); svc != nil {
+		// The saved external address wins over AGENTFLOW_PUBLIC_URL, so the
+		// preview host must differ from it too.
+		svc.SetPlatformURLs(cachedPlatformURL(s))
+		svc.LogIsolation()
+	}
 	g := gin.New()
 	g.HandleMethodNotAllowed = true
 	// master(net/http) returns /api subtree paths with trailing slashes according to their respective handler semantics
@@ -244,7 +263,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 		}
 		c.JSON(http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 	})
-	g.Use(logging(), securityHeaders(), cors(), gzipMaybe(), requestLanguage())
+	g.Use(logging(), securityHeaders(func() string { return api.previews.engine.Preview().PreviewFrameSource() }), cors(), gzipMaybe(), requestLanguage())
 	g.Use(api.tokens.userAccessAuth())
 	if basicUser != "" && basicPass != "" {
 		g.Use(basicAuth(basicUser, basicPass))
@@ -544,6 +563,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.PUT("/api/mcp-servers", api.mcp.mcpServers)
 	g.DELETE("/api/mcp-servers", api.mcp.mcpServers)
 	g.POST("/api/mcp-servers/import", api.mcp.mcpImport)
+	g.POST("/api/bundles/export", api.bundles.export)
 	g.POST("/api/mcp-servers/:id/probe", api.mcp.probeMCPServer)
 	g.POST("/api/mcp-servers/:id/files", api.mcp.mcpFiles)
 	g.GET("/api/mcp-servers/:id/files/*path", api.mcp.mcpFile)
@@ -781,7 +801,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.GET("/deploy/agentflow-gate-mcp", serveGateMCPBinary)
 	mcpHandler := mcpserver.New(mcpserver.LocalInvoker{Handler: g}).HTTPHandler()
 	g.Any("/mcp", func(c *gin.Context) {
-		ctx := withConversationSession(c.Request.Context(), c.GetHeader(chatSessionHeader))
+		ctx := withRunActorChannel(withConversationSession(c.Request.Context(), c.GetHeader(chatSessionHeader)), "mcp")
 		mcpHandler.ServeHTTP(c.Writer, c.Request.WithContext(ctx))
 	})
 	g.POST("/internal/workspace-checkpoint", func(c *gin.Context) { e.HandleWorkspaceCheckpoint(c.Writer, c.Request) })
@@ -1017,7 +1037,7 @@ func catalogAgents(agents []domain.AgentDefinition, languages ...locale.Language
 	}
 	out := make([]domain.AgentDefinition, len(agents))
 	for i, agent := range agents {
-		if lang == locale.English && isBuiltInTemplateAgent(agent) {
+		if lang.IsEnglish() && isBuiltInTemplateAgent(agent) {
 			agent = agent.LocalizedTemplateRole(lang)
 		}
 		out[i] = domain.AgentDefinition{

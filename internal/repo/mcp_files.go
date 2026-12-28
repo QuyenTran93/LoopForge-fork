@@ -11,10 +11,13 @@ import (
 	"gorm.io/gorm"
 )
 
-func (r *CatalogRepo) MCPFileRefs(mcpID string) []domain.MCPFileRef {
+// MCPFileRefs lists the uploaded program files of an MCP server. It reads
+// only the metadata columns, never the content blobs.
+func (r *CatalogRepo) MCPFileRefs(mcpID string) ([]domain.MCPFileRef, error) {
 	var rows []mcpFileRow
-	if err := r.DB.Where("mcp_id = ?", mcpID).Order("path").Find(&rows).Error; err != nil {
-		return nil
+	if err := r.DB.Select("mcp_id", "path", "size", "sha256", "unix_mode", "updated_at").
+		Where("mcp_id = ?", mcpID).Order("path").Find(&rows).Error; err != nil {
+		return nil, err
 	}
 	out := make([]domain.MCPFileRef, 0, len(rows))
 	for _, row := range rows {
@@ -24,7 +27,17 @@ func (r *CatalogRepo) MCPFileRefs(mcpID string) []domain.MCPFileRef {
 		}
 		out = append(out, ref)
 	}
-	return out
+	return out, nil
+}
+
+// MCPFileCount counts the uploaded program files of an MCP server without
+// reading their content.
+func (r *CatalogRepo) MCPFileCount(mcpID string) (int64, error) {
+	var n int64
+	if err := r.DB.Model(&mcpFileRow{}).Where("mcp_id = ?", mcpID).Count(&n).Error; err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 func (r *CatalogRepo) MCPFileContent(mcpID, filePath string) ([]byte, bool) {
@@ -35,16 +48,17 @@ func (r *CatalogRepo) MCPFileContent(mcpID, filePath string) ([]byte, bool) {
 	return row.Content, true
 }
 
-func (r *CatalogRepo) MCPFileContents(mcpID string) map[string][]byte {
+// MCPFileContents loads every program file of an MCP server (path -> bytes).
+func (r *CatalogRepo) MCPFileContents(mcpID string) (map[string][]byte, error) {
 	var rows []mcpFileRow
 	if err := r.DB.Where("mcp_id = ?", mcpID).Find(&rows).Error; err != nil {
-		return nil
+		return nil, err
 	}
 	out := make(map[string][]byte, len(rows))
 	for _, row := range rows {
 		out[row.Path] = row.Content
 	}
-	return out
+	return out, nil
 }
 
 // PutMCPFiles stores one complete uploaded stdio MCP source tree.

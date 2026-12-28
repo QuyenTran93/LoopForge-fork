@@ -370,6 +370,7 @@ type runRow struct {
 	HumanContext       string     `gorm:"column:human_context;type:text"`
 	CancelRequested    bool       `gorm:"column:cancel_requested"`
 	PauseRequested     bool       `gorm:"column:pause_requested"`
+	ControlActor       []byte     `gorm:"column:control_actor;type:json"` // domain.RunActor of the latest cancel/pause request; written only by requestRunControl
 	SandboxID          string     `gorm:"column:sandbox_id;size:64"`
 	Repositories       []byte     `gorm:"column:repositories;type:json"`
 	Repository         []byte     `gorm:"column:repository;type:json"`

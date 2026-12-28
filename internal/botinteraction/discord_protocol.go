@@ -6,9 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"strings"
-	"sync"
 	"time"
-	"unicode/utf8"
 )
 
 // Discord interaction / gateway constants.
@@ -46,9 +44,7 @@ const (
 	// DiscordMaxTextLength is Discord's content limit for a single message.
 	DiscordMaxTextLength = 2000
 
-	discordRateLimitPerMinute = 10
-	discordRateWindow         = time.Minute
-	discordInteractionTTL     = 14 * time.Minute
+	discordInteractionTTL = 14 * time.Minute
 )
 
 // DiscordInteraction is the subset of an Interactions payload used by the adapter.
@@ -199,118 +195,37 @@ func ChunkDiscordMessage(s string, limit int) []string {
 	if limit <= 0 {
 		limit = DiscordMaxTextLength
 	}
-	if s == "" {
-		return nil
-	}
-	if utf8.RuneCountInString(s) <= limit {
-		return []string{s}
-	}
-	runes := []rune(s)
-	out := make([]string, 0, (len(runes)/limit)+1)
-	for len(runes) > 0 {
-		n := limit
-		if n > len(runes) {
-			n = len(runes)
-		}
-		out = append(out, string(runes[:n]))
-		runes = runes[n:]
-	}
-	return out
+	return ChunkIMText(s, limit)
 }
 
 // MaskDiscordToken returns a masked hint (•••• + last 4 runes) for API display.
-func MaskDiscordToken(token string) string {
-	r := []rune(token)
-	if len(r) < 4 {
-		return "••••"
-	}
-	return "••••" + string(r[len(r)-4:])
-}
+func MaskDiscordToken(token string) string { return MaskIMSecret(token) }
 
 // RedactDiscordSecrets replaces occurrences of token in s.
-func RedactDiscordSecrets(s string, token string) string {
-	if token == "" || !strings.Contains(s, token) {
-		return s
-	}
-	return strings.ReplaceAll(s, token, MaskDiscordToken(token))
-}
+func RedactDiscordSecrets(s string, token string) string { return RedactIMSecrets(s, token) }
 
 // DiscordAllowed checks guild allowlist (TenantExpected/TenantKey) and channel allowlist.
 // An empty AllowedChannelIDs list means every channel in the allowed guild.
 func DiscordAllowed(guildID, channelID string, bot domain.NotificationBot) (ok bool, reason string) {
-	allowedGuild := strings.TrimSpace(bot.TenantExpected)
-	if allowedGuild == "" {
-		allowedGuild = strings.TrimSpace(bot.TenantKey)
-	}
-	if allowedGuild != "" && guildID != allowedGuild {
+	if allowedGuild := imAllowedScope(bot.TenantExpected, bot.TenantKey); allowedGuild != "" && guildID != allowedGuild {
 		return false, "guild_not_allowed"
 	}
-	if len(bot.AllowedChannelIDs) == 0 {
-		return true, ""
+	if !imChannelAllowed(channelID, bot.AllowedChannelIDs) {
+		return false, "channel_not_allowed"
 	}
-	for _, id := range bot.AllowedChannelIDs {
-		if id == channelID {
-			return true, ""
-		}
-	}
-	return false, "channel_not_allowed"
+	return true, ""
 }
 
 // DiscordRateLimiter caps commands per user (default 10 / minute).
-type DiscordRateLimiter struct {
-	mu     sync.Mutex
-	hits   map[string][]time.Time
-	limit  int
-	window time.Duration
-}
+type DiscordRateLimiter = IMRateLimiter
 
 // NewDiscordRateLimiter builds a limiter; zero limit/window use defaults.
 func NewDiscordRateLimiter(limit int, window time.Duration) *DiscordRateLimiter {
-	if limit <= 0 {
-		limit = discordRateLimitPerMinute
-	}
-	if window <= 0 {
-		window = discordRateWindow
-	}
-	return &DiscordRateLimiter{hits: map[string][]time.Time{}, limit: limit, window: window}
-}
-
-// Allow reports whether userID may issue another command at now.
-func (r *DiscordRateLimiter) Allow(userID string, now time.Time) bool {
-	if r == nil {
-		return true
-	}
-	userID = strings.TrimSpace(userID)
-	if userID == "" {
-		return false
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.hits == nil {
-		r.hits = map[string][]time.Time{}
-	}
-	cutoff := now.Add(-r.window)
-	kept := r.hits[userID][:0]
-	for _, t := range r.hits[userID] {
-		if t.After(cutoff) {
-			kept = append(kept, t)
-		}
-	}
-	if len(kept) >= r.limit {
-		r.hits[userID] = kept
-		return false
-	}
-	r.hits[userID] = append(kept, now)
-	return true
+	return NewIMRateLimiter(limit, window)
 }
 
 // discordTextLimit is the outbound chunk size, capped by Discord and the channel text limit.
-func discordTextLimit() int {
-	if channelTextLimit > 0 && channelTextLimit < DiscordMaxTextLength {
-		return channelTextLimit
-	}
-	return DiscordMaxTextLength
-}
+func discordTextLimit() int { return imTextLimit(DiscordMaxTextLength) }
 
 // discordSender returns the interaction user id and display name.
 func discordSender(ix DiscordInteraction) (id, name string) {

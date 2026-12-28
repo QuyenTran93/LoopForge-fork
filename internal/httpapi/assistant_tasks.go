@@ -114,7 +114,7 @@ func (h *assistantHandlers) putTask(c *gin.Context) {
 			return
 		}
 	}
-	task.Language = string(locale.Request(c.Request))
+	task.Language = string(locale.Request(c.Request).Content())
 	task.NotificationSnapshot = existing.NotificationSnapshot
 	task.NotificationResult = existing.NotificationResult
 	if existing.ID != "" {
@@ -233,6 +233,10 @@ func (h *assistantHandlers) executeAssistantTask(ctx context.Context, user domai
 		origin.TaskID = strings.TrimSpace(task.ID)
 	}
 	ctx = withAssistantSessionOrigin(ctx, origin.Source, origin.TaskID)
+	if origin.Source == domain.AssistantSourceScheduled {
+		// Runs this task decides are attributed to the automation (A1).
+		ctx = withRunAutomation(ctx, runAutomation{SourceType: "assistant_task", SourceID: origin.TaskID, Name: task.Name})
+	}
 	// Each task runs in its own conversation, so one owner's loops run side
 	// by side; only the same task is kept from overlapping itself.
 	activeKey := assistantTaskActiveKey(origin.TaskID, user.ID)
@@ -431,7 +435,7 @@ func (h *assistantHandlers) readScheduledTurn(user domain.User, task *assistantT
 }
 
 func scheduledAssistantPrompt(task assistantTask, mode assistantExecMode, languages ...locale.Language) string {
-	if len(languages) > 0 && languages[0] == locale.English {
+	if len(languages) > 0 && languages[0].IsEnglish() {
 		return englishScheduledPrompt(task, mode)
 	}
 	prefix := "这是当前项目「" + task.ProjectID + "」下的无人值守定时任务「" + task.Name + "」。直接调用当前项目和个人已安装的 MCP，以及 agentflow__* 平台工具，读写立即生效。issues_save 把需求 id 放在 body.id（也可同时放 path.id）。" +

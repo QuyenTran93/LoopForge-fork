@@ -341,14 +341,14 @@ func TestKnowledgeMCPFilesSpacesAndAssistantTasks(t *testing.T) {
 	if err := s.PutMCPFiles(mcp.ID, files); err != nil {
 		t.Fatal(err)
 	}
-	if refs := s.MCPFileRefs(mcp.ID); len(refs) != 2 || refs[0].Path != "README.md" {
-		t.Fatalf("refs = %+v", refs)
+	if refs, err := s.MCPFileRefs(mcp.ID); err != nil || len(refs) != 2 || refs[0].Path != "README.md" || refs[0].Size != 6 || refs[0].SHA256 == "" {
+		t.Fatalf("refs = %+v err=%v", refs, err)
 	}
 	if body, ok := s.MCPFileContent(mcp.ID, "main.go"); !ok || string(body) != "package main" {
 		t.Fatalf("content = %q %v", body, ok)
 	}
-	if contents := s.MCPFileContents(mcp.ID); len(contents) != 2 {
-		t.Fatalf("contents = %v", contents)
+	if contents, err := s.MCPFileContents(mcp.ID); err != nil || len(contents) != 2 {
+		t.Fatalf("contents = %v err=%v", contents, err)
 	}
 	if err := s.DeleteMCPFile("", "x"); err == nil {
 		t.Fatal("empty delete accepted")

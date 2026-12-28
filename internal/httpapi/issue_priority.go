@@ -20,7 +20,12 @@ func (h issuesHandlers) applyIssuePriority(before domain.Issue, existed bool, af
 			log.Printf("reprioritize issue %s: %v", after.ID, err)
 		}
 	}
-	if domain.Preempting(after.PriorityRank()) && h.schedule != nil {
+	if !domain.Preempting(after.PriorityRank()) {
+		return
+	}
+	if h.urgentDispatch != nil {
+		h.urgentDispatch()
+	} else if h.schedule != nil {
 		h.schedule.DispatchUrgentNow()
 	}
 }

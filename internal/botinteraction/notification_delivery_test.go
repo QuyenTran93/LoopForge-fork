@@ -110,3 +110,51 @@ func TestWeComQueuedPrivateNotificationRechecksAccess(t *testing.T) {
 		t.Fatal("private notification reached the adapter after access was removed")
 	}
 }
+
+// A gate follow-up queued while gateFollowUp was on is refused at send time
+// once the bot turns the flag off, so it never reaches the chat.
+func TestWeComGateFollowUpRefusedWhenFlagTurnedOff(t *testing.T) {
+	store, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	svc := New(store)
+	bot := domain.NotificationBot{ID: "follow-up-off", BotID: "follow-up-bot", ProjectID: "p", Enabled: true, InteractionEnabled: true}
+	if err := store.SaveNotificationBot(bot, "test-secret"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	delivery := domain.NotificationDelivery{
+		ID: "follow-up-card", ProjectID: bot.ProjectID, BotID: bot.ID, RunID: "run", NodeID: "review", Attempt: 1, EventType: "waiting",
+		Origin: domain.NotificationOriginChat, TargetID: "chat-1", TargetType: "group", Status: "sent", CreatedAt: now, NextAttemptAt: now,
+	}
+	if err := store.CreateNotificationDelivery(delivery); err != nil {
+		t.Fatal(err)
+	}
+	id := notificationInteractionID(bot.ID, ActionGateFollowUp, delivery)
+	item := domain.BotInteraction{ID: id, BotID: bot.ID, ProjectID: bot.ProjectID, SenderID: delivery.TargetID, Action: ActionGateFollowUp, DeliveryID: delivery.ID, Content: "Gate closed", MsgType: "text", SendRoute: repo.BotSendRoutePushChat}
+	if _, err := store.EnqueueBotInteraction(item, delivery.TargetType, delivery.TargetID); err != nil {
+		t.Fatal(err)
+	}
+	lease, ok, err := store.ClaimBotConnection(bot.LeaseKey(), "worker")
+	if !ok || err != nil {
+		t.Fatalf("claim lease = %t, %v", ok, err)
+	}
+	conn := notificationTestConn{&fakeConn{channel: newFakeChannel(), done: make(chan struct{}), replies: make(chan OutboundMessage, 1)}}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	done := make(chan error, 1)
+	go func() { done <- svc.process(ctx, bot, lease, conn, sendPolicy(bot)) }()
+	defer func() {
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("worker returned %v", err)
+		}
+	}()
+	if _, err := svc.waitSent(ctx, id, "gate follow-up"); !errors.Is(err, ErrCardExpired) {
+		t.Fatalf("send result = %v", err)
+	}
+	if len(conn.replies) != 0 {
+		t.Fatal("gate follow-up reached the chat with the flag off")
+	}
+}

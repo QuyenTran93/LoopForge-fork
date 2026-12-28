@@ -119,7 +119,7 @@ func (h *usersHandlers) user(c *gin.Context) {
 	c.JSON(http.StatusOK, domain.PublicUser(saved))
 }
 
-const errInvalidCLIBaseURL = "Base URL must be the HTTP(S) service address and cannot contain account password, query parameters or fragments"
+const errInvalidCLIBaseURL = "Base URL 必须为 HTTP(S) 服务地址，不能包含账号密码、查询参数或片段"
 
 // validCLIBaseURL accepts an empty value (the CLI's official endpoint) or a
 // plain HTTP(S) service address.

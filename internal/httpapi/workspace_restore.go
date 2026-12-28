@@ -63,6 +63,10 @@ func (h *runsHandlers) workspaceRestore(c *gin.Context) {
 	c.JSON(200, gin.H{"restored": true, "idleTimeoutSeconds": 3600})
 }
 
+// syncWorkspaceRestoreTimeout bounds a restore a control decision waits for
+// synchronously (without Prefer: respond-async).
+const syncWorkspaceRestoreTimeout = 15 * time.Minute
+
 func (h *runsHandlers) prepareRunActivationWorkspace(c *gin.Context, id string) bool {
 	if run, ok := h.repo.RunState(id); ok && h.engine.ShouldDeferRestoreUntilAdmitted(run) {
 		return false
@@ -74,7 +78,13 @@ func (h *runsHandlers) prepareRunActivationWorkspace(c *gin.Context, id string) 
 // decision once ready. A 202 acknowledges restoration, never LOOP execution.
 func (h *runsHandlers) prepareWorkspaceRestore(c *gin.Context, id string) bool {
 	if !strings.Contains(c.GetHeader("Prefer"), "respond-async") {
-		if err := h.engine.RestoreConversationWorkspaceIfNeeded(c.Request.Context(), id); err != nil {
+		// A client that stops waiting (the MCP client gives up after 60s) must
+		// not abort a multi-repository restore half way; the restore keeps the
+		// request's values but has its own bound instead of its cancellation,
+		// unless it borrows a workspace lease the caller holds.
+		ctx, cancel := h.engine.DetachedWorkspaceRestoreContext(c.Request.Context(), id, syncWorkspaceRestoreTimeout)
+		defer cancel()
+		if err := h.engine.RestoreConversationWorkspaceIfNeeded(ctx, id); err != nil {
 			respond(c, err)
 			return true
 		}

@@ -13,6 +13,9 @@
   if (linked) { sessionStorage.setItem('wecomBindingToken', linked); }
 
   const isDiscord = data => (data && (data.channel === 'discord' || data.channelKind === 'discord'));
+  const isSlack = data => (data && (data.channel === 'slack' || data.channelKind === 'slack'));
+  // Slack confirms with "/link CODE" (slash command, or "link CODE" in a DM).
+  const slackCommand = data => data.commandHint || ('/link ' + (data.confirmCode || String(data.command || '').replace(/^\/bind\s+/, '')));
 
   async function request(path, body) {
     const response = await fetch(path, {
@@ -31,6 +34,8 @@
     // Discord only has /link; unknown channel must not push WeCom/飞书 “绑定账号”.
     const hint = channel === 'discord'
       ? t('请回到 Discord，运行 /link 获取新链接。')
+      : channel === 'slack'
+        ? t('请回到 Slack，运行 /link 获取新链接。')
       : channel
         ? t('请回到聊天中，向机器人发送“绑定账号”获取新链接。')
         : t('请回到聊天中获取新的绑定链接。');
@@ -61,6 +66,14 @@
         + `<p>${escape(t('将关联到'))} <strong data-i18n-skip>${login}</strong>${escape(t('。请勿转发确认码。'))}</p>`
         + `<small>${escape(t('等待聊天中的确认，页面会自动更新…'))}</small>`;
     }
+    if (isSlack(result)) {
+      return `<p>${escape(t('最后一步：在 Slack 用 /link 确认'))}</p>`
+        + `<p>${escape(t('复制下面的指令，回到 Slack 运行；也可以在与机器人的私信中发送 link 加确认码。'))}</p>`
+        + `<code id="command">${escape(slackCommand(result))}</code>`
+        + `<p><button id="copy">${escape(t('复制确认指令'))}</button></p>`
+        + `<p>${escape(t('将关联到'))} <strong data-i18n-skip>${login}</strong>${escape(t('。请勿转发确认码。'))}</p>`
+        + `<small>${escape(t('等待聊天中的确认，页面会自动更新…'))}</small>`;
+    }
     return `<p>${escape(t('最后一步：由原聊天发送者确认'))}</p>`
       + `<p>${escape(t('复制下面的指令，发回提供绑定链接的 Bot。群聊请 @Bot，也可以在同一 Bot 的单聊里发送。'))}</p>`
       + `<code id="command">${escape(result.command)}</code>`
@@ -73,7 +86,7 @@
     const button = document.getElementById('copy');
     const payload = isDiscord(result)
       ? (result.confirmCode || String(result.command || '').replace(/^\/bind\s+/, ''))
-      : result.command;
+      : isSlack(result) ? slackCommand(result) : result.command;
     button.onclick = () => navigator.clipboard.writeText(payload).then(() => {
       button.textContent = t('已复制');
     }).catch(() => {

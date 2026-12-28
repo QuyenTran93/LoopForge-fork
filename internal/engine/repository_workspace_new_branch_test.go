@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,7 +63,7 @@ func TestPrepareRepositoryCreatesCallerNamedBranchOnly(t *testing.T) {
 	existing := base
 	existing.WorkBranch = "feature/existing"
 	existing.CreateNewWorkBranch = true
-	if err := prepareRepository(ctx, filepath.Join(t.TempDir(), "taken"), existing); err == nil || !strings.Contains(err.Error(), "already exists") {
+	if err := prepareRepository(ctx, filepath.Join(t.TempDir(), "taken"), existing); !errors.Is(err, gitwork.ErrWorkBranchExists) {
 		t.Fatalf("existing remote branch accepted as new: %v", err)
 	}
 
@@ -117,7 +118,7 @@ func TestResumeRejectsRemoteBranchCreatedElsewhere(t *testing.T) {
 	create := base
 	create.WorkBranch = "feature/later"
 	create.CreateNewWorkBranch = true
-	if err := prepareRepository(ctx, workspace, create); err == nil || !strings.Contains(err.Error(), "Remote branch already exists") {
+	if err := prepareRepository(ctx, workspace, create); !errors.Is(err, gitwork.ErrWorkBranchExists) {
 		t.Fatalf("resume attached to a remote branch created elsewhere: %v", err)
 	}
 	if branch, _ := gitC(ctx, workspace, "branch", "--show-current"); strings.TrimSpace(branch) == create.WorkBranch {

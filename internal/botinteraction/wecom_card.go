@@ -1,9 +1,13 @@
 package botinteraction
 
 import (
+	"agentflow/internal/domain"
+	"agentflow/internal/locale"
+	"agentflow/internal/repo"
 	"context"
 	"log"
 	"strings"
+	"time"
 )
 
 // WeCom versions of the write-confirmation and clarification cards. WeCom
@@ -228,4 +232,216 @@ type wecomSelectedItem struct {
 	OptionIDs   struct {
 		OptionID []string `json:"option_id"`
 	} `json:"option_ids"`
+}
+
+// Gate follow-up messages (docs/plans/2026-12-21-slack-bot-gate-card-sync.md,
+// D5). WeCom cannot edit a sent card proactively: aibot_respond_update_msg
+// only works with the req_id of a click callback (plan Q4). With the bot's
+// GateFollowUp flag on, its action cards are recorded open and the sync
+// worker "updates" one by sending a single short text message to the same
+// chat instead, naming the outcome and who decided it. With the flag off
+// the cards stay unsupported and nothing is sent.
+
+var (
+	_ CardUpdater         = (*wecomChannel)(nil)
+	_ CardUpdateChecker   = (*wecomChannel)(nil)
+	_ CardUpdateCanceller = (*wecomChannel)(nil)
+)
+
+// CanUpdateCard reports whether bot sends gate follow-up messages: the flag
+// is on and the bot is enabled (a disabled bot sends nothing).
+func (w *wecomChannel) CanUpdateCard(bot domain.NotificationBot) bool {
+	return bot.GateFollowUp && bot.Enabled
+}
+
+// ActionGateFollowUp is the bot interaction of a gate follow-up message sent
+// over the live connection into the WeCom conversation a run was started
+// from. Its ID is derived from the delivery, so a retried or reclaimed sync
+// reuses the same queued message instead of posting a second one.
+const ActionGateFollowUp = "gate_follow_up"
+
+// UpdateCard sends the gate follow-up message of a closed WeCom card. It
+// sends nothing when the card itself was clicked on WeCom (the click
+// callback already updated it). The worker claims a card under a lease and
+// finishes it as synced, so a card gets at most one message: a send that
+// certainly did not go out is retried, a send whose result is unknown is not.
+// Cards of a run started in a WeCom chat were sent over the bot's live
+// connection, so their follow-up goes the same way; other cards use the
+// proactive (wecom-cli) path they were sent through.
+func (w *wecomChannel) UpdateCard(ctx context.Context, bot domain.NotificationBot, cred Credential, delivery domain.NotificationDelivery, card *PushCard, res domain.GateCardResolution) CardUpdateResult {
+	if !bot.GateFollowUp {
+		return CardUpdateResult{Outcome: CardUpdateUnsupported, SafeDetail: "WeCom cards cannot be edited; gate follow-up messages are off for this bot"}
+	}
+	if !bot.Enabled {
+		return CardUpdateResult{Outcome: CardUpdateUnsupported, SafeDetail: "the WeCom bot is disabled; no gate follow-up was sent"}
+	}
+	clicked, err := w.decidedOnCard(bot, delivery, res)
+	if err != nil {
+		return CardUpdateResult{Outcome: CardUpdateRetryable, SafeDetail: "could not check the card's clicks; will retry"}
+	}
+	if clicked {
+		// The click callback already showed the result on this card.
+		return CardUpdateResult{Outcome: CardUpdated}
+	}
+	target := strings.TrimSpace(delivery.TargetID)
+	if target == "" {
+		return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "the card has no WeCom chat to send the follow-up to"}
+	}
+	text := WeComGateFollowUpText(delivery, res)
+	if delivery.Origin == domain.NotificationOriginChat {
+		return w.followUpOverConnection(bot, delivery, text)
+	}
+	if delivery.CardSyncReclaimed {
+		// A previous worker's lease expired mid-send: the message may
+		// already be in the chat, and wecom-cli has no idempotency key.
+		return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "an earlier WeCom follow-up attempt was interrupted; not resent to avoid a duplicate"}
+	}
+	if w.push == nil {
+		return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "WeCom proactive send is not configured"}
+	}
+	sent := w.push(ctx, bot.BotID, cred.Secret, target, text)
+	switch sent.Outcome {
+	case Delivered:
+		return CardUpdateResult{Outcome: CardUpdated}
+	case NotDelivered:
+		// Certainly not posted: a retry cannot duplicate it.
+		return CardUpdateResult{Outcome: CardUpdateRetryable, SafeDetail: "WeCom follow-up was not sent; will retry: " + sent.SafeDetail}
+	case Rejected:
+		return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "WeCom refused the follow-up message: " + sent.SafeDetail}
+	}
+	// Unknown: it may have been posted; retrying could post it twice.
+	return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "WeCom follow-up result unknown; not retried to avoid a duplicate: " + sent.SafeDetail}
+}
+
+// decidedOnCard reports whether the gate was decided by a click on this very
+// card: the deciding actor is a WeCom user whose bound platform account is
+// one of the card's clickers. A refused click (unlinked sender, no
+// permission) does not match the actor, so it does not silence the
+// follow-up for a decision made elsewhere.
+func (w *wecomChannel) decidedOnCard(bot domain.NotificationBot, delivery domain.NotificationDelivery, res domain.GateCardResolution) (bool, error) {
+	if res.Actor.Kind != domain.RunActorUser || res.Actor.Channel != domain.BotChannelWeCom || res.Actor.UserID == 0 || w.svc == nil || w.svc.Store == nil {
+		return false, nil
+	}
+	senders, err := w.svc.Store.BotCardActionSenders(bot.ID, delivery.ID, PushCardKeys)
+	if err != nil {
+		return false, err
+	}
+	for _, sender := range senders {
+		binding, err := w.svc.Store.BotUserBinding(bot.IdentityScope(), sender)
+		if err == nil && binding.UserID == res.Actor.UserID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// followUpOverConnection queues the follow-up of a chat-origin card on the
+// bot's live connection and reports its current send status without waiting:
+// the card sync worker handles cards one at a time, so a message waiting
+// behind an assistant turn must not hold up other cards. A still-queued
+// message returns CardUpdateWaiting and the card is checked again later. The
+// interaction ID is fixed per delivery, so every check looks at the same
+// message and it is posted once; a failed send is requeued as a new attempt
+// while sync attempts remain.
+func (w *wecomChannel) followUpOverConnection(bot domain.NotificationBot, delivery domain.NotificationDelivery, text string) CardUpdateResult {
+	if !bot.InteractionEnabled || w.svc == nil || w.svc.Store == nil {
+		return CardUpdateResult{Outcome: CardUpdateUnsupported, SafeDetail: "WeCom bot chat is not enabled; cannot send the follow-up to the originating chat"}
+	}
+	text = domain.NotificationText(text, 16000)
+	item := domain.BotInteraction{ID: notificationInteractionID(bot.ID, ActionGateFollowUp, delivery), BotID: bot.ID, ProjectID: bot.ProjectID, SenderID: delivery.TargetID, Action: ActionGateFollowUp, DeliveryID: delivery.ID, Content: text, ContentLength: len([]rune(text)), MsgType: "text", SendRoute: repo.BotSendRoutePushChat}
+	inserted, err := w.svc.Store.EnqueueBotInteraction(item, delivery.TargetType, delivery.TargetID)
+	if err != nil {
+		return CardUpdateResult{Outcome: CardUpdateRetryable, SafeDetail: "could not queue the WeCom follow-up; will retry"}
+	}
+	if inserted {
+		return CardUpdateResult{Outcome: CardUpdateWaiting, SafeDetail: "WeCom follow-up is queued on the bot connection; will check again"}
+	}
+	record, err := w.svc.Store.BotInteraction(item.ID)
+	if err != nil {
+		return CardUpdateResult{Outcome: CardUpdateRetryable, SafeDetail: "could not read the WeCom follow-up; will retry"}
+	}
+	switch record.Status {
+	case domain.BotReplied:
+		return CardUpdateResult{Outcome: CardUpdated}
+	case domain.BotReplyUnknown:
+		return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "WeCom follow-up result unknown; not retried to avoid a duplicate"}
+	case domain.BotCancelled:
+		return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "WeCom follow-up was cancelled; not sent"}
+	case domain.BotReplyFailed:
+		switch record.TerminalReason {
+		case domain.BotTerminalTargetUnavailable:
+			return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "WeCom follow-up was not sent: " + ErrWeComOriginUnavailable.Error()}
+		case domain.BotTerminalNotificationExpired:
+			return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "WeCom follow-up was not sent: " + ErrCardExpired.Error()}
+		}
+		if delivery.CardAttempts >= CardUpdateMaxAttempts {
+			// Last attempt: leave it failed so it cannot go out after
+			// the card is given up.
+			return CardUpdateResult{Outcome: CardUpdateRetryable, SafeDetail: "WeCom follow-up was not sent"}
+		}
+		// Not posted: send it again as a new attempt.
+		if err := w.svc.Store.RequeueBotCard(item.ID); err != nil {
+			return CardUpdateResult{Outcome: CardUpdateRetryable, SafeDetail: "could not requeue the WeCom follow-up; will retry"}
+		}
+		return CardUpdateResult{Outcome: CardUpdateRetryable, SafeDetail: "WeCom follow-up was not sent; requeued"}
+	}
+	return w.followUpStillQueued(record)
+}
+
+// CancelCardUpdate cancels the gate follow-up of delivery that is still
+// queued on the live connection, so a card that stops being synced (the
+// bot's gateFollowUp flag turned off, bot chat disabled, sync retries run
+// out or a permanent failure) does not get its message afterwards. A
+// message already being sent is left to finish.
+func (w *wecomChannel) CancelCardUpdate(bot domain.NotificationBot, delivery domain.NotificationDelivery) {
+	if w.svc == nil || w.svc.Store == nil || delivery.Origin != domain.NotificationOriginChat {
+		return
+	}
+	id := notificationInteractionID(bot.ID, ActionGateFollowUp, delivery)
+	if _, err := w.svc.Store.CancelQueuedBotInteraction(id, ActionGateFollowUp, "the card is no longer synced; gate follow-up not sent"); err != nil {
+		log.Printf("wecom gate follow-up cancel failed delivery=%s", delivery.ID)
+	}
+}
+
+// wecomFollowUpTimeout bounds one gate follow-up attempt: wecom-cli takes up
+// to 50s (token and send), more than the default send timeout. It stays
+// below the card sync lease (repo.CardSyncLease, 2 minutes).
+const wecomFollowUpTimeout = 60 * time.Second
+
+// wecomFollowUpMaxQueued is how long a follow-up may stay queued on the live
+// connection before it is cancelled and the card is given up.
+const wecomFollowUpMaxQueued = 30 * time.Minute
+
+// CardUpdateTimeout gives the WeCom gate follow-up room for wecom-cli.
+func (w *wecomChannel) CardUpdateTimeout() time.Duration { return wecomFollowUpTimeout }
+
+// followUpStillQueued handles a follow-up the live connection has not sent
+// yet (queued, ready or being sent). It does not use up a sync attempt (the card would end sync_failed
+// while the message still goes out later): the card waits until the message
+// reaches a final status. A follow-up queued longer than
+// wecomFollowUpMaxQueued is cancelled before the card is given up, so a
+// given-up card never gets its message afterwards.
+func (w *wecomChannel) followUpStillQueued(record domain.BotInteraction) CardUpdateResult {
+	waiting := CardUpdateResult{Outcome: CardUpdateWaiting, SafeDetail: "WeCom follow-up is queued on the bot connection; will check again"}
+	if record.CreatedAt.IsZero() || time.Since(record.CreatedAt) < wecomFollowUpMaxQueued {
+		return waiting
+	}
+	cancelled, err := w.svc.Store.CancelQueuedBotInteraction(record.ID, ActionGateFollowUp, "the gate follow-up was not sent in time")
+	if err != nil || !cancelled {
+		// Already being sent (or the cancel failed): its result decides.
+		return waiting
+	}
+	return CardUpdateResult{Outcome: CardUpdatePermanent, SafeDetail: "WeCom follow-up was not sent within 30 minutes; cancelled"}
+}
+
+// WeComGateFollowUpText is the follow-up message of a gate closed outside
+// its WeCom card: the node, the outcome and the actor, in the run language.
+func WeComGateFollowUpText(delivery domain.NotificationDelivery, res domain.GateCardResolution) string {
+	lang := locale.Language(strings.TrimSpace(res.Language))
+	node := cardText(delivery.SourceName, 40)
+	if node == "" {
+		node = lang.Text("节点", "node")
+	}
+	return lang.Text("关卡「"+node+"」"+CardStatusText(res)+"。此前卡片上的按钮已不再需要。",
+		"Gate \""+node+"\" — "+CardStatusText(res)+". The buttons on the earlier card are no longer needed.")
 }

@@ -362,7 +362,7 @@ func (h *catalogHandlers) agents(c *gin.Context) {
 			}
 			agents = filterAgentsForProject(agents, projectID)
 		}
-		if lang == locale.English {
+		if lang.IsEnglish() {
 			localized := make([]domain.AgentDefinition, len(agents))
 			for i, agent := range agents {
 				if isBuiltInTemplateAgent(agent) {
@@ -1274,6 +1274,11 @@ func (h *catalogHandlers) workflows(c *gin.Context) {
 		var v domain.WorkflowDefinition
 		if decode(c, &v) && v.ID != "" {
 			v.Sharing = nil
+			// The editor PUTs back the localized view of a built-in template;
+			// keep the stored source text for fields the admin did not change.
+			if previous, exists := h.repo.Workflow(v.ID); exists && (previous.Generic || previous.ID == engine.BaselineAlignWorkflowID) {
+				v = v.RestoreTemplateSource(previous, locale.Request(c.Request))
+			}
 			needsNotificationAccess := len(v.Notifications) > 0
 			for _, node := range v.Nodes {
 				if len(node.Notifications) > 0 {
@@ -1381,7 +1386,9 @@ func (h *catalogHandlers) workflows(c *gin.Context) {
 					respondWorkflowSaveError(c, err)
 					return
 				}
-				c.JSON(200, stored)
+				// Answer with the same localized view the editor loaded, so a
+				// display-language reader does not see the zh source after saving.
+				c.JSON(200, stored.LocalizedTemplate(locale.Request(c.Request)))
 				return
 			}
 			if err := h.validateWorkflowAgentScopes(v); err != nil {
@@ -1428,7 +1435,9 @@ func (h *catalogHandlers) workflows(c *gin.Context) {
 				return
 			}
 			stored, _ := h.repo.Workflow(v.ID)
-			c.JSON(200, stored)
+			// LocalizedTemplate leaves project LOOPs untouched; only the built-in
+			// baseline-align LOOP is returned in the reader's language.
+			c.JSON(200, stored.LocalizedTemplate(locale.Request(c.Request)))
 		}
 	}
 }
@@ -1594,6 +1603,12 @@ func (h *catalogHandlers) workflow(c *gin.Context) {
 		if !decode(c, &agent) {
 			return
 		}
+		for _, stored := range template.Agents {
+			if stored.ID == strings.TrimSpace(agent.ID) {
+				agent = agent.RestoreTemplateRoleSource(stored, locale.Request(c.Request))
+				break
+			}
+		}
 		if !h.requireRunnerBinding(c, "", agent.ExecutionRunnerID, "") {
 			return
 		}
@@ -1614,7 +1629,7 @@ func (h *catalogHandlers) workflow(c *gin.Context) {
 			respond(c, err)
 			return
 		}
-		c.JSON(200, saved)
+		c.JSON(200, saved.LocalizedTemplateRole(locale.Request(c.Request)))
 	case "/api/workflows/:id/publish":
 		lang := locale.Request(c.Request)
 		if v.Status == "archived" {
@@ -1640,7 +1655,7 @@ func (h *catalogHandlers) workflow(c *gin.Context) {
 				respond(c, err)
 				return
 			}
-			c.JSON(200, stored)
+			c.JSON(200, stored.LocalizedTemplate(lang))
 			return
 		}
 		stored, err := h.repo.PublishWorkflow(id)

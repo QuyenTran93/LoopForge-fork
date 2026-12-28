@@ -332,3 +332,36 @@ func TestUnboundCardActorCannotMutateRun(t *testing.T) {
 		t.Fatal("unbound click changed run")
 	}
 }
+
+// A card click decides the run even when the chat turn that carried it has
+// already timed out, and the decision is credited to the IM user.
+func TestCardActionOutlivesChatTurnDeadline(t *testing.T) {
+	s, h, bot := botFixture(t)
+	run := domain.Run{ID: "card-deadline", Status: "waiting", WorkflowID: "wf", ExecutionContext: domain.TelemetryContext{ProjectID: "p"}, WorkflowSnapshot: domain.WorkflowDefinition{ID: "wf", ProjectID: "p", Nodes: []domain.WorkflowNode{{ID: "gate", Type: "human", Name: "人工确认"}}}, Nodes: map[string]*domain.NodeRun{"gate": {NodeID: "gate", Status: "waiting_approval", Attempt: 1}}}
+	if err := s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	delivery := domain.NotificationDelivery{ID: "d-deadline", BotID: bot.ID, ProjectID: "p", RunID: run.ID, NodeID: "gate", EventType: "waiting", Attempt: 1, TargetID: "group", TargetType: "group", Status: "sent", CreatedAt: time.Now().UTC()}
+	if err := s.CreateNotificationDelivery(delivery); err != nil {
+		t.Fatal(err)
+	}
+	turn, cancel := context.WithCancel(context.Background())
+	cancel()
+	reply, err := h.handleBotCardAction(turn, bot, domain.BotInteraction{DeliveryID: delivery.ID, Action: "approve", SenderID: "bound-member"}, domain.BotConversation{ChatID: "group", ChatType: "group"})
+	if err != nil || !strings.Contains(reply, "操作已完成") {
+		t.Fatal(reply, err)
+	}
+	updated, _ := s.RunState(run.ID)
+	if updated.Nodes["gate"].Status != "succeeded" {
+		t.Fatal("click did not approve")
+	}
+	for _, ev := range updated.Events {
+		if ev.Type == "gate.approved" {
+			if ev.Actor == nil || ev.Actor.Kind != domain.RunActorUser || ev.Actor.Channel != bot.ChannelKind() {
+				t.Fatalf("IM actor = %+v", ev.Actor)
+			}
+			return
+		}
+	}
+	t.Fatal("no gate.approved event")
+}

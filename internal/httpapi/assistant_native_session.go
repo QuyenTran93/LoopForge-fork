@@ -195,7 +195,7 @@ func assistantProjectScopeNote(projectID string) string {
 
 func assistantTurnContext(req assistantRequest) string {
 	session, _ := json.Marshal(map[string]string{"projectId": req.ProjectID, "runId": req.RunID})
-	if req.language == "en" {
+	if req.language.IsEnglish() {
 		return assistantEnglishTurnContext(req, session)
 	}
 	if req.workspaceMode {

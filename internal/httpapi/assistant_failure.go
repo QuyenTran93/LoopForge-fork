@@ -92,7 +92,7 @@ func classifyAssistantFailure(ctx context.Context, err error) domain.AssistantFa
 		Code:       "GENERATION_FAILED",
 		Phase:      "execution",
 		Message:    lang.Text("AI 助手生成失败，具体原因见诊断信息", "AI assistant generation failed. Check the diagnostics for details."),
-		Suggestion: lang.Text("下载诊断信息交给管理员排查；重试前请检查已执行的操作。", "Download the diagnostics for an administrator to review, and check completed actions before retrying."),
+		Suggestion: lang.Text("下载诊断信息交给管理员排查；重试前请检查已执行的操作。", "Download the diagnostics for your administrator. Check the operations already performed before retrying."),
 	}
 	if err == nil {
 		return f
@@ -157,7 +157,7 @@ func classifyAssistantFailure(ctx context.Context, err error) domain.AssistantFa
 	// sandbox notices) cannot outrank the real cause; stderr is the fallback.
 	f, _ = classifyAssistantFailureParts(f, err, lang)
 	var credential assistantCredentialError
-	if lang == locale.English && errors.As(err, &credential) && (f.Code == "AUTHENTICATION_FAILED" || f.Code == "PERMISSION_DENIED") {
+	if lang.IsEnglish() && errors.As(err, &credential) && (f.Code == "AUTHENTICATION_FAILED" || f.Code == "PERMISSION_DENIED") {
 		f.Message = credential.english()
 		f.Suggestion = "Check the CLI's authentication settings and provider access."
 	}
@@ -312,7 +312,7 @@ func classifyAssistantFailureText(f domain.AssistantFailure, err error, text str
 			f.Message = lang.Text("AI 助手生成中断，未返回完整回答，请重试", "AI assistant generation was interrupted before returning a complete response. Try again.")
 		case errors.As(err, &exit), has("exit status"):
 			f.Code = "CLI_EXIT_NONZERO"
-			f.Message = lang.Text("CLI 异常退出，未完成本轮回复", "The CLI exited unexpectedly before finishing the reply.")
+			f.Message = lang.Text("CLI 异常退出，未完成本轮回复", "The CLI exited before completing the reply.")
 		}
 	}
 	if f.Phase == "provider" && status >= 400 && status <= 599 {

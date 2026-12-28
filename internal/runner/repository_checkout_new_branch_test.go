@@ -2,9 +2,9 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"agentflow/internal/domain"
@@ -27,7 +27,7 @@ func TestCloneRepositoryCreatesOnlyNewWorkBranch(t *testing.T) {
 	// Publish it, then ask for the same name as a new branch: the runner must
 	// refuse instead of attaching to the branch it just pushed.
 	runGitT(t, workspace, "push", "-q", "origin", "feature/caller")
-	if err := cloneRepository(context.Background(), t.TempDir(), repo); err == nil || !strings.Contains(err.Error(), "already exists") {
+	if err := cloneRepository(context.Background(), t.TempDir(), repo); !errors.Is(err, gitwork.ErrWorkBranchExists) {
 		t.Fatalf("existing remote branch accepted as new: %v", err)
 	}
 }

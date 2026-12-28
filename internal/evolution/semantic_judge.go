@@ -24,7 +24,7 @@ var DefaultSemanticChecklist = []string{
 func BuildSemanticJudgePrompt(lang locale.Language, oldOut, newOut string, swapped bool, checklist []string) (string, string) {
 	if len(checklist) == 0 {
 		checklist = DefaultSemanticChecklist
-		if lang == locale.English {
+		if lang.IsEnglish() {
 			checklist = []string{"The conclusion or deliverable is correct and complete.", "The output is clear, concise, and focused.", "The output follows the task constraints and introduces no incorrect assumptions."}
 		}
 	}

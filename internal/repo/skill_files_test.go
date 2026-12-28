@@ -73,8 +73,8 @@ func TestSkillFilesRoundTripAndManifest(t *testing.T) {
 		t.Fatalf("payload manifest not refreshed: %#v", skill)
 	}
 
-	contents := s.SkillFileContents("bin-skill")
-	if len(contents) != 2 || string(contents["scripts/run.sh"]) != "#!/bin/sh\n" {
+	contents, err := s.SkillFileContents("bin-skill")
+	if err != nil || len(contents) != 2 || string(contents["scripts/run.sh"]) != "#!/bin/sh\n" {
 		t.Fatalf("unexpected contents: %#v", contents)
 	}
 	if content, ok := s.SkillFileContent("bin-skill", "assets/logo.png"); !ok || len(content) != 4 {

@@ -466,6 +466,9 @@ func (h *agentToolGateway) dispatch(ctx context.Context, session *AgentToolSessi
 		if scope := scheduledAssetsFrom(session.ctx); scope.Version.ID != "" {
 			ctx = context.WithValue(ctx, scheduledAssetsKey{}, scope)
 		}
+		if automation, ok := runAutomationFrom(session.ctx); ok {
+			ctx = withRunAutomation(ctx, automation)
+		}
 		if session.ctx != nil {
 			if origin, ok := botStartOriginFrom(session.ctx); ok {
 				ctx = withBotStartOrigin(ctx, origin)

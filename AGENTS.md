@@ -98,6 +98,7 @@ Plan đã duyệt nằm ở docs/plans/ (mục lục: docs/plans/README.md). Đ�
   - `2026-12-09-issue-dependencies-finish`: dependency giữa issue theo thiết kế upstream `dependsOn` / `UnmetIssuePrerequisites`; không thêm bộ luật dependency thứ hai.
   - `2026-12-10-schedule-prerequisite-promotion-rerun`: aiSchedules tự đẩy prerequisite lên chạy trước và tự rerun issue đã hoãn vì chờ prerequisite.
   - `2026-12-15-refresh-sop-rewind`: cập nhật LOOP sau quyết định routing bằng rewind + refresh-sop (D1, D2 done; D3 remap `RouteDecision` đang todo).
+  - `2026-12-22-translate-ui-response-en-vi`: dịch UI/response sang EN/VI qua catalog keyed theo chuỗi zh tại điểm ra; không ghi đè bản tiếng Trung.
 
 ## 历史整改记录
 

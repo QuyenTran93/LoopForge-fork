@@ -491,8 +491,11 @@ func (h *runsHandlers) runEvalJob(ctx context.Context, job *runEvalJob, rec doma
 	}
 	result, err := exec(ctx, rec, run, user, emit)
 	if err != nil {
-		h.failRunEval(rec, err.Error())
-		job.publish("error", map[string]string{"error": err.Error()})
+		// The stored and streamed error bypasses the HTTP error writer, so
+		// catalog copy (e.g. a rejected CodeBuddy key) is translated here.
+		message := lang.Message(err.Error())
+		h.failRunEval(rec, message)
+		job.publish("error", map[string]string{"error": message})
 		return
 	}
 	if saved, ok := h.repo.RunEval(rec.ID); ok {
@@ -518,7 +521,7 @@ func (h *runsHandlers) executeRunEval(ctx context.Context, rec domain.RunEvalRec
 	facts := runeval.BuildFacts(run, catalog)
 	rec.Facts = facts
 	_ = h.repo.PutRunEval(rec)
-	system, prompt := runeval.BuildPrompt(rec.Policy, facts, locale.FromContext(ctx))
+	system, prompt := runeval.BuildPrompt(rec.Policy, facts, locale.FromContext(ctx).Content())
 	lang := locale.FromContext(ctx)
 	emitRunEvalStage(emit, "evaluating", lang.Text("正在用 "+rec.Model+" 分析并评分", "Evaluating the run with "+rec.Model))
 	raw, _, err := runAssistantCLI(ctx, assistantCLIRequest{Prompt: prompt, Model: rec.Model, SystemPrompt: system, UserID: user.ID, ReviewOnly: true}, user, nil)

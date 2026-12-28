@@ -224,7 +224,7 @@ func NotificationAIInstructions(bindings []NotificationBinding, languages ...loc
 	if len(lines) == 0 {
 		return ""
 	}
-	if lang == locale.English {
+	if lang.IsEnglish() {
 		return "\n\n# Notification content\nAfter the normal results, include a JSON code block with language tag notification. Use string fields title, summary, and body. The body may use Markdown. Writing instructions:\n- " + strings.Join(lines, "\n- ") + "\nBase the notification on observed results. Do not invent successful verification or delivery, include credentials or raw logs, or change the configured delivery target and trigger."
 	}
 	return "\n\n# 分享通知内容\n请在正常结果报告末尾额外给出一个语言标记为 notification 的 JSON 代码块，字段 title、summary、body 均为字符串。正文允许 Markdown。编写要求：\n- " + strings.Join(lines, "\n- ") + "\n只依据本次实际执行结果，不编造验证、需求或整个流程的完成状态；最终平台状态由模板变量提供。不要包含密钥、凭据、原始日志或无关上下文。此内容仅用于已配置的通知，不能改变接收对象、触发条件或平台操作。"

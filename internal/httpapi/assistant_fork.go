@@ -108,7 +108,7 @@ func (h *assistantHandlers) forkSession(c *gin.Context) {
 	if owner == user.ID {
 		branchKnowledgeRefs = append([]domain.KnowledgeRef(nil), source.KnowledgeRefs...)
 	}
-	title := locale.Request(c.Request).Text("分支", "Branch") + " · " + truncateRunes(edited.Content, 28)
+	title := locale.Request(c.Request).Content().Text("分支", "Branch") + " · " + truncateRunes(edited.Content, 28)
 	branch := domain.AssistantSession{ID: newAssistantSessionID(), UserID: user.ID, ProjectID: source.ProjectID, IssueID: source.IssueID, Model: source.Model, Effort: source.Effort, Executor: executor, Messages: append(prefix, edited), Shared: source.Shared, RunID: source.RunID, ParentSessionID: source.ID, RootSessionID: source.RootSessionID, ForkMessageIndex: index, KnowledgeRefs: branchKnowledgeRefs, KnowledgeRestricted: source.KnowledgeRestricted || len(source.KnowledgeRefs) > 0, Title: title}
 	if branch.RootSessionID == "" {
 		branch.RootSessionID = source.ID
@@ -121,7 +121,7 @@ func (h *assistantHandlers) forkSession(c *gin.Context) {
 		return
 	}
 	saved, _ := h.repo.AssistantSession(user.ID, branch.ID)
-	c.JSON(201, saved)
+	writeTranscriptJSON(c, 201, assistantSessionForViewer(c.Request, saved, user.ID))
 }
 
 // Older forks stored the model and transcript without the source executor.
@@ -305,5 +305,5 @@ func (h *assistantHandlers) editSession(c *gin.Context) {
 	}
 	saved, _ := h.repo.AssistantSession(resultOwner, resultID)
 	saved.Executor = h.forkExecutor(c, saved, user.ID)
-	c.JSON(200, sanitizeAssistantSessionForViewer(saved, user.ID))
+	writeTranscriptJSON(c, 200, assistantSessionForViewer(c.Request, saved, user.ID))
 }

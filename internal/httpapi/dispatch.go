@@ -58,6 +58,9 @@ type issueDispatchPlan struct {
 	execution    domain.TelemetryContext
 	// deferredTask is the deferred task this dispatch reruns; nil otherwise.
 	deferredTask *domain.Task
+	// epicParent is the parent epic of a child issue, whose epic branch is the
+	// base and MR target of every repository; nil for any other issue.
+	epicParent *domain.Issue
 }
 
 func loadIssueForDispatch(d *deps, issueID string, afterReopen bool, lang locale.Language) (domain.Issue, int64, error) {
@@ -186,6 +189,17 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 	if err := normalizeIssueRepositoryBranches(&branchSelection, boundRepositories); err != nil {
 		return issueDispatchPlan{}, HTTPError{http.StatusBadRequest, err.Error()}
 	}
+	// A child issue of an epic starts from and targets the parent's epic
+	// branch, and never uses the scheduled integration branch.
+	var epicParent *domain.Issue
+	var epicBranches map[string]string
+	if role, parent := issueEpicRole(d, issue); role == epicRoleChild {
+		branches, err := parentEpicBranches(parent, boundRepositories)
+		if err != nil {
+			return issueDispatchPlan{}, err
+		}
+		epicParent, epicBranches = &parent, branches
+	}
 	var repositories []domain.RepositoryContext
 	for _, repo := range boundRepositories {
 		rc := repositoryRunContext(repo)
@@ -199,6 +213,16 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 				rc.WorkBranch = branch
 				rc.RequireExistingWorkBranch = true
 			}
+		}
+		if epicParent != nil {
+			epic := epicBranches[repo.ID]
+			if err := childWorkBranchOnEpic(repo, rc.WorkBranch, epic); err != nil {
+				return issueDispatchPlan{}, err
+			}
+			rc.BaseBranch = epic
+			rc.IntegrateBranch = ""
+			repositories = append(repositories, rc)
+			continue
 		}
 		if scheduled && !rc.RequireExistingWorkBranch {
 			if integ := domain.NormalizeIntegrateBranch(repo.IntegrateBranch); integ != "" {
@@ -216,7 +240,7 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 	}
 	return issueDispatchPlan{
 		project: project, workflowID: workflowID, repositories: repositories, execution: execution,
-		deferredTask: deferredTask,
+		deferredTask: deferredTask, epicParent: epicParent,
 	}, nil
 }
 
@@ -311,6 +335,9 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 				input += fmt.Sprintf("\n  - existing work branch: %s (continue directly on this remote branch; do not create or rename a work branch; fail if the branch does not exist; create or update its MR targeting %s)", rc.WorkBranch, rc.BaseBranch)
 			} else {
 				input += " (the platform prepares the work branch from this baseline. Target the baseline when opening the MR.)"
+			}
+			if plan.epicParent != nil {
+				input += epicChildContextLine(*plan.epicParent, rc)
 			}
 			if scheduled && strings.TrimSpace(rc.IntegrateBranch) != "" {
 				input += fmt.Sprintf("\n  - scheduled integration branch: %s\n  - configured main branch: %s\n  - before this LOOP starts, AgentFlow merges the configured main branch into the integration baseline (never the other way); the workspace is checked out from that baseline. After the LOOP, only the work branch is merged back to the integration baseline. Humans merge the baseline into the configured main branch.", rc.IntegrateBranch, rc.DefaultBranch)

@@ -140,6 +140,9 @@ func (h *assistantHandlers) callAssistantPlatform(ctx context.Context, user doma
 	}
 	ctx = context.WithValue(ctx, requestUserContextKey{}, domainUserToAuth(user))
 	ctx = context.WithValue(ctx, assistantEditSourceContextKey{}, domain.EvoVersionChatbot)
+	// Run decisions made through this hop are attributed to the user via MCP,
+	// or to the scheduled automation when the scheduler marked the turn.
+	ctx = withRunActorChannel(ctx, "mcp")
 	input := assistantToolInput(call)
 	if op.Name == "runs_start" && projectID != "" {
 		if body, ok := input.Body.(map[string]any); ok {

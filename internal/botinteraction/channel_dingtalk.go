@@ -362,9 +362,7 @@ func (c *dingtalkConn) handleCardCallback(frame *payload.DataFrame) *payload.Dat
 		} else if ack.Toast != "" && ack.Accepted {
 			status = ack.Toast
 		}
-		for _, key := range PushCardKeys {
-			params["show_"+key] = "false"
-		}
+		params = dingtalkHideParams(status)
 	}
 	params["status"] = status
 	resp := payload.NewSuccessDataFrameResponse()

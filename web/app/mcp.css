@@ -129,7 +129,8 @@
 :is(#mcpView, #aiSchedulesView) .mcp-card-actions a { color: var(--hui-muted); font-size: 12.5px; text-decoration: none; transition: color .18s var(--hui-ease-flow); }
 :is(#mcpView, #aiSchedulesView) .mcp-card-actions a:hover { color: var(--hui-accent); }
 :is(#mcpView, #aiSchedulesView) .mcp-card-actions a:focus-visible { outline: 2px solid color-mix(in srgb, var(--hui-accent) 55%, transparent); outline-offset: 2px; border-radius: 4px; }
-:is(#mcpView, #aiSchedulesView) .mcp-action-buttons { gap: 6px; margin-left: auto; }
+:is(#mcpView, #aiSchedulesView) .mcp-action-buttons { gap: 6px; margin-left: auto; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+:is(#mcpView, #aiSchedulesView) .mcp-action-buttons .button { white-space: nowrap; }
 
 /* ---------- Empty state & pager ---------- */
 :is(#mcpView, #aiSchedulesView) .mcp-market-empty { grid-column: 1 / -1; padding: 56px 20px; border: 0; background: transparent; box-shadow: none; text-align: center; }

@@ -248,6 +248,11 @@ function renderFlowHeader(){
     copyToProject.setAttribute('aria-label',label);
     copyToProject.querySelector('.lbl').textContent=label;
   }
+  const exportButton=$('#flowExportBundle');
+  if(exportButton){
+    exportButton.hidden=!(wf&&(state.data?.workflows||[]).some(w=>w.id===wf.id));
+    exportButton.onclick=()=>exportWorkflowBundle(wf.id);
+  }
   const arrangeButton=$('#canvasArrange');if(arrangeButton)arrangeButton.disabled=ro||!wf?.nodes?.length;
   const save=$('#saveWorkflow');
   if(save){

@@ -62,6 +62,23 @@ curl -H "Authorization: Bearer $AGENTFLOW_TOKEN" "$AGENTFLOW_URL/api/health"
 
 注意：底层存储/引擎的大多数错误当前映射为 `400`，不是 `500`。部分 `PUT` 注册接口要求 `id`，缺失时当前实现可能返回空的 `200`；调用方仍应将 `id` 视为必填。
 
+### 显示语言
+
+服务端按显示语言返回面向用户的文案（错误 `error` 字段、提示、通知等），支持 `zh`、`en`、`vi`。优先级从高到低：
+
+1. 请求头 `X-LoopForge-Language: zh|en|vi`（API 调用推荐显式传）。
+2. Cookie `loopforge_lang=zh|en|vi`（Web 界面按当前界面语言写入）。
+3. `Accept-Language` 中第一个明确的语言：`zh*` → `zh`，`vi*` → `vi`，其它 → `en`；`*` 与 `und` 跳过。
+4. 都没有时使用部署默认语言 `LOOPFORGE_DEFAULT_LANGUAGE`（未设置时为 `zh`）。
+
+`/api/` 响应带 `Content-Language: zh-CN|en|vi`，并带 `Vary: Accept-Language, Cookie, X-LoopForge-Language`。
+
+- `zh`：返回源文案原文。
+- `en`：JSON 错误的 `error` 字段按英文目录翻译（精确匹配 → `%s/%d/%v/%q` 模式匹配 → 已知格式 → 按状态码的通用句）。
+- `vi`：只是显示语言。文案先查越南语目录，缺失时回退英文，不会返回中文源文案；保存的内容语言（运行、定时任务、助手任务、需求分析、Bot 会话）和发给 AI 的提示词使用 `en`。
+
+只改写错误响应的 `error` 字段；错误码等其它字段、成功响应、流式事件、文件和代理响应保持原样。
+
 ## API 索引
 
 ### 通用
@@ -92,6 +109,19 @@ curl -H "Authorization: Bearer $AGENTFLOW_TOKEN" "$AGENTFLOW_URL/api/health"
 | `POST` | `/api/chat-clarify/cancel` |
 | `GET` | `/api/tasks` |
 | `GET` | `/api/tasks/{id}` |
+
+#### Epic 分支（`AGENTFLOW_EPIC_BRANCHES`）
+
+开启 `AGENTFLOW_EPIC_BRANCHES`（默认关闭）后，有子需求的父需求即为 epic，流程详见 [Issue dependencies → Epic branches](../issue-dependencies.md#epic-branches)：
+
+- **命名与创建**：分支名为 `feature/epic-<父需求编号>`（仓库工作分支命名为 `prefix` 模式时为 `<prefix>epic-<编号>`）。保存有子需求的需求、或保存父需求尚无 epic 分支的子需求时，平台以保存者的凭据从仓库默认分支创建该分支，并记录到父需求的 `repositoryBranches`（单仓库时同时写入 `baseBranch`）。已记录的分支不会被重新创建。
+- **`warnings`**：`POST/PUT /api/issues` 的响应可能附带 `warnings: string[]`（新增字段，旧客户端可忽略）：远端不可达或缺少凭据时保存仍返回 `200`，该仓库不记录分支；编辑把已记录的 epic 分支留空时，分支被保留并给出提示。
+- **子需求派发**（`POST /api/issues/{issueId}/dispatch`、定时任务）：base branch 与 MR 目标分支均为父需求的 epic 分支，不使用仓库的定时集成分支，LOOP 结束后平台也不做合并；子需求自己的 LOOP 负责 MR 工作分支 → epic 分支的评审与合并，`mode=mr` 门禁与 verify-merged 只认可合入 epic 分支的 MR。
+  - 父需求缺少子需求某个仓库的 epic 分支时返回 `409`：`Parent issue #N has no epic branch for repository X; save the parent issue with repositories bound first`。
+  - 父需求已完成或取消（`done`/`closed`/`cancelled`）、已在外部跟踪系统关闭（即使本地状态尚未同步）或其 epic MR 已合并时返回 `409`：`Parent issue #N is done; its epic branch no longer receives child merge requests …`；父需求记录的分支是默认分支、`master` 或集成分支时返回 `409`：`Parent issue #N uses the shared branch … as its epic branch …`。定时任务跳过这类被拒绝的子需求，继续派发其他需求，并把被跳过的子需求列为 `dependency` 阻塞项（`reason` 与父需求的 `stuck` 条目记录拒绝原因）；定时基线守卫不会因子需求对齐或阻塞仓库。
+  - 子需求自身的工作分支（手动或延期重跑）等于 epic 分支时返回 `400`。
+- **父需求派发**：所有子需求完成（`done`/`closed`）后，父需求在已有 epic 分支上继续，MR 目标为仓库默认分支；由父需求自己的 LOOP 合并 epic → 默认分支，平台不会自动合并。
+- **epic 分支被删除时必须手动恢复**：平台不会从默认分支重新创建它；子需求运行在检出时直接失败（平台与远程执行机均如此，不会交给 Agent 兜底处理），错误包含 `base branch feature/epic-N does not exist on origin; it is not recreated automatically`。
 
 ### 能力注册表
 

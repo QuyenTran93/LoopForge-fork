@@ -148,9 +148,9 @@ func (h *assistantHandlers) listSessions(c *gin.Context) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
 	for i := range out {
-		out[i] = sanitizeAssistantSessionForViewer(out[i], current.ID)
+		out[i] = assistantSessionForViewer(c.Request, out[i], current.ID)
 	}
-	c.JSON(200, decorateRunSessions(h.repo, out))
+	writeTranscriptJSON(c, 200, decorateRunSessions(h.repo, out))
 }
 
 // visibleAssistantConversations deduplicates candidates by ID (keeping the
@@ -404,10 +404,10 @@ func (h *assistantHandlers) session(c *gin.Context) {
 			}
 		}
 		item.Executor = h.forkExecutor(c, item, current.ID)
-		item = sanitizeAssistantSessionForViewer(item, current.ID)
+		item = assistantSessionForViewer(c.Request, item, current.ID)
 		if readOnly {
 			project, _ := h.repo.Project(item.ProjectID)
-			c.JSON(200, readOnlyConversation{AssistantSession: item, ReadOnly: true, ProjectName: project.Name, MessagesPartial: partial, MessagesOffset: offset})
+			writeTranscriptJSON(c, 200, readOnlyConversation{AssistantSession: item, ReadOnly: true, ProjectName: project.Name, MessagesPartial: partial, MessagesOffset: offset})
 			return
 		}
 		if shared {
@@ -422,7 +422,7 @@ func (h *assistantHandlers) session(c *gin.Context) {
 			_, available := h.workbenchIssue(item.ProjectID, item.IssueID)
 			view.IssueUnavailable = !available
 		}
-		c.JSON(200, view)
+		writeTranscriptJSON(c, 200, view)
 	case "PUT":
 		if job, ok := h.readGeneration(ownerID, id); ok && job.Status == "running" {
 			c.JSON(409, gin.H{"error": "Cannot rewrite the session while generating"})
@@ -445,6 +445,8 @@ func (h *assistantHandlers) session(c *gin.Context) {
 			return
 		}
 		conv := body.assistantConversation
+		restoreAssistantFailures(conv.Messages, existing.Messages)
+		conv.Messages = restoreTranscriptNotes(conv.Messages, existing.Messages)
 		if !restoreAssistantActivities(conv.Messages, existing.Messages) {
 			c.JSON(409, gin.H{"error": "The session run record has been updated; reopen it before saving"})
 			return
@@ -629,7 +631,7 @@ func (h *assistantHandlers) session(c *gin.Context) {
 			c.JSON(500, gin.H{"error": "Failed to save conversation"})
 			return
 		}
-		c.JSON(200, sanitizeAssistantSessionForViewer(stored, current.ID))
+		writeTranscriptJSON(c, 200, assistantSessionForViewer(c.Request, stored, current.ID))
 	case "DELETE":
 		if shared {
 			_, project := h.repo.ProjectAssistantSession(id)
@@ -864,7 +866,7 @@ func (h *assistantHandlers) sessionKnowledge(c *gin.Context) {
 		return
 	}
 	saved, _ := h.repo.AssistantSession(owner, id)
-	c.JSON(200, saved)
+	writeTranscriptJSON(c, 200, assistantSessionForViewer(c.Request, saved, user.ID))
 }
 
 // sanitizeAssistantSessionForViewer strips the creator's personal knowledge

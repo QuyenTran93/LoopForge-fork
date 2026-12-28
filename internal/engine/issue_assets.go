@@ -100,7 +100,7 @@ func materializeIssueAssets(lang locale.Language, workspace string, assets []rep
 		path, _ := describeIssueAsset(asset)
 		digest := sha256Hex(asset.Data)
 		if err := runtime.WriteArtifactInput(workspace, path, digest, bytes.NewReader(asset.Data)); err != nil {
-			return "", fmt.Errorf(lang.Text("写入需求附件 %s：%w", "write requirement attachment %s: %w"), path, err)
+			return "", fmt.Errorf("写入需求附件 %s：%w", path, err)
 		}
 		writeIssueAssetManifest(lang, &manifest, asset, path, digest)
 	}

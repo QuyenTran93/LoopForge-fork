@@ -91,3 +91,22 @@ func TestMCPViewUsesScopeSelect(t *testing.T) {
 		}
 	}
 }
+
+// The installed MCP card carries up to four actions (test, edit, export,
+// remove); the row must wrap inside the card instead of pushing the danger
+// button over the neighbouring card.
+func TestMCPCardActionsWrapInsideCard(t *testing.T) {
+	css, err := os.ReadFile("app/mcp.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(css)
+	for _, want := range []string{
+		".mcp-action-buttons { gap: 6px; margin-left: auto; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }",
+		".mcp-action-buttons .button { white-space: nowrap; }",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("mcp.css missing %q", want)
+		}
+	}
+}

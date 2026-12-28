@@ -47,16 +47,16 @@ func (r *CatalogRepo) SkillFileContent(skillID, path string) ([]byte, bool) {
 }
 
 // SkillFileContents loads every binary file of a skill (path -> bytes).
-func (r *CatalogRepo) SkillFileContents(skillID string) map[string][]byte {
+func (r *CatalogRepo) SkillFileContents(skillID string) (map[string][]byte, error) {
 	var rows []skillFileRow
 	if err := r.DB.Where("skill_id = ?", skillID).Find(&rows).Error; err != nil {
-		return nil
+		return nil, err
 	}
 	out := make(map[string][]byte, len(rows))
 	for _, row := range rows {
 		out[row.Path] = row.Content
 	}
-	return out
+	return out, nil
 }
 
 // SkillFileTotalBytes returns the combined size of the binary files.

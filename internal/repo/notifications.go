@@ -89,9 +89,10 @@ func (r *NotificationsRepo) decodeBots(rows []notificationBotRow) ([]domain.Noti
 		b.CredentialFormat = formats[row.ID]
 		if b.Target != nil && b.ChannelKind() != domain.BotChannelWeCom {
 			target := *b.Target
-			if b.ChannelKind() == domain.BotChannelDiscord {
-				// Discord Target is a guild/DM channel id; VerifiedAt lives on
-				// the BotChat snapshot (there is no Feishu-style sender binding).
+			if b.ChannelKind() == domain.BotChannelDiscord || (b.ChannelKind() == domain.BotChannelSlack && target.Type == "group") {
+				// Discord Target is a guild/DM channel id, a Slack Target may
+				// be a channel id: VerifiedAt lives on the BotChat snapshot
+				// (there is no Feishu-style sender binding).
 			} else {
 				// Feishu/DingTalk: verification lives on the target's binding.
 				target.VerifiedAt = nil
@@ -115,9 +116,9 @@ func (r *NotificationsRepo) NotificationBots(projectID string) ([]domain.Notific
 	if err != nil {
 		return nil, err
 	}
-	// Shared Discord bots from other projects are selectable as Targets.
+	// Shared Discord/Slack bots from other projects are selectable as Targets.
 	var sharedRows []notificationBotRow
-	if err := r.DB.Where("project_id <> ? AND channel = ?", projectID, domain.BotChannelDiscord).Order("id").Find(&sharedRows).Error; err != nil {
+	if err := r.DB.Where("project_id <> ? AND channel IN ?", projectID, []string{domain.BotChannelDiscord, domain.BotChannelSlack}).Order("id").Find(&sharedRows).Error; err != nil {
 		return nil, err
 	}
 	shared, err := r.decodeBots(sharedRows)
@@ -129,7 +130,7 @@ func (r *NotificationsRepo) NotificationBots(projectID string) ([]domain.Notific
 		seen[b.ID] = struct{}{}
 	}
 	for _, b := range shared {
-		if !b.Shared {
+		if !b.SharedAcrossProjects() {
 			continue
 		}
 		if _, ok := seen[b.ID]; ok {
@@ -146,7 +147,7 @@ func notificationBotUsableInProject(bot domain.NotificationBot, projectID string
 	if bot.ProjectID == projectID {
 		return true
 	}
-	return bot.ChannelKind() == domain.BotChannelDiscord && bot.Shared
+	return bot.SharedAcrossProjects()
 }
 func (r *NotificationsRepo) NotificationBot(id string) (domain.NotificationBot, error) {
 	var row notificationBotRow
@@ -543,9 +544,24 @@ func (r *NotificationsRepo) ClaimNotification(now time.Time, token string) (*dom
 	return &row, err
 }
 func (r *NotificationsRepo) FinishNotification(item domain.NotificationDelivery, status, detail string, next time.Time) error {
+	return r.FinishNotificationCard(item, status, detail, next, "")
+}
+
+// FinishNotificationCard is FinishNotification with the card_state of a sent
+// WeCom action card. WeCom smart-bot cards cannot be edited after the click
+// callback (plan Q4): they are recorded as unsupported so they never queue
+// for sync, unless cardState asks otherwise (open: the bot sends a gate
+// follow-up message when the gate closes elsewhere, plan D5).
+func (r *NotificationsRepo) FinishNotificationCard(item domain.NotificationDelivery, status, detail string, next time.Time, cardState string) error {
 	updates := map[string]any{"status": status, "last_error": detail, "next_attempt_at": next, "lease_until": nil, "lease_token": ""}
 	if status == "sent" {
 		updates["sent_at"] = time.Now().UTC()
+		if item.NodeID != "" && (item.EventType == "waiting" || item.EventType == "failed") {
+			if cardState == "" {
+				cardState = domain.CardStateUnsupported
+			}
+			updates["card_state"] = cardState
+		}
 	}
 	return r.DB.Model(&domain.NotificationDelivery{}).Where("id = ? AND status = ? AND lease_token = ?", item.ID, "sending", item.LeaseToken).Updates(updates).Error
 }
@@ -1112,19 +1128,6 @@ func (r *NotificationsRepo) ChatWaitingDeliveries(botID, targetType, targetID st
 	return items, err
 }
 
-// RunNodeActionDeliveries lists sent waiting/failed action cards for a run
-// node that still have a platform message id (used to disable Discord buttons
-// after a web or IM decision).
-func (r *NotificationsRepo) RunNodeActionDeliveries(runID, nodeID string) ([]domain.NotificationDelivery, error) {
-	var items []domain.NotificationDelivery
-	q := r.DB.Where("run_id = ? AND event_type IN ? AND status = ? AND platform_message_id <> ''", runID, []string{"waiting", "failed"}, "sent")
-	if strings.TrimSpace(nodeID) != "" {
-		q = q.Where("node_id = ?", nodeID)
-	}
-	err := q.Order("created_at desc, id desc").Limit(20).Find(&items).Error
-	return items, err
-}
-
 // NotificationDeliveryByPlatformMessage finds the delivery a Bot sent as the
 // given platform message (a quoted node question).
 func (r *NotificationsRepo) NotificationDeliveryByPlatformMessage(botID, platformMessageID string) (domain.NotificationDelivery, bool) {
@@ -1136,6 +1139,23 @@ func (r *NotificationsRepo) NotificationDeliveryByPlatformMessage(botID, platfor
 		return item, false
 	}
 	return item, true
+}
+
+// RunThreadRoot returns the PlatformMessageID of the first message a Bot
+// delivered to targetID for a run, other than exceptID. Slack threads the
+// later messages of the run (reminders, progress) under it.
+func (r *NotificationsRepo) RunThreadRoot(botID, runID, targetID, exceptID string) (string, bool) {
+	if botID == "" || runID == "" || targetID == "" {
+		return "", false
+	}
+	var item domain.NotificationDelivery
+	err := r.DB.Select("id", "platform_message_id").
+		Where("bot_id = ? AND run_id = ? AND target_id = ? AND id <> ? AND status = ? AND platform_message_id <> ''", botID, runID, targetID, exceptID, "sent").
+		Order("created_at, id").Limit(1).Find(&item).Error
+	if err != nil || item.ID == "" || item.PlatformMessageID == "" {
+		return "", false
+	}
+	return item.PlatformMessageID, true
 }
 
 var ErrInteractiveBotAlreadyExists = fmt.Errorf("同一企业微信 Bot 只能有一个启用的对话配置")

@@ -861,7 +861,7 @@ func (h *evolutionHandlers) startSOPOptimization(lang locale.Language, projectID
 		WorkflowID:  wf.ID,
 		Preferences: append([]string(nil), policy.Preferences...),
 		Title:       lang.Text("正在根据偏好生成 LOOP 优化提案…", "Generating a LOOP optimization proposal from the selected priorities…"),
-		Language:    string(lang),
+		Language:    string(lang.Content()),
 		BaseContent: targetAsset.Content,
 		BaseHash:    domain.ContentHash(targetAsset.Content),
 		Status:      domain.EvoProposalDrafting,

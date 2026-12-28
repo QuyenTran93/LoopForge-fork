@@ -120,6 +120,9 @@ type NotificationPushResult struct {
 	Next              time.Time
 	PlatformMessageID string
 	KeepStarted       bool
+	// CardState is recorded with a sent action card: open when the channel
+	// can edit the card later, unsupported otherwise. Empty for plain text.
+	CardState string
 }
 
 func (r *NotificationsRepo) FinishNotificationPush(item domain.NotificationDelivery, res NotificationPushResult) error {
@@ -128,6 +131,9 @@ func (r *NotificationsRepo) FinishNotificationPush(item domain.NotificationDeliv
 		updates["sent_at"] = time.Now().UTC()
 		updates["receipt_source"] = "platform"
 		updates["platform_message_id"] = res.PlatformMessageID
+		if res.CardState != "" {
+			updates["card_state"] = res.CardState
+		}
 	}
 	if res.Status == "pending" && !res.KeepStarted {
 		updates["send_started_at_us"] = 0

@@ -106,3 +106,50 @@ func TestShortRunDeliveryLinksSkipsEpicChildMRs(t *testing.T) {
 		t.Fatalf("non-epic run must keep every MR, got %q", got)
 	}
 }
+
+// F1: run summaries load a prompt truncated to 500 characters. For an epic
+// prompt longer than that the summary input is non-empty but misses the
+// epic-children block; MR recovery must still load the full prompt.
+func TestMRRecoverySkipsEpicChildMRsWithTruncatedSummaryPrompt(t *testing.T) {
+	s := cvEStore(t)
+	long := strings.Repeat("Epic scope and repository context. ", 30) + "\n\n" + epicChildrenTestPrompt
+	if len([]rune(long)) <= runSummaryInputLimit || strings.Index(long, domain.EpicChildrenPromptHeading) < runSummaryInputLimit {
+		t.Fatal("test prompt must put the epic-children block past the summary limit")
+	}
+	insertEpicChildrenTestRun(t, s, "epic-run", "epic", long,
+		"Epic https://git.example.com/team/app/-/merge_requests/20 with https://git.example.com/team/app/-/merge_requests/4")
+	insertEpicChildrenTestRun(t, s, "child-only", "epic", long,
+		"Child https://git.example.com/team/app/-/merge_requests/4")
+	listed, _, err := s.RunsRepo.RunSummariesWithEventsFor(domain.AnalyticsFilter{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	summaries := map[string]domain.Run{}
+	for _, run := range listed {
+		summaries[run.ID] = run
+	}
+	epic, child := summaries["epic-run"], summaries["child-only"]
+	if epic.Input == "" || strings.Contains(epic.Input, domain.EpicChildrenPromptHeading) {
+		t.Fatalf("summary prompt should be truncated before the epic block, got %d chars", len(epic.Input))
+	}
+	runs := []domain.Run{epic, child}
+	texts := s.DeliveryRepo.mrTextsByRun(runs)
+	if texts["epic-run"] != "https://git.example.com/team/app/-/merge_requests/20" || texts["child-only"] != "" {
+		t.Fatalf("mrTextsByRun = %+v", texts)
+	}
+	mrs, err := s.AnalyticsRepo.businessDeliveryMRs(runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mrs["epic-run"]; len(got) != 1 || got[0].IID != 20 {
+		t.Fatalf("businessDeliveryMRs epic-run = %+v", got)
+	}
+	if got := mrs["child-only"]; len(got) != 0 {
+		t.Fatalf("businessDeliveryMRs child-only = %+v", got)
+	}
+	child.Telemetry = []domain.TelemetryEvent{{Attributes: map[string]any{"url": "https://git.example.com/team/app/-/merge_requests/4"}}}
+	child.Artifacts = nil
+	if got := runMRText(s.DeliveryRepo.withEpicChildPrompt(child)); got != "" {
+		t.Fatalf("runMRText with truncated summary prompt = %q, want none", got)
+	}
+}

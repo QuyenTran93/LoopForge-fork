@@ -1505,7 +1505,9 @@ func (r *DeliveryRepo) mrTextsByRun(runs []domain.Run) map[string]string {
 		byID[row.RunID] = run
 	}
 	for id, run := range byID {
-		if input, ok := inputs[id]; ok && run.Input == "" {
+		// Summaries carry a truncated prompt (SUBSTR(input, 1, 500)); the full
+		// prompt always wins so the epic-children block is complete.
+		if input, ok := inputs[id]; ok {
 			run.Input = input
 		}
 		out[id] = runMRText(run)

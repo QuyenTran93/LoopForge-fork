@@ -1,6 +1,8 @@
 package repo
 
 import (
+	"unicode/utf8"
+
 	"agentflow/internal/domain"
 	"gorm.io/gorm"
 )
@@ -31,10 +33,16 @@ func epicChildPromptInputs(db *gorm.DB, runIDs []string) map[string]string {
 	return out
 }
 
-// withEpicChildPrompt fills a run summary's missing prompt when it carries an
-// epic-children block, so MR recovery can skip the child MRs it lists.
+// runSummaryInputLimit is the prompt length run summaries load
+// (SUBSTR(input, 1, 500) in the run summary list query).
+const runSummaryInputLimit = 500
+
+// withEpicChildPrompt replaces a run summary's missing or truncated prompt
+// with the full one when it carries an epic-children block, so MR recovery
+// can skip the child MRs it lists. A prompt shorter than the summary limit
+// is already complete and is kept as is.
 func (r *DeliveryRepo) withEpicChildPrompt(run domain.Run) domain.Run {
-	if run.Input != "" || run.ID == "" {
+	if run.ID == "" || (run.Input != "" && utf8.RuneCountInString(run.Input) < runSummaryInputLimit) {
 		return run
 	}
 	if input, ok := epicChildPromptInputs(r.DB, []string{run.ID})[run.ID]; ok {

@@ -3409,7 +3409,14 @@ paths:
             MCP authType or credentialKind over 128 bytes, an MCP URL over
             8 KiB, an MCP command with arguments over 16 KiB, or MCP
             header/environment entries over the import bounds (export fewer
-            items in several bundles, or shorten the value)
+            items in several bundles, or shorten the value). A sandbox
+            pulled in by includeSandbox whose Dockerfile or one build-context
+            file is over 1 MiB, with more than 500 build-context files,
+            a build-context path over 1024 bytes, Dockerfile plus files over
+            8 MiB, or environment names/values over the MCP environment
+            bounds gets code bundle_sandbox_too_large, with sandboxLimit
+            naming the sandbox, the bound kind, the file or environment name
+            and the limit (reduce the sandbox, or export without it)
           content:
             application/json:
               schema:
@@ -6496,7 +6503,7 @@ components:
       type: object
       required: [code, error]
       properties:
-        code: {type: string, enum: [bundle_invalid_request, bundle_item_not_found, bundle_forbidden, bundle_mcp_files_forbidden, bundle_secret_detected, bundle_too_large, bundle_conflict, bundle_format_unsupported, bundle_checksum_mismatch, bundle_asset_checksum_mismatch, bundle_export_failed, bundle_import_invalid, bundle_import_failed, bundle_import_busy, bundle_not_importable, bundle_limit_exceeded]}
+        code: {type: string, enum: [bundle_invalid_request, bundle_item_not_found, bundle_forbidden, bundle_mcp_files_forbidden, bundle_secret_detected, bundle_too_large, bundle_conflict, bundle_format_unsupported, bundle_checksum_mismatch, bundle_asset_checksum_mismatch, bundle_export_failed, bundle_import_invalid, bundle_import_failed, bundle_import_busy, bundle_not_importable, bundle_limit_exceeded, bundle_sandbox_too_large]}
         error: {type: string}
         items:
           type: array
@@ -6526,6 +6533,18 @@ components:
               assetType: {type: string}
               assetId: {type: string}
               path: {type: string}
+        sandboxLimit:
+          type: object
+          description: Only with bundle_sandbox_too_large (export); the sandbox bound the sandbox is over, so a client can word the error in its own language.
+          required: [sandboxId, kind, limit]
+          properties:
+            sandboxId: {type: string, description: "Sandbox profile ID (truncated like other message IDs)"}
+            kind:
+              type: string
+              enum: [dockerfile, fileCount, filePath, file, total, envName, envValue, envTotal]
+              description: "dockerfile: the Dockerfile; fileCount: number of build-context files; filePath: a build-context file path; file: one build-context file; total: Dockerfile plus build-context files; envName/envValue/envTotal: an environment name, value or the whole environment"
+            path: {type: string, description: "The build-context file (kind file) or environment name (kind envValue), truncated; absent otherwise"}
+            limit: {type: integer, description: "The bound: files for fileCount, bytes otherwise"}
     RuleAsset:
       type: object
       required: [id, name, content]

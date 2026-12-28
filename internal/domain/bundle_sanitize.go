@@ -691,10 +691,32 @@ func bundleScanMatch(p bundleSecretPattern, m []string) bool {
 	switch {
 	case m == nil:
 		return false
+	case p.kind == "credential-assignment" && bundleEmptyAssignment(m):
+		// NAME= followed by whitespace is an empty value (Docker ENV/ARG,
+		// shell): what follows is the next NAME=value, not this one's value.
+		// That next assignment is checked on its own.
+		return bundleScanMatchAny(bundleCredentialAssignment, bundleCredentialAssignment.re.FindAllStringSubmatch(m[1], -1))
 	case p.kind == "credential-assignment" && !strings.ContainsAny(m[1], "0123456789"):
 		return false // "token: required" style prose, not a literal value
 	case p.kind == "url-credentials" && strings.HasPrefix(m[1], "${"):
 		return false // ${secret:NAME} reference
 	}
 	return true
+}
+
+// bundleAssignmentName matches a value that is itself NAME=..., an
+// environment-style assignment.
+var bundleAssignmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.\-]*=`)
+
+// bundleEmptyAssignment reports whether the credential-assignment match m
+// is NAME= with whitespace after the = and a value that is another
+// NAME=...: ENV API_TOKEN= OTHER=value sets API_TOKEN to "" and OTHER to
+// value, so the captured text is not API_TOKEN's value.
+func bundleEmptyAssignment(m []string) bool {
+	if len(m) < 2 || !bundleAssignmentName.MatchString(m[1]) {
+		return false
+	}
+	prefix := strings.TrimRight(strings.TrimSuffix(m[0], m[1]), `"'`)
+	trimmed := strings.TrimRight(prefix, " \t\r\n")
+	return trimmed != prefix && strings.HasSuffix(trimmed, "=")
 }

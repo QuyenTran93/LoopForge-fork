@@ -142,16 +142,19 @@ page opens the same wizard:
    Every change of destination or decision asks for a new preview. You can go
    on only when nothing is undecided, missing, forbidden or invalid.
 4. **Secrets** (only when the bundle lists secrets) — one password field per
-   MCP header or environment value. Leave a field empty to configure it later:
-   the MCP is imported without that key and the result lists it.
+   MCP header or environment value and per sandbox environment value. Leave a
+   field empty to configure it later: the MCP or sandbox is imported without
+   that key (a sandbox environment variable left empty is dropped, not set to
+   an empty string) and the result lists it.
 5. **Confirm** — check the summary (new, overwrite, new ID, skip) and select
    **Import**. The import is written in one transaction: if any asset fails,
    nothing is written.
 
 After the import a message shows how many assets were created, overwritten
 and skipped, and the lists refresh. If something still has to be configured
-(MCP credentials, project credentials, approvers…), the wizard lists it with a
-link to the MCP page or the credentials page.
+(MCP credentials, sandbox environment values, project credentials,
+approvers…), the wizard lists it with a link to the MCP page, the sandbox
+detail on the Sandboxes page or the credentials page.
 
 ### Import errors
 

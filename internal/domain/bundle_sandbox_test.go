@@ -325,6 +325,10 @@ func TestBundleDockerfileEnvSecretScan(t *testing.T) {
 		// literal on the same line.
 		{"prose then literal", "FROM alpine\nRUN echo token=required; echo password=9f8e7d6c5b4a3210\n"},
 		{"placeholder then literal", "FROM alpine\nRUN echo token=${bundle-secret:x} password=9f8e7d6c5b4a3210\n"},
+		// Review 4d816afc F18: an empty NAME= does not hide a credential in
+		// the next assignment.
+		{"empty token then literal password", "FROM alpine\nENV API_TOKEN= \\\n    DB_PASSWORD=9f8e7d6c5b4a3210\n"},
+		{"empty token then literal password on one line", "FROM alpine\nENV API_TOKEN= DB_PASSWORD=9f8e7d6c5b4a3210\n"},
 	}
 	for _, c := range secret {
 		got := ScanBundleSecrets(sandbox(c.content, nil), nil)
@@ -344,6 +348,11 @@ func TestBundleDockerfileEnvSecretScan(t *testing.T) {
 		"FROM alpine\nRUN echo API_TOKEN 9f8e7d6c5b4a3210\n",
 		"FROM alpine\n# ENV API_TOKEN 9f8e7d6c5b4a3210 \\\nRUN true\n",
 		"FROM alpine\nRUN echo token=required password=alsorequired\n",
+		// Review 4d816afc F18: NAME= followed by whitespace is empty; the
+		// next variable is not its value.
+		"FROM alpine\nENV API_TOKEN= \\\n    OTHER_VAR=somevalue123\n",
+		"FROM alpine\nENV API_TOKEN= OTHER_VAR=somevalue123\n",
+		"FROM alpine\nARG DB_PASSWORD= \\\n  APP_VERSION=1.2.3456789\n",
 	}
 	for _, content := range clean {
 		if got := ScanBundleSecrets(sandbox(content, nil), nil); len(got) != 0 {

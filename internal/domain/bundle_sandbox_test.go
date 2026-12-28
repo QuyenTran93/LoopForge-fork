@@ -1,9 +1,11 @@
 package domain
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 // legacyBundleAssets is BundleAssets as format v1 had it before plan D4
@@ -335,6 +337,13 @@ func TestBundleDockerfileEnvSecretScan(t *testing.T) {
 		{"empty token then single-quoted password", "FROM alpine\nENV API_TOKEN= DB_PASSWORD='9f8e7d6c5b4a3210'\n"},
 		// Review 4d816afc F19: a padded base64 value is not an empty NAME=.
 		{"spaced base64 key", "FROM alpine\nRUN echo API_KEY = c2VjcmV0MTIzNDU2Nzg5MA==\n"},
+		// Review 4d816afc F22: a quoted value holding = after NAME= and a
+		// space is that NAME's value, not the next assignment.
+		{"quoted value with = after empty-looking NAME=", "FROM alpine\nENV API_TOKEN= \"abc=def12345678\"\n"},
+		{"single-quoted value with = after NAME=", "FROM alpine\nRUN echo API_TOKEN= 'abc=def12345678'\n"},
+		// Review 4d816afc F23: two empty variables do not hide a literal
+		// in the assignment after them.
+		{"two empty variables then literal", "FROM alpine\nENV API_TOKEN= DB_PASSWORD2= SECRET_KEY=9f8e7d6c5b4a3210\n"},
 	}
 	for _, c := range secret {
 		got := ScanBundleSecrets(sandbox(c.content, nil), nil)
@@ -359,6 +368,9 @@ func TestBundleDockerfileEnvSecretScan(t *testing.T) {
 		"FROM alpine\nENV API_TOKEN= \\\n    OTHER_VAR=somevalue123\n",
 		"FROM alpine\nENV API_TOKEN= OTHER_VAR=somevalue123\n",
 		"FROM alpine\nARG DB_PASSWORD= \\\n  APP_VERSION=1.2.3456789\n",
+		// Review 4d816afc F23: two empty variables in one ENV.
+		"FROM alpine\nENV API_TOKEN= DB_PASSWORD2= OTHER=x\n",
+		"FROM alpine\nENV API_TOKEN= DB_PASSWORD2= \\\n    OTHER_VAR=somevalue123\n",
 	}
 	for _, content := range clean {
 		if got := ScanBundleSecrets(sandbox(content, nil), nil); len(got) != 0 {
@@ -390,5 +402,33 @@ func TestBundleDockerfileEnvSecretScan(t *testing.T) {
 	}
 	if got := ScanBundleSecrets(sandbox("FROM alpine\n", map[string]string{"README.md": "ENV API_TOKEN 9f8e7d6c5b4a3210\n"}), nil); len(got) != 0 {
 		t.Fatalf("README in build context: findings = %+v, want none", got)
+	}
+}
+
+// Review 4d816afc F21: a run of empty assignments is scanned in linear time
+// (it used to double with each repeat) and a cancelled scan stops.
+func TestBundleSecretScanRepeatedEmptyAssignments(t *testing.T) {
+	line := strings.Repeat("A_TOKEN= A_TOKEN=x ", 5000)
+	start := time.Now()
+	if got := scanBundleText(BundleItemRef{BundleAssetRule, "r"}, "content", line); len(got) != 0 {
+		t.Fatalf("findings = %+v, want none", got)
+	}
+	if found := bundleScanTextMatch(bundleCredentialAssignment, line+"API_TOKEN=9f8e7d6c5b4a3210"); !found {
+		t.Fatal("literal after a run of empty assignments not found")
+	}
+	empties := strings.Repeat("A_TOKEN= ", 20000) + "B=x"
+	if bundleScanTextMatch(bundleCredentialAssignment, empties) {
+		t.Fatal("run of empty assignments reported as a secret")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("scan took %v, want linear time", d)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if found, cancelled := bundleScanTextMatchCtx(ctx, bundleCredentialAssignment, line); found || !cancelled {
+		t.Fatalf("cancelled scan: found=%v cancelled=%v, want cancelled", found, cancelled)
+	}
+	if kind, cancelled := bundleScanLine(ctx, line); kind != "" || !cancelled {
+		t.Fatalf("cancelled line scan: kind=%q cancelled=%v, want cancelled", kind, cancelled)
 	}
 }

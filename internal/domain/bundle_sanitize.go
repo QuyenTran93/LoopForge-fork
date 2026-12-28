@@ -526,9 +526,18 @@ func scanBundleDockerfileEnv(ctx context.Context, ref BundleItemRef, field, text
 		// NAME=\ on the next line is found too; the line-by-line scan only
 		// sees NAME= with nothing after it.
 		joined := logical.String()
-		if !bundleScanTextMatch(bundleDockerfileEnvSecret, joined) &&
-			!bundleScanTextMatch(bundleCredentialAssignment, joined) {
-			continue
+		env, cancelled := bundleScanTextMatchCtx(ctx, bundleDockerfileEnvSecret, joined)
+		if cancelled {
+			break
+		}
+		if !env {
+			assign, cancelled := bundleScanTextMatchCtx(ctx, bundleCredentialAssignment, joined)
+			if cancelled {
+				break
+			}
+			if !assign {
+				continue
+			}
 		}
 		line := 0
 		if multiline {
@@ -603,7 +612,11 @@ func bundleScanLine(ctx context.Context, line string) (kind string, cancelled bo
 	long := len(line) > bundleScanLongLine
 	for _, p := range bundleSecretPatterns {
 		if !long {
-			if bundleScanTextMatch(p, line) {
+			found, cancelled := bundleScanTextMatchCtx(ctx, p, line)
+			if cancelled {
+				return "", true
+			}
+			if found {
 				return p.kind, false
 			}
 			continue
@@ -621,10 +634,15 @@ func bundleScanLine(ctx context.Context, line string) (kind string, cancelled bo
 			if loc == nil {
 				break
 			}
-			if bundleScanMatchAt(p, rest, loc) {
-				return p.kind, false
-			}
 			next := loc[1]
+			switch bundleScanMatchVerdict(p, rest, loc) {
+			case bundleScanAccept:
+				return p.kind, false
+			case bundleScanEmpty:
+				// NAME= is empty: the next assignment starts at the
+				// captured value, inside this match.
+				next = loc[2]
+			}
 			if next <= loc[0] {
 				next = loc[0] + 1 // empty match: step past it
 			}
@@ -637,12 +655,55 @@ func bundleScanLine(ctx context.Context, line string) (kind string, cancelled bo
 // bundleScanTextMatch reports whether any match of p in text is a literal
 // credential.
 func bundleScanTextMatch(p bundleSecretPattern, text string) bool {
+	found, _ := bundleScanTextMatchCtx(context.Background(), p, text)
+	return found
+}
+
+// bundleScanTextMatchCtx is bundleScanTextMatch that stops (cancelled) when
+// ctx ends while it follows a run of NAME= assignments.
+func bundleScanTextMatchCtx(ctx context.Context, p bundleSecretPattern, text string) (found, cancelled bool) {
 	for _, loc := range p.re.FindAllStringSubmatchIndex(text, -1) {
-		if bundleScanMatchAt(p, text, loc) {
-			return true
+		switch bundleScanMatchVerdict(p, text, loc) {
+		case bundleScanAccept:
+			return true, false
+		case bundleScanEmpty:
+			// The scan from the captured value covers every later match
+			// too, so it decides for the rest of the text.
+			return bundleScanAssignmentsFrom(ctx, text, loc[2])
 		}
 	}
-	return false
+	return false, false
+}
+
+// bundleScanAssignmentsFrom looks for a literal credential assignment in
+// text from offset on. After an empty NAME= it goes on from that match's
+// captured value (the next assignment) and after a rejected match from its
+// end, so each step moves forward and the scan stays linear in the text
+// however many empty assignments it has. It checks ctx as it goes.
+func bundleScanAssignmentsFrom(ctx context.Context, text string, offset int) (found, cancelled bool) {
+	p := bundleCredentialAssignment
+	for steps := 0; offset < len(text); steps++ {
+		if steps%64 == 0 && ctx.Err() != nil {
+			return false, true
+		}
+		rest := text[offset:]
+		loc := p.re.FindStringSubmatchIndex(rest)
+		if loc == nil {
+			return false, false
+		}
+		next := loc[1]
+		switch bundleScanMatchVerdict(p, rest, loc) {
+		case bundleScanAccept:
+			return true, false
+		case bundleScanEmpty:
+			next = loc[2]
+		}
+		if next <= 0 {
+			next = 1
+		}
+		offset += next
+	}
+	return false, false
 }
 
 // bundleScanSubmatches turns the indexes of FindReaderSubmatchIndex into the
@@ -685,32 +746,46 @@ func (r *bundleScanReader) ReadRune() (rune, int, error) {
 	return c, size, err
 }
 
-// bundleScanMatchAt reports whether the match of p at loc (the indexes of
-// FindStringSubmatchIndex on text; nil: no match) is a literal credential.
-func bundleScanMatchAt(p bundleSecretPattern, text string, loc []int) bool {
+// bundleScanVerdict is what a pattern match is: a literal credential, not
+// one, or an empty NAME= whose captured text is the next assignment.
+type bundleScanVerdict int
+
+const (
+	bundleScanReject bundleScanVerdict = iota
+	bundleScanAccept
+	// bundleScanEmpty: NAME= followed by whitespace and another assignment
+	// (Docker ENV/ARG, shell) is an empty value; the scan goes on from the
+	// captured text (loc[2]), so a credential in that next assignment
+	// (quoted or not) is still found.
+	bundleScanEmpty
+)
+
+// bundleScanMatchVerdict tells what the match of p at loc (the indexes of
+// FindStringSubmatchIndex on text; nil: no match) is. It never scans past
+// the match and the assignment after it, so callers stay linear.
+func bundleScanMatchVerdict(p bundleSecretPattern, text string, loc []int) bundleScanVerdict {
 	m := bundleScanSubmatches(text, loc)
 	switch {
 	case m == nil:
-		return false
+		return bundleScanReject
 	case p.kind == "credential-assignment" && bundleEmptyAssignment(m, text[loc[2]:]):
-		// NAME= followed by whitespace is an empty value (Docker ENV/ARG,
-		// shell): what follows is the next NAME=value, not this one's value.
-		// The rest of the text from there is checked on its own, so a
-		// credential in that next assignment (quoted or not) is still found.
-		return bundleScanTextMatch(bundleCredentialAssignment, text[loc[2]:])
+		return bundleScanEmpty
 	case p.kind == "credential-assignment" && !strings.ContainsAny(m[1], "0123456789"):
-		return false // "token: required" style prose, not a literal value
+		return bundleScanReject // "token: required" style prose, not a literal value
 	case p.kind == "url-credentials" && strings.HasPrefix(m[1], "${"):
-		return false // a ${VAR} reference, not a literal password
+		return bundleScanReject // a ${VAR} reference, not a literal password
 	}
-	return true
+	return bundleScanAccept
 }
 
-// bundleAssignmentName matches a value that is itself NAME=value, an
-// environment-style assignment with a non-empty value. A value whose first
-// = is followed by another = or ends the token (padded base64 such as
-// dGVzdA== or YWJjZA=) is not one: it is a literal value.
-var bundleAssignmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.\-]*=[^=\s]`)
+// bundleAssignmentName matches a value that is itself an environment-style
+// assignment: NAME=value with a non-empty value, or an empty NAME= followed
+// by whitespace and the next NAME= (ENV A= B= C=x) or a Dockerfile line
+// continuation (ENV A= B= \ at the end of a line). A value whose first =
+// is followed by another = or ends the text (padded base64 such as
+// dGVzdA== or YWJjZA=) is not one: it is a literal value. Only the next
+// assignment is looked at, never a whole run of them.
+var bundleAssignmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.\-]*=(?:[^=\s]|\s+(?:[A-Za-z_][A-Za-z0-9_.\-]*=|\\\s*$))`)
 
 // bundleEmptyAssignment reports whether the credential-assignment match m
 // is NAME= (the = right after the name, whitespace after it) with a value
@@ -722,7 +797,12 @@ func bundleEmptyAssignment(m []string, rest string) bool {
 	if len(m) < 2 || !bundleAssignmentName.MatchString(rest) {
 		return false
 	}
-	prefix := strings.TrimRight(strings.TrimSuffix(m[0], m[1]), `"'`)
+	prefix := strings.TrimSuffix(m[0], m[1])
+	if strings.HasSuffix(prefix, `"`) || strings.HasSuffix(prefix, "'") {
+		// NAME= "a=b": a quoted value is this NAME's value, whatever it
+		// holds, not the next assignment.
+		return false
+	}
 	trimmed := strings.TrimRight(prefix, " \t\r\n")
 	if trimmed == prefix || !strings.HasSuffix(trimmed, "=") {
 		return false

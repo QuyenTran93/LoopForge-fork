@@ -427,3 +427,77 @@ func TestBundleSandboxMixedLOOPsAndUnavailableTarget(t *testing.T) {
 		t.Fatalf("other LOOP = %+v", wf)
 	}
 }
+
+// A credential in Docker's legacy "ENV NAME value" form is a secret too; a
+// $ reference is not.
+func TestBundleSandboxExportSpaceSeparatedEnvSecret(t *testing.T) {
+	env := newBundleTestEnv(t)
+	if err := env.s.PutSandbox(domain.SandboxProfile{ID: "sb-env-leak", Name: "Leak", ProjectID: "proj-confidential", Driver: domain.SandboxDriverDocker,
+		Dockerfile: &domain.SandboxDockerfile{Content: "FROM alpine\nENV API_TOKEN 9f8e7d6c5b4a3210\n"}}); err != nil {
+		t.Fatal(err)
+	}
+	w := env.export("owner", `{"items":[{"type":"sandbox","id":"sb-env-leak"}]}`)
+	be := decodeBundleError(t, w)
+	if w.Code != http.StatusUnprocessableEntity || be.Code != domain.BundleErrSecretDetected || len(be.Findings) != 1 ||
+		be.Findings[0].Field != "dockerfile.content" || be.Findings[0].Line != 2 {
+		t.Fatalf("ENV NAME value: %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "9f8e7d6c5b4a3210") {
+		t.Fatal("the secret must not be echoed")
+	}
+	if err := env.s.PutSandbox(domain.SandboxProfile{ID: "sb-env-ref", Name: "Ref", ProjectID: "proj-confidential", Driver: domain.SandboxDriverDocker,
+		Dockerfile: &domain.SandboxDockerfile{Content: "FROM alpine\nARG API_TOKEN\nENV API_TOKEN $API_TOKEN\nenv DB_PASSWORD ${DB_PASSWORD}\n"}}); err != nil {
+		t.Fatal(err)
+	}
+	if w := env.export("owner", `{"items":[{"type":"sandbox","id":"sb-env-ref"}]}`); w.Code != http.StatusOK {
+		t.Fatalf("ENV NAME $REF: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// The Dockerfile bounds are checked before the bundle is built: an oversized
+// sandbox is refused as too large without being secret-scanned.
+func TestBundleSandboxExportSizeCheckedBeforeBuild(t *testing.T) {
+	env := newBundleTestEnv(t)
+	if err := env.s.PutSandbox(domain.SandboxProfile{ID: "sb-huge-leak", Name: "Huge", ProjectID: "proj-confidential", Driver: domain.SandboxDriverDocker,
+		Dockerfile: &domain.SandboxDockerfile{Content: "FROM alpine\nENV GH=ghp_" + strings.Repeat("a", 30) + "\n#" + strings.Repeat("x", domain.BundleSandboxMaxFileBytes)}}); err != nil {
+		t.Fatal(err)
+	}
+	w := env.export("owner", `{"items":[{"type":"sandbox","id":"sb-huge-leak"}]}`)
+	be := decodeBundleError(t, w)
+	if w.Code != http.StatusRequestEntityTooLarge || be.Code != domain.BundleErrSandboxTooLarge || be.SandboxLimit == nil ||
+		*be.SandboxLimit != (domain.BundleSandboxLimit{SandboxID: "sb-huge-leak", Kind: domain.BundleSandboxLimitDockerfile, Limit: domain.BundleSandboxMaxFileBytes}) {
+		t.Fatalf("huge with secret: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// Overwriting a shared sandbox as unshared is blocked while a shared LOOP
+// uses it.
+func TestBundleSandboxImportUnshareGuard(t *testing.T) {
+	env := newBundleTestEnv(t)
+	if err := env.s.PutSandbox(domain.SandboxProfile{ID: "sb-shared", Name: "Shared", ProjectID: "proj-confidential", Shared: true, Driver: domain.SandboxDriverNative}); err != nil {
+		t.Fatal(err)
+	}
+	b := env.exportBundle(`{"items":[{"type":"sandbox","id":"sb-shared"}]}`)
+	wf := domain.WorkflowDefinition{ID: "wf-shared-sb", Name: "Shared", ProjectID: "proj-confidential", Shared: true, SandboxProfileID: "sb-shared",
+		Nodes: []domain.WorkflowNode{{ID: "dev", Name: "Dev", Type: "agent", AgentID: "agent-dev", MaxAttempts: 1}}}
+	if err := env.s.PutWorkflow(wf); err != nil {
+		t.Fatal(err)
+	}
+	decisions := map[string]domain.BundleImportDecision{"sandbox/sb-shared": {Action: domain.BundleActionOverwrite}}
+	target := domain.BundleImportTarget{ProjectID: "proj-confidential"}
+	w := env.post("owner", "/api/bundles/import", importBody(t, b, target, decisions, nil))
+	if w.Code != http.StatusConflict {
+		t.Fatalf("unsharing a sandbox used by a shared LOOP: %d %s", w.Code, w.Body.String())
+	}
+	item := bundlePlanItem(t, decodeBlockedPlan(t, w), domain.BundleAssetSandbox, "sb-shared")
+	if item.Status != domain.BundleImportForbidden || !strings.Contains(strings.Join(item.Reasons, " "), "shared LOOP") {
+		t.Fatalf("plan item = %+v", item)
+	}
+	if stored, _ := env.s.Sandbox("sb-shared"); !stored.Shared {
+		t.Fatal("the sandbox must stay shared")
+	}
+	target.Shared = true
+	if w := env.post("owner", "/api/bundles/import", importBody(t, b, target, decisions, nil)); w.Code != http.StatusOK {
+		t.Fatalf("shared overwrite: %d %s", w.Code, w.Body.String())
+	}
+}

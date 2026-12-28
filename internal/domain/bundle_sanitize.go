@@ -330,6 +330,9 @@ var bundleSecretPatterns = []bundleSecretPattern{
 	// Keys may carry a prefix: access_token=, --client_secret=, auth_token:,
 	// "apiKey": "...".
 	{"credential-assignment", regexp.MustCompile(`(?i)(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key)["']?\s*[=:]\s*["']?([^\s"'$<{}\[\]()&,;]{8,})`)},
+	// Docker's legacy space-separated form, ENV API_TOKEN value, in a
+	// Dockerfile. A $ reference (ENV TOKEN $TOKEN) is not a literal.
+	{"credential-assignment", regexp.MustCompile(`(?i)^\s*ENV\s+[A-Za-z0-9_.\-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key)[A-Za-z0-9_.\-]*\s+["']?([^\s"'$<{}\[\]()&,;]{8,})`)},
 }
 
 // ScanBundleSecrets looks for literal credentials in every string of the

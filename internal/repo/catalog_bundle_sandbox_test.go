@@ -166,3 +166,39 @@ func TestImportBundleSandboxAtomic(t *testing.T) {
 		t.Fatalf("result = %+v", result)
 	}
 }
+
+// A failed read of a LOOP's sandbox fails the export instead of silently
+// leaving the sandbox out; without includeSandbox (and no sandbox selected)
+// the sandbox is not read at all. LOOPs sharing a sandbox bring it once.
+func TestBundleClosureSandboxLookupFailsClosed(t *testing.T) {
+	s := importTestStore(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.PutProject(domain.Project{ID: "pA", Name: "A"}))
+	must(s.PutSandbox(domain.SandboxProfile{ID: "sb-ok", Name: "OK", ProjectID: "pA", Driver: domain.SandboxDriverNative}))
+	must(s.PutAgent(domain.AgentDefinition{ID: "a1", Name: "Dev", ProjectID: "pA", ExecutorID: "mock", Prompt: "x"}))
+	node := []domain.WorkflowNode{{ID: "dev", Name: "Dev", Type: "agent", AgentID: "a1", MaxAttempts: 1}}
+	must(s.PutWorkflow(domain.WorkflowDefinition{ID: "wf-1", Name: "1", ProjectID: "pA", SandboxProfileID: "sb-ok", Nodes: node}))
+	must(s.PutWorkflow(domain.WorkflowDefinition{ID: "wf-2", Name: "2", ProjectID: "pA", SandboxProfileID: "sb-ok", Nodes: node}))
+	shared := []domain.BundleItemRef{{Type: domain.BundleAssetWorkflow, ID: "wf-1"}, {Type: domain.BundleAssetWorkflow, ID: "wf-2"}}
+	src, err := s.BundleClosure(shared, BundleClosureOptions{IncludeSandbox: true})
+	must(err)
+	if len(src.Sandboxes) != 1 || src.Sandboxes[0].ID != "sb-ok" {
+		t.Fatalf("shared sandbox = %+v", src.Sandboxes)
+	}
+
+	must(upsert(s.DB, "sandboxes", map[string]any{"id": "sb-bad", "name": "Bad", "payload": []byte("{not json")}))
+	bad := domain.WorkflowDefinition{ID: "wf-bad", Name: "Bad", ProjectID: "pA", SandboxProfileID: "sb-bad", Nodes: node}
+	must(upsert(s.DB, "workflows", map[string]any{"id": bad.ID, "name": bad.Name, "payload": mustJSON(bad)}))
+	roots := []domain.BundleItemRef{{Type: domain.BundleAssetWorkflow, ID: "wf-bad"}}
+	if _, err := s.BundleClosure(roots, BundleClosureOptions{IncludeSandbox: true}); err == nil {
+		t.Fatal("corrupt LOOP sandbox exported without error")
+	}
+	if _, err := s.BundleClosure(roots, BundleClosureOptions{}); err != nil {
+		t.Fatalf("without includeSandbox the sandbox is not read: %v", err)
+	}
+}

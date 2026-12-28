@@ -3331,8 +3331,14 @@ paths:
         see it (the platform default sandbox never travels); a sandbox can
         also be selected directly (type sandbox). A docker sandbox carries
         its Dockerfile and build-context files (at most 1 MiB each, 8 MiB per
-        sandbox); every sandbox environment value becomes a
-        ${bundle-secret:<ref>} placeholder listed in manifest.secrets.
+        sandbox; literal secrets in them, including Docker's legacy
+        "ENV NAME value" form, fail with 422 bundle_secret_detected). Every
+        non-empty sandbox environment value that is not a ${secret:NAME}
+        reference becomes a ${bundle-secret:<ref>} placeholder listed in
+        manifest.secrets; empty values and ${secret:NAME} references are
+        kept as they are. Sandbox Dockerfile and build-context bounds are
+        checked before the bundle is built, and their size counts towards
+        the 64 MiB bundle limit.
       parameters:
         - name: download
           in: query
@@ -3409,14 +3415,16 @@ paths:
             MCP authType or credentialKind over 128 bytes, an MCP URL over
             8 KiB, an MCP command with arguments over 16 KiB, or MCP
             header/environment entries over the import bounds (export fewer
-            items in several bundles, or shorten the value). A sandbox
-            pulled in by includeSandbox whose Dockerfile or one build-context
+            items in several bundles, or shorten the value). A sandbox in
+            the bundle (selected directly or pulled in by includeSandbox)
+            whose Dockerfile or one build-context
             file is over 1 MiB, with more than 500 build-context files,
             a build-context path over 1024 bytes, Dockerfile plus files over
             8 MiB, or environment names/values over the MCP environment
-            bounds gets code bundle_sandbox_too_large, with sandboxLimit
-            naming the sandbox, the bound kind, the file or environment name
-            and the limit (reduce the sandbox, or export without it)
+            bounds (checked on the sanitized placeholders) gets code
+            bundle_sandbox_too_large, with sandboxLimit naming the sandbox,
+            the bound kind, the file or environment name and the limit
+            (reduce the sandbox, or export without it)
           content:
             application/json:
               schema:
@@ -3454,7 +3462,9 @@ paths:
         spaces) and classifies every asset: create (not in the target), conflict (the ID, or for MCP the
         key in the target MCP scope, already exists and no decision was
         given), overwrite / rename / skip (decided), reserved (a generic
-        template ID; only rename or skip), missing (a role, rule, skill, MCP
+        template ID, or for a sandbox the platform default sandbox ID; only
+        rename or skip; a skipped one keeps its LOOPs on the platform default
+        sandbox), missing (a role, rule, skill, MCP
         key, nested LOOP, executor or sandbox is neither in the bundle nor in
         the target), forbidden (no write access to the asset to overwrite, or
         it belongs to another project; a new MCP server whose row ID is used
@@ -3513,7 +3523,12 @@ paths:
         and its command with arguments up to 16 KiB; an MCP header or
         environment name up to 256 bytes and value up to 16 KiB (also after
         the provided secrets are filled in, else the server is invalid), all
-        of them up to 64 KiB per server; a provided secret up to 16 KiB
+        of them up to 64 KiB per server; a sandbox's Dockerfile and each
+        build-context file up to 1 MiB, at most 500 build-context files with
+        paths up to 1024 bytes, Dockerfile plus files up to 8 MiB, and its
+        environment within the MCP environment bounds (also after the
+        provided secrets are filled in, else the sandbox is invalid); a
+        provided secret up to 16 KiB
         (400 bundle_invalid_request, checked before the secret scan). Each
         reason and requirement detail of the plan is cut at 2048 bytes, and
         the reasons, requirements and warnings together at 1 MiB; the rest

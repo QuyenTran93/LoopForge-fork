@@ -88,14 +88,28 @@ func (h *bundleHandlers) export(c *gin.Context) {
 		bundleError(c, http.StatusForbidden, mcpFilesForbidden(denied, src.Roots))
 		return
 	}
-	// Refuse oversized exports before reading any file content. The size
-	// comes from the stored file rows, not the client-writable fileRefs.
+	// Refuse oversized exports before reading any file content or
+	// sanitizing and secret-scanning the sandboxes. The size comes from the
+	// stored file rows, not the client-writable fileRefs, plus the
+	// Dockerfiles and build-context files of the sandboxes.
+	var sandboxBytes int64
+	for _, v := range src.Sandboxes {
+		if l := domain.BundleSandboxSourceLimit(v); l != nil {
+			bundleSandboxTooLarge(c, l)
+			return
+		}
+		sandboxBytes += domain.BundleSandboxSourceBytes(v)
+	}
+	if sandboxBytes > domain.BundleMaxBytes {
+		bundleError(c, http.StatusRequestEntityTooLarge, bundleTooLarge())
+		return
+	}
 	fileBytes, err := h.repo.BundleFileBytes(src)
 	if err != nil {
 		h.respondBundleError(c, err)
 		return
 	}
-	if fileBytes > domain.BundleMaxBytes {
+	if fileBytes+sandboxBytes > domain.BundleMaxBytes {
 		bundleError(c, http.StatusRequestEntityTooLarge, bundleTooLarge())
 		return
 	}
@@ -108,12 +122,11 @@ func (h *bundleHandlers) export(c *gin.Context) {
 		h.respondBundleError(c, err)
 		return
 	}
-	// A sandbox over its size bounds gets its own code, so the client can
-	// name the sandbox, file and limit in the page language.
+	// The sanitized environment (placeholders) is checked here; the
+	// Dockerfile bounds were checked before building.
 	for _, v := range bundle.Assets.Sandboxes {
 		if l := domain.BundleSandboxSizeLimit(v); l != nil {
-			bundleError(c, http.StatusRequestEntityTooLarge, &domain.BundleError{Code: domain.BundleErrSandboxTooLarge,
-				Message: domain.BundleSandboxSizeError(v) + "; reduce it, then export again", SandboxLimit: l})
+			bundleSandboxTooLarge(c, l)
 			return
 		}
 	}
@@ -360,4 +373,12 @@ func bundleFileName(b domain.Bundle) string {
 		name = "loopforge"
 	}
 	return name + domain.BundleFileSuffix
+}
+
+// bundleSandboxTooLarge answers an export whose sandbox is over its size
+// bounds with its own code, so the client can name the sandbox, file and
+// limit in the page language.
+func bundleSandboxTooLarge(c *gin.Context, l *domain.BundleSandboxLimit) {
+	bundleError(c, http.StatusRequestEntityTooLarge, &domain.BundleError{Code: domain.BundleErrSandboxTooLarge,
+		Message: domain.BundleSandboxLimitMessage(*l) + "; reduce it, then export again", SandboxLimit: l})
 }

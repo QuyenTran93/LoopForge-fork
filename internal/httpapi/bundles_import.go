@@ -780,14 +780,18 @@ func bundleBuiltInOrDefaultExecutor(agent domain.AgentDefinition) bool {
 
 // bundleUnshareGuard reports why a shared target asset cannot be unshared,
 // with the reference checks of a normal save: shared LOOPs using a role,
-// shared roles using a rule or skill, and shared schedule tasks. It loads the
-// shared roles, LOOPs and tasks once per import, on first use.
+// shared roles using a rule or skill, shared LOOPs using a sandbox, and
+// shared schedule tasks. It loads the shared roles, LOOPs and tasks once per
+// import, on first use.
 type bundleUnshareGuard struct {
 	h         *bundleHandlers
 	loaded    bool
 	agents    []domain.AgentDefinition    // shared roles
 	workflows []domain.WorkflowDefinition // shared, non-generic LOOPs
-	tasks     []domain.SharedScheduleVersion
+	// sandboxRefs holds the lower-cased fixed sandbox IDs of every shared
+	// LOOP, generic ones included (as catalogHandlers.sharedWorkflowUsesSandbox).
+	sandboxRefs map[string]bool
+	tasks       []domain.SharedScheduleVersion
 }
 
 func (g *bundleUnshareGuard) load() error {
@@ -799,8 +803,15 @@ func (g *bundleUnshareGuard) load() error {
 			g.agents = append(g.agents, agent)
 		}
 	}
+	g.sandboxRefs = map[string]bool{}
 	for _, wf := range g.h.repo.Workflows() {
-		if wf.Shared && !wf.Generic {
+		if !wf.Shared {
+			continue
+		}
+		if ref := strings.TrimSpace(wf.SandboxProfileID); ref != "" && !wf.AutoSelectSandbox {
+			g.sandboxRefs[strings.ToLower(ref)] = true
+		}
+		if !wf.Generic {
 			g.workflows = append(g.workflows, wf)
 		}
 	}
@@ -817,13 +828,7 @@ func (g *bundleUnshareGuard) load() error {
 func (g *bundleUnshareGuard) blocker(assetType, id string) (string, error) {
 	var scheduleKind string
 	switch assetType {
-	case domain.BundleAssetAgent, domain.BundleAssetRule, domain.BundleAssetSkill, domain.BundleAssetWorkflow:
-	case domain.BundleAssetSandbox:
-		// As a sandbox save: a sandbox shared LOOPs still use stays shared.
-		if g.h.catalog != nil && g.h.catalog.sharedWorkflowUsesSandbox(id) {
-			return "it is still used by a shared LOOP", nil
-		}
-		return "", nil
+	case domain.BundleAssetAgent, domain.BundleAssetRule, domain.BundleAssetSkill, domain.BundleAssetWorkflow, domain.BundleAssetSandbox:
 	default:
 		return "", nil
 	}
@@ -831,6 +836,12 @@ func (g *bundleUnshareGuard) blocker(assetType, id string) (string, error) {
 		return "", err
 	}
 	switch assetType {
+	case domain.BundleAssetSandbox:
+		// As a sandbox save: a sandbox shared LOOPs still use stays shared.
+		if g.sharedWorkflowUsesSandbox(id) {
+			return "it is still used by a shared LOOP", nil
+		}
+		return "", nil
 	case domain.BundleAssetAgent:
 		if agent, ok := g.h.repo.Agent(id); ok && g.sharedWorkflowUsesAgent(agent) {
 			return "it is still used by a shared LOOP", nil
@@ -866,6 +877,21 @@ func (g *bundleUnshareGuard) sharedWorkflowUsesAgent(agent domain.AgentDefinitio
 		})
 		if uses && !g.h.repo.AgentShadowsTemplateOutside(agent, workflow.ProjectID) {
 			return true
+		}
+	}
+	return false
+}
+
+// sharedWorkflowUsesSandbox is catalogHandlers.sharedWorkflowUsesSandbox on
+// the loaded LOOPs: the ID as given or as stored (case-insensitive).
+func (g *bundleUnshareGuard) sharedWorkflowUsesSandbox(id string) bool {
+	id = strings.TrimSpace(id)
+	if g.sandboxRefs[strings.ToLower(id)] {
+		return true
+	}
+	if profile, ok := g.h.repo.Sandbox(id); ok {
+		if stored := strings.TrimSpace(profile.ID); stored != "" {
+			return g.sandboxRefs[strings.ToLower(stored)]
 		}
 	}
 	return false

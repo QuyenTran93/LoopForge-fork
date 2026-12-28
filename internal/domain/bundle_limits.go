@@ -402,6 +402,11 @@ func BundleSandboxSizeError(v SandboxProfile) string {
 	if l == nil {
 		return ""
 	}
+	return BundleSandboxLimitMessage(*l)
+}
+
+// BundleSandboxLimitMessage is the English text of a sandbox size limit.
+func BundleSandboxLimitMessage(l BundleSandboxLimit) string {
 	id := bundleQuote(l.SandboxID)
 	switch l.Kind {
 	case BundleSandboxLimitDockerfile:
@@ -426,6 +431,40 @@ func BundleSandboxSizeError(v SandboxProfile) string {
 // BundleSandboxSizeLimit is BundleSandboxSizeError as a structured value
 // (nil: within the bounds).
 func BundleSandboxSizeLimit(v SandboxProfile) *BundleSandboxLimit {
+	if l := bundleSandboxDockerfileLimit(v); l != nil {
+		return l
+	}
+	return bundleSandboxEnvironmentLimit(v)
+}
+
+// BundleSandboxSourceLimit checks a stored sandbox against the Dockerfile and
+// build-context bounds before it is sanitized, so an export refuses an
+// oversized sandbox without cloning and secret-scanning it. Only a docker
+// sandbox keeps its Dockerfile in a bundle. The environment is checked after
+// sanitizing, since placeholders change its size.
+func BundleSandboxSourceLimit(v SandboxProfile) *BundleSandboxLimit {
+	if strings.TrimSpace(v.Driver) != SandboxDriverDocker {
+		return nil
+	}
+	v.ID = strings.TrimSpace(v.ID)
+	return bundleSandboxDockerfileLimit(v)
+}
+
+// BundleSandboxSourceBytes is the size of the Dockerfile and build-context
+// files a stored sandbox brings into a bundle (0 for a non-docker sandbox).
+func BundleSandboxSourceBytes(v SandboxProfile) int64 {
+	d := v.Dockerfile
+	if d == nil || strings.TrimSpace(v.Driver) != SandboxDriverDocker {
+		return 0
+	}
+	n := int64(len(d.Content))
+	for path, content := range d.Files {
+		n += int64(len(path) + len(content))
+	}
+	return n
+}
+
+func bundleSandboxDockerfileLimit(v SandboxProfile) *BundleSandboxLimit {
 	over := func(kind, path string, limit int) *BundleSandboxLimit {
 		return &BundleSandboxLimit{SandboxID: bundleTruncateRunes(v.ID, bundleMessageIDRunes), Kind: kind, Path: path, Limit: limit}
 	}
@@ -455,6 +494,13 @@ func BundleSandboxSizeLimit(v SandboxProfile) *BundleSandboxLimit {
 		if total > BundleSandboxMaxBytes {
 			return over(BundleSandboxLimitTotal, "", BundleSandboxMaxBytes)
 		}
+	}
+	return nil
+}
+
+func bundleSandboxEnvironmentLimit(v SandboxProfile) *BundleSandboxLimit {
+	over := func(kind, path string, limit int) *BundleSandboxLimit {
+		return &BundleSandboxLimit{SandboxID: bundleTruncateRunes(v.ID, bundleMessageIDRunes), Kind: kind, Path: path, Limit: limit}
 	}
 	total := 0
 	names := make([]string, 0, len(v.Environment))

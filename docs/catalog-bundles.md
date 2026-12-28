@@ -17,7 +17,7 @@ Design and API background: [plan](plans/2026-12-20-catalog-bundle-import-export.
 | `exportedAt`, `source` | When and where it was exported. Informational only. |
 | `manifest.assets[]` | One entry per asset: `type` (`workflow` = LOOP, `agent` = role, `rule`, `skill`, `mcp`, `sandbox`), `id`, `name`, `sha256`, `root` (selected by the user), `dependsOn[]` (`external: true` = not in the bundle). |
 | `manifest.files[]` | Binary files of skills and uploaded MCP programs: path, size, `sha256`, mode. |
-| `manifest.secrets[]` | Credentials removed from MCP headers and environment variables, and every sandbox environment value: `ref`, asset, field, name. |
+| `manifest.secrets[]` | Credentials removed from MCP headers and environment variables, and every non-empty sandbox environment value that is not a `${secret:NAME}` reference: `ref`, asset, field, name. |
 | `manifest.requirements[]` | Things the assets need that are never exported (sandbox, executor, project credentials, approvers, knowledge base, notifications). |
 | `assets` | The definitions, by type. `assets.sandboxes` is only present when the bundle has sandboxes, so bundles from older versions keep their checksum. |
 | `files` | File contents, base64. |
@@ -39,7 +39,8 @@ The whole bundle is limited to 64 MiB, and one export to 200 selected assets.
 - **Sandbox environment values are never exported**, secret or not (`PATH`
   too): each becomes `${bundle-secret:sandbox.<sandboxId>.environment.<NAME>}`
   (the `sandbox.` prefix keeps it apart from an MCP server with the same ID).
-  `${secret:NAME}` references stay. Enter the values again on import.
+  Empty values and `${secret:NAME}` references stay. Enter the values again on
+  import.
 - **Literal secrets in free text block the export.** If a prompt, rule,
   skill file or script contains something that looks like a token or key, the
   export fails and the dialog lists where (asset, field, line). Replace it
@@ -69,7 +70,8 @@ A sandbox profile travels in a bundle in two ways:
 
 A Docker sandbox carries its Dockerfile and build-context files (inline text,
 at most 1 MiB per file and 8 MiB per sandbox, scanned for literal secrets like
-other text). A native sandbox carries no Dockerfile; its environment travels
+other text, including Docker's legacy `ENV NAME value` form; `$NAME`
+references are fine). A native sandbox carries no Dockerfile; its environment travels
 as placeholders (see Security). Privileged mode and CPU / memory / storage
 limits are listed as `sandbox` requirements: the destination runner must
 support them. The platform default sandbox (`generic-docker`) exists on every

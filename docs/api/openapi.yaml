@@ -3429,8 +3429,9 @@ paths:
         template ID; only rename or skip), missing (a role, rule, skill, MCP
         key, nested LOOP, executor or sandbox is neither in the bundle nor in
         the target), forbidden (no write access to the asset to overwrite, or
-        it belongs to another project, or the MCP row ID is used by another
-        server), invalid (bad ID or newId (any ID a normal save accepts; MCP
+        it belongs to another project; a new MCP server whose row ID is used
+        by another server gets a free alternate row ID and stays create or
+        rename, so clients must use the storedId the commit returns), invalid (bad ID or newId (any ID a normal save accepts; MCP
         keys must be lowercase normalized keys, matched case-insensitively
         against the target), a bundle secret placeholder the manifest does
         not declare for that MCP server, field and name, or a secret ref
@@ -6415,7 +6416,7 @@ components:
               id: {type: string}
               name: {type: string}
               targetId: {type: string, description: "ID in the target (MCP: the key)"}
-              storedId: {type: string, description: MCP server row ID in the target}
+              storedId: {type: string, description: "MCP server row ID in the target; may be an alternate ID when the install ID is taken, use the storedId the commit returns"}
               status: {type: string, enum: [create, conflict, overwrite, rename, skip, reserved, missing, forbidden, invalid]}
               reasons: {type: array, items: {type: string}}
         secrets:
@@ -6450,7 +6451,7 @@ components:
         type: {type: string}
         id: {type: string}
         targetId: {type: string}
-        storedId: {type: string}
+        storedId: {type: string, description: "MCP server row ID actually written (may be an alternate of the install ID)"}
         revisionId: {type: string, description: Definition revision holding the overwritten content}
     BundleImportResult:
       type: object

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strings"
@@ -267,8 +269,60 @@ func (c *Client) Claim(ctx context.Context, req ClaimRequest) (*domain.RunnerTas
 	return &out.Task, true, nil
 }
 
+// startTaskRetryDelays are the base waits between StartTask attempts after a
+// transient server error; each wait is jittered. Tests shorten them.
+var startTaskRetryDelays = []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second}
+
+// StartTask acknowledges a claimed task. The server-side start is idempotent
+// for the lease owner (it never touches attempt and a repeated call finds the
+// task already running), so a transient server error such as a database
+// deadlock (HTTP 503, or 500 from older servers) is retried here instead of
+// failing the node. A lost lease or rejected session is returned at once.
 func (c *Client) StartTask(ctx context.Context, taskID string) error {
-	return c.do(ctx, http.MethodPost, "/runners/tasks/"+taskID+"/start", map[string]any{}, nil)
+	for attempt := 1; ; attempt++ {
+		err := c.do(ctx, http.MethodPost, "/runners/tasks/"+taskID+"/start", map[string]any{}, nil)
+		if err == nil || !isTransientServerError(err) || attempt > len(startTaskRetryDelays) || ctx.Err() != nil {
+			if attempt > 1 {
+				log.Printf("task %s start: attempt %d/%d result=%s", taskID, attempt, len(startTaskRetryDelays)+1, retryResult(err))
+			}
+			return err
+		}
+		delay := jitterDelay(startTaskRetryDelays[attempt-1])
+		log.Printf("task %s start: attempt %d/%d result=transient retry_in=%s: %v", taskID, attempt, len(startTaskRetryDelays)+1, delay, err)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return err
+		case <-timer.C:
+		}
+	}
+}
+
+// isTransientServerError reports a server answer that says "try again":
+// 5xx (a 503 marks a rolled-back database deadlock), 429 or 408. A 409 lost
+// lease, 401 or other 4xx is final.
+func isTransientServerError(err error) bool {
+	var response *runnerHTTPError
+	if !errors.As(err, &response) {
+		return false
+	}
+	return response.status >= 500 || response.status == http.StatusTooManyRequests || response.status == http.StatusRequestTimeout
+}
+
+// jitterDelay returns a random wait in [base/2, base].
+func jitterDelay(base time.Duration) time.Duration {
+	if base <= 1 {
+		return base
+	}
+	return base/2 + time.Duration(rand.Int64N(int64(base/2)+1))
+}
+
+func retryResult(err error) string {
+	if err == nil {
+		return "ok"
+	}
+	return "failed: " + err.Error()
 }
 
 type RenewResponse struct {

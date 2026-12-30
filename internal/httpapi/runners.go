@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"slices"
@@ -170,13 +171,31 @@ func (h *runnersHandlers) startRunnerSweeper() {
 			h.repo.MarkOfflineRunners(runnerOfflineThreshold, now)
 			recovered, err := h.repo.ExpireRunnerTasks(now)
 			if err != nil {
-				continue
+				log.Printf("runner sweeper: expire runner tasks: %v", err)
 			}
 			for _, task := range recovered {
 				h.engine.NotifyRunnerTaskChanged(task.ID)
 			}
 		}
 	}()
+}
+
+// runnerTaskWriteError maps a failed runner task write to the runner API:
+// 409 "task lease lost" only when the server confirmed the runner no longer
+// holds the task, 503 with transient=true for a deadlock the runner should
+// simply retry (the transaction was rolled back, so retrying is safe), and
+// 500 for anything else.
+func runnerTaskWriteError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, repo.ErrRunnerTaskLeaseLost):
+		c.JSON(http.StatusConflict, map[string]string{"error": "task lease lost"})
+	case repo.IsTransientDBError(err):
+		log.Printf("runner task %s %s: transient database error: %v", c.Param("id"), c.FullPath(), err)
+		c.Header("Retry-After", "1")
+		c.JSON(http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "transient": true})
+	default:
+		c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	}
 }
 
 // ---------- authentication ----------
@@ -1161,6 +1180,10 @@ func (h *runnersHandlers) runnerTaskClaim(c *gin.Context) {
 		}
 		task, claimed, err := claimOrSignal()
 		if err != nil {
+			if repo.IsTransientDBError(err) {
+				runnerTaskWriteError(c, err)
+				return
+			}
 			c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
@@ -1314,11 +1337,7 @@ func (h *runnersHandlers) runnerTaskStart(c *gin.Context) {
 		return
 	}
 	if err := h.repo.StartRunnerTask(c.Param("id"), runner.ID, time.Now().UTC()); err != nil {
-		if err == repo.ErrRunnerTaskLeaseLost {
-			c.JSON(http.StatusConflict, map[string]string{"error": "task lease lost"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		runnerTaskWriteError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, map[string]bool{"ok": true})
@@ -1335,11 +1354,7 @@ func (h *runnersHandlers) runnerTaskLeaseRenew(c *gin.Context) {
 	}
 	desired, err := h.repo.RenewRunnerTaskLease(c.Param("id"), runner.ID, runnerTaskLeaseTTL, time.Now().UTC())
 	if err != nil {
-		if err == repo.ErrRunnerTaskLeaseLost {
-			c.JSON(http.StatusConflict, map[string]string{"error": "task lease lost"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		runnerTaskWriteError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, map[string]any{"leaseUntil": time.Now().UTC().Add(runnerTaskLeaseTTL), "desiredState": desired})
@@ -1390,7 +1405,7 @@ func (h *runnersHandlers) runnerTaskEventsIngest(c *gin.Context) {
 	}
 	accepted, err := h.repo.AppendRunnerTaskEvents(taskID, input.Events)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		runnerTaskWriteError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, map[string]int{"accepted": accepted})
@@ -1438,11 +1453,7 @@ func (h *runnersHandlers) runnerTaskComplete(c *gin.Context) {
 		return
 	}
 	if err := h.repo.CompleteRunnerTask(c.Param("id"), runner.ID, input.Status, input.ExitCode, input.Result, input.Error, input.Artifacts, input.Outputs, time.Now().UTC()); err != nil {
-		if err == repo.ErrRunnerTaskLeaseLost {
-			c.JSON(http.StatusConflict, map[string]string{"error": "task lease lost"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		runnerTaskWriteError(c, err)
 		return
 	}
 	h.engine.NotifyRunnerTaskChanged(c.Param("id"))

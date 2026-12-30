@@ -17,6 +17,21 @@ func taskLeaseManaged(ctx context.Context) bool {
 	return managed
 }
 
+// leaseRetryBase is the first quick retry after a transient renewal error;
+// later retries double, capped at the normal renewal interval.
+var leaseRetryBase = time.Second
+
+func leaseRetryDelay(failures int, interval time.Duration) time.Duration {
+	delay := leaseRetryBase
+	for i := 1; i < failures && delay < interval; i++ {
+		delay *= 2
+	}
+	if delay > interval {
+		delay = interval
+	}
+	return delay
+}
+
 // keepTaskLease covers the whole claimed task, including preparation before
 // StartTask and artifact collection after the process exits. Its independent
 // goroutine is not delayed by output uploads or sandbox setup.
@@ -28,6 +43,7 @@ func (d *Daemon) keepTaskLease(parent context.Context, task domain.RunnerTask, i
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		until := task.LeaseUntil
+		failures := 0
 		for {
 			deadline := time.Now().Add(20 * time.Second)
 			if until != nil && until.Before(deadline) {
@@ -36,7 +52,13 @@ func (d *Daemon) keepTaskLease(parent context.Context, task domain.RunnerTask, i
 			renewCtx, stop := context.WithDeadline(ctx, deadline)
 			response, err := d.client.RenewLease(renewCtx, task.ID)
 			stop()
+			var retry <-chan time.Time
+			var retryTimer *time.Timer
 			if err == nil && response != nil {
+				if failures > 0 {
+					log.Printf("task %s renew lease: recovered after %d transient failure(s)", task.ID, failures)
+				}
+				failures = 0
 				if strings.EqualFold(response.DesiredState, domain.RunnerTaskDesiredCancel) {
 					cancel()
 					return
@@ -46,10 +68,23 @@ func (d *Daemon) keepTaskLease(parent context.Context, task domain.RunnerTask, i
 					until = &next
 				}
 			} else if err != nil && ctx.Err() == nil {
-				log.Printf("task %s renew lease: %v", task.ID, err)
+				// Only a confirmed loss (401, 409 "task lease lost") or an
+				// expired lease stops the task. A transient server error, such
+				// as a database deadlock answered with 503, is retried sooner
+				// than the next tick while the acknowledged lease still holds.
 				if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrTaskLeaseLost) || (until != nil && !time.Now().Before(*until)) {
+					log.Printf("task %s renew lease: stopping task: %v", task.ID, err)
 					cancel()
 					return
+				}
+				failures++
+				if isTransientServerError(err) {
+					delay := jitterDelay(leaseRetryDelay(failures, interval))
+					log.Printf("task %s renew lease: attempt %d result=transient retry_in=%s: %v", task.ID, failures, delay, err)
+					retryTimer = time.NewTimer(delay)
+					retry = retryTimer.C
+				} else {
+					log.Printf("task %s renew lease: %v", task.ID, err)
 				}
 			}
 			var expiry <-chan time.Time
@@ -58,19 +93,27 @@ func (d *Daemon) keepTaskLease(parent context.Context, task domain.RunnerTask, i
 				timer = time.NewTimer(time.Until(*until))
 				expiry = timer.C
 			}
+			stopTimers := func() {
+				if timer != nil {
+					timer.Stop()
+				}
+				if retryTimer != nil {
+					retryTimer.Stop()
+				}
+			}
 			select {
 			case <-ctx.Done():
-				if timer != nil {
-					timer.Stop()
-				}
+				stopTimers()
 				return
 			case <-expiry:
+				stopTimers()
+				log.Printf("task %s renew lease: acknowledged lease expired; stopping task", task.ID)
 				cancel()
 				return
+			case <-retry:
+				stopTimers()
 			case <-ticker.C:
-				if timer != nil {
-					timer.Stop()
-				}
+				stopTimers()
 			}
 		}
 	}()

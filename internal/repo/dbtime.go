@@ -2,6 +2,9 @@ package repo
 
 import (
 	"errors"
+	"fmt"
+	"log"
+	"math/rand/v2"
 	"strconv"
 	"time"
 
@@ -86,17 +89,74 @@ func inTransaction(db *gorm.DB) bool {
 }
 
 // RetryDeadlock reruns a write that MySQL rolled back as a deadlock victim
-// (error 1213), up to six attempts with 5–160ms backoff. Other errors return
-// immediately.
+// (error 1213); see RetryTx. Other errors return immediately.
 func RetryDeadlock(transaction func() error) error {
+	return RetryTx("", transaction)
+}
+
+// ErrTransientDB marks a write that kept losing MySQL deadlocks until the
+// retry budget ran out. The whole transaction was rolled back every time, so
+// the caller may safely try again later (HTTP maps it to 503).
+var ErrTransientDB = errors.New("transient database error: deadlock retries exhausted")
+
+// retryTxAttempts and retryTxBaseDelay bound RetryTx: six attempts with full
+// jitter backoff below 5, 10, 20, 40, 80 ms (about 155 ms in the worst case).
+const (
+	retryTxAttempts  = 6
+	retryTxBaseDelay = 5 * time.Millisecond
+)
+
+// retryTxSleep is replaced in tests to keep them fast and deterministic.
+var retryTxSleep = time.Sleep
+
+// isMySQLDeadlock reports whether err is MySQL error 1213. Only a deadlock
+// victim is retried: InnoDB rolled the whole transaction back, so running it
+// again cannot double-apply anything. Lock wait timeouts (1205) only roll
+// back the statement and are not retried.
+func isMySQLDeadlock(err error) bool {
+	var sqlErr *mysqldriver.MySQLError
+	return errors.As(err, &sqlErr) && sqlErr.Number == 1213
+}
+
+// IsTransientDBError reports whether err is a deadlock (or exhausted deadlock
+// retries) that the caller may retry later without side effects.
+func IsTransientDBError(err error) bool {
+	return errors.Is(err, ErrTransientDB) || isMySQLDeadlock(err)
+}
+
+// RetryTx reruns the whole transaction when MySQL picks it as a deadlock
+// victim (error 1213), up to retryTxAttempts times with randomized
+// exponential backoff. transaction must open and commit its own transaction
+// (never run it inside a caller's transaction, see retryDeadlockOutsideTx)
+// and must not hold in-memory locks across the call: the backoff sleeps here.
+// Every retry is logged with the transaction name, attempt and outcome so
+// remaining deadlock hot spots stay visible. When the budget is exhausted the
+// error wraps both ErrTransientDB and the driver error.
+func RetryTx(name string, transaction func() error) error {
+	if name == "" {
+		name = "unnamed"
+	}
 	var err error
-	for attempt := 0; attempt < 6; attempt++ {
+	for attempt := 1; attempt <= retryTxAttempts; attempt++ {
 		err = transaction()
-		var sqlErr *mysqldriver.MySQLError
-		if !errors.As(err, &sqlErr) || sqlErr.Number != 1213 || attempt == 5 {
+		if !isMySQLDeadlock(err) {
+			if attempt > 1 {
+				if err == nil {
+					log.Printf("db tx retry: tx=%s attempt=%d/%d result=committed", name, attempt, retryTxAttempts)
+				} else {
+					log.Printf("db tx retry: tx=%s attempt=%d/%d result=failed err=%v", name, attempt, retryTxAttempts, err)
+				}
+			}
 			return err
 		}
-		time.Sleep(time.Duration(1<<attempt) * 5 * time.Millisecond)
+		if attempt == retryTxAttempts {
+			break
+		}
+		ceiling := retryTxBaseDelay << (attempt - 1)
+		delay := ceiling/2 + time.Duration(rand.Int64N(int64(ceiling/2)+1))
+		log.Printf("db tx retry: tx=%s attempt=%d/%d result=deadlock retry_in=%s", name, attempt, retryTxAttempts, delay)
+		retryTxSleep(delay)
 	}
-	return err
+	log.Printf("db tx retry: tx=%s attempt=%d/%d result=exhausted err=%v", name, retryTxAttempts, retryTxAttempts, err)
+	return fmt.Errorf("%s: %w: %w", name, ErrTransientDB, err)
 }

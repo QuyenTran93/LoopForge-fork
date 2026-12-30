@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -123,7 +124,15 @@ func TestMySQLRunnerTaskWritesUnderContention(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	taskIndex := func(id string) int {
+		var i int
+		if _, err := fmt.Sscanf(strings.TrimPrefix(id, prefix), "t%d", &i); err != nil {
+			t.Errorf("task id %q: %v", id, err)
+		}
+		return i
+	}
 	var deadlockErrs, otherErrs atomic.Int32
+	var liveCancels, queuedCancels atomic.Int32
 	var firstErr atomic.Value
 	record := func(op string, err error) {
 		if err == nil || errors.Is(err, ErrRunnerTaskLeaseLost) {
@@ -155,6 +164,18 @@ func TestMySQLRunnerTaskWritesUnderContention(t *testing.T) {
 		}
 	}()
 	var wg sync.WaitGroup
+	// Cancel a quarter of the tasks from the control plane while the runners
+	// claim them: each cancel races a claim (queued -> canceled) or a live
+	// lease (desired_state = cancel) on the same row.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 1; i < tasks; i += 4 {
+			record("cancel", s.CancelRunnerTask(fmt.Sprintf("%st%03d", prefix, i), time.Now().UTC()))
+			queuedCancels.Add(1)
+			time.Sleep(time.Millisecond)
+		}
+	}()
 	for r := 0; r < runners; r++ {
 		wg.Add(1)
 		go func(runnerID string) {
@@ -180,8 +201,11 @@ func TestMySQLRunnerTaskWritesUnderContention(t *testing.T) {
 					_, err = s.AppendRunnerTaskEvents(task.ID, []domain.RunnerTaskEvent{{Seq: int64(task.Attempt*10 + i), Type: "stdout", Data: "x", Ts: time.Now().UTC()}})
 					record("events", err)
 				}
-				if task.Attempt%4 == 0 {
+				if taskIndex(task.ID)%4 == 0 {
+					// Cancel a task this runner holds, between its renewals
+					// and its completion.
 					record("cancel", s.CancelRunnerTask(task.ID, time.Now().UTC()))
+					liveCancels.Add(1)
 				}
 				record("complete", s.CompleteRunnerTask(task.ID, runnerID, domain.RunnerTaskSuccess, nil, "ok", "", nil, nil, time.Now().UTC()))
 			}
@@ -190,11 +214,76 @@ func TestMySQLRunnerTaskWritesUnderContention(t *testing.T) {
 	wg.Wait()
 	close(stop)
 	sweeper.Wait()
-	t.Logf("deadlock errors surfaced: %d, other errors: %d", deadlockErrs.Load(), otherErrs.Load())
+	t.Logf("deadlock errors surfaced: %d, other errors: %d, cancels: live=%d concurrent=%d", deadlockErrs.Load(), otherErrs.Load(), liveCancels.Load(), queuedCancels.Load())
+	if liveCancels.Load() == 0 || queuedCancels.Load() == 0 {
+		t.Fatalf("cancel was not exercised under contention: live=%d concurrent=%d", liveCancels.Load(), queuedCancels.Load())
+	}
 	if err, _ := firstErr.Load().(error); err != nil {
 		t.Errorf("runner task write failed under contention: %v (deadlocks=%d other=%d)", err, deadlockErrs.Load(), otherErrs.Load())
 	}
 	if doubleClaims.Load() != 0 {
 		t.Fatalf("%d task attempts were claimed by two runners", doubleClaims.Load())
+	}
+}
+
+// Many runners claim the same queued task at the same instant: the claim is a
+// candidate read followed by a conditional UPDATE, so exactly one runner may
+// win and the attempt may be counted once. Without the status = queued
+// re-check every runner would "win" and the task would run several times.
+func TestMySQLRunnerTaskConcurrentClaimHasExactlyOneWinner(t *testing.T) {
+	s := openRunnerTasksMySQL(t)
+	prefix := fmt.Sprintf("oneclaim-%d-", time.Now().UnixNano())
+	provider := prefix + "p"
+	t.Cleanup(func() { s.DB.Where("id LIKE ?", prefix+"%").Delete(&runnerTaskRow{}) })
+	const rounds = 20
+	const runners = 12
+	for round := 0; round < rounds; round++ {
+		id := fmt.Sprintf("%st%02d", prefix, round)
+		if err := s.PutRunnerTask(domain.RunnerTask{ID: id, Provider: provider, MaxAttempts: 3}); err != nil {
+			t.Fatal(err)
+		}
+		var ready, start sync.WaitGroup
+		ready.Add(runners)
+		start.Add(1)
+		type result struct {
+			runner string
+			task   domain.RunnerTask
+			ok     bool
+			err    error
+		}
+		results := make(chan result, runners)
+		for r := 0; r < runners; r++ {
+			go func(runnerID string) {
+				ready.Done()
+				start.Wait()
+				task, ok, err := s.ClaimRunnerTask(runnerID, []string{provider}, time.Now().UTC(), time.Minute)
+				results <- result{runnerID, task, ok, err}
+			}(fmt.Sprintf("%sr%d", prefix, r))
+		}
+		ready.Wait()
+		start.Done()
+		var winners []string
+		for r := 0; r < runners; r++ {
+			res := <-results
+			if res.err != nil {
+				t.Fatalf("round %d: claim by %s failed: %v", round, res.runner, res.err)
+			}
+			if res.ok {
+				if res.task.ID != id || res.task.LeaseOwner != res.runner || res.task.Attempt != 1 {
+					t.Fatalf("round %d: %s got %+v", round, res.runner, res.task)
+				}
+				winners = append(winners, res.runner)
+			}
+		}
+		if len(winners) != 1 {
+			t.Fatalf("round %d: task claimed by %d runners %v, want exactly one", round, len(winners), winners)
+		}
+		var row runnerTaskRow
+		if err := s.DB.Where("id = ?", id).Take(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		if row.Attempt != 1 || row.LeaseOwner != winners[0] || row.Status != domain.RunnerTaskLeased {
+			t.Fatalf("round %d: row attempt=%d owner=%q status=%s, want attempt 1 leased by %s", round, row.Attempt, row.LeaseOwner, row.Status, winners[0])
+		}
 	}
 }

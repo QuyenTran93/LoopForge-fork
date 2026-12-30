@@ -198,6 +198,17 @@ func runnerTaskWriteError(c *gin.Context, err error) {
 	}
 }
 
+// runnerTaskClaimError maps a failed claim (first attempt or the re-check
+// after registering a waiter): a deadlock is 503 transient so the runner
+// polls again; claim never reports a lost lease, so everything else is 500.
+func runnerTaskClaimError(c *gin.Context, err error) {
+	if repo.IsTransientDBError(err) {
+		runnerTaskWriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+}
+
 // ---------- authentication ----------
 
 func runnerBootstrapToken() string {
@@ -1180,11 +1191,7 @@ func (h *runnersHandlers) runnerTaskClaim(c *gin.Context) {
 		}
 		task, claimed, err := claimOrSignal()
 		if err != nil {
-			if repo.IsTransientDBError(err) {
-				runnerTaskWriteError(c, err)
-				return
-			}
-			c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			runnerTaskClaimError(c, err)
 			return
 		}
 		if claimed {
@@ -1209,7 +1216,7 @@ func (h *runnersHandlers) runnerTaskClaim(c *gin.Context) {
 		task, claimed, err = claimOrSignal()
 		if err != nil {
 			h.runnerWaiters.unregister(waiter)
-			c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			runnerTaskClaimError(c, err)
 			return
 		}
 		if claimed {
@@ -1305,7 +1312,7 @@ func (h *runnersHandlers) runnerTaskCancel(c *gin.Context) {
 	}
 	taskID := c.Param("id")
 	if err := h.repo.CancelRunnerTask(taskID, time.Now().UTC()); err != nil {
-		c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		runnerTaskWriteError(c, err)
 		return
 	}
 	h.engine.NotifyRunnerTaskChanged(taskID)

@@ -279,3 +279,52 @@ func TestRunnerTaskLeaseLossIsFinalAndClaimHasOneWinner(t *testing.T) {
 		t.Fatalf("renew of a missing task: %v", err)
 	}
 }
+
+// A runner reads its claim candidates without locks, so another runner can win
+// a candidate before the conditional UPDATE runs. The loser must get nothing:
+// it must not overwrite the winner's lease or count a second attempt. This
+// fails if the claim UPDATE ever stops re-checking status = queued.
+func TestClaimRunnerTaskLosesAStaleCandidateToTheWinner(t *testing.T) {
+	noRetrySleep(t)
+	s, err := OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.PutRunnerTask(domain.RunnerTask{ID: "contested", Provider: "codex", MaxAttempts: 3}); err != nil {
+		t.Fatal(err)
+	}
+	// Runner B claims the task after runner A picked it as a candidate and
+	// right before A's claim UPDATE reaches the row.
+	var raced atomic.Bool
+	const name = "test:claim_race_winner"
+	if err := s.DB.Callback().Update().Before("gorm:update").Register(name, func(db *gorm.DB) {
+		if db.Statement.Table != "runner_tasks" || !raced.CompareAndSwap(false, true) {
+			return
+		}
+		if _, err := db.Statement.ConnPool.ExecContext(db.Statement.Context,
+			"UPDATE runner_tasks SET status = ?, lease_owner = ?, attempt = attempt + 1 WHERE id = ? AND status = ?",
+			domain.RunnerTaskLeased, "runner-b", "contested", domain.RunnerTaskQueued); err != nil {
+			_ = db.AddError(err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.DB.Callback().Update().Remove(name) })
+
+	task, ok, err := s.ClaimRunnerTask("runner-a", []string{"codex"}, time.Now().UTC(), time.Minute)
+	if err != nil || ok {
+		t.Fatalf("runner-a must lose the task runner-b already claimed: ok=%v task=%+v err=%v", ok, task, err)
+	}
+	if !raced.Load() {
+		t.Fatal("the competing claim never ran")
+	}
+	got, exists := s.RunnerTask("contested")
+	if !exists || got.LeaseOwner != "runner-b" || got.Attempt != 1 || got.Status != domain.RunnerTaskLeased {
+		t.Fatalf("task claimed twice: owner=%q attempt=%d status=%s, want runner-b, attempt 1, leased", got.LeaseOwner, got.Attempt, got.Status)
+	}
+	// The winner still owns it and the loser cannot act on it.
+	if err := s.StartRunnerTask("contested", "runner-a", time.Now().UTC()); !errors.Is(err, ErrRunnerTaskLeaseLost) {
+		t.Fatalf("loser start: %v", err)
+	}
+}

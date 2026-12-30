@@ -57,3 +57,26 @@ func TestRunnerTaskWriteErrorSeparatesLostLeaseFromTransientDeadlock(t *testing.
 		})
 	}
 }
+
+// The claim handler maps errors from both the first claim and the re-check
+// after registering a waiter through runnerTaskClaimError.
+func TestRunnerTaskClaimErrorReportsDeadlockAsTransient(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	deadlock := &mysqldriver.MySQLError{Number: 1213, Message: "Deadlock found when trying to get lock; try restarting transaction"}
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{
+		{deadlock, http.StatusServiceUnavailable},
+		{fmt.Errorf("runner_tasks.claim: %w: %w", repo.ErrTransientDB, deadlock), http.StatusServiceUnavailable},
+		{errors.New("boom"), http.StatusInternalServerError},
+	} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/runners/tasks/claim", nil)
+		runnerTaskClaimError(c, tc.err)
+		if rec.Code != tc.status {
+			t.Fatalf("%v: status = %d, want %d", tc.err, rec.Code, tc.status)
+		}
+	}
+}
